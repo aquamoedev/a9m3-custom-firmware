@@ -1,0 +1,13 @@
+__pycache__/
+*.pyc
+*.elf
+*.o
+*.so
+*.bin
+*.img
+*.raw
+*.uxc
+*.tar
+build/
+output/
+backups/
