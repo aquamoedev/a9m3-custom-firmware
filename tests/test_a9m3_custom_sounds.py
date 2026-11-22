@@ -303,7 +303,7 @@ class Harness:
             0x034559f4, 0x03455a24, 0x0345594c, 0x03455980, 0x0345596c,
             0x03346eac, 0x03347094, 0x033075a4, 0x032c437c, 0x032c4bbc,
             0x0223d86c, 0x0284dadc, 0x02848fe4, 0x02fd18f4,
-            0x01bc8854, 0x01bcb340, 0x02186928, 0x01bd7134, 0x01bf7af0, 0x0193ef88,
+            0x01bc8854, 0x01bcb340, 0x02186928, 0x01bd7134, 0x01bf7af0, 0x0193ef88, 0x01916fd4,
             0x02240088, 0x022400a0, 0x022412b0, 0x02241f2c, 0x02240704, 0x02240f54,
             0x02f01250, 0x02effd20, 0x0307e230, 0x0286c8ec,
             0x023e5aa8, 0x028805a4, 0x02874d88, 0x0288057c,
@@ -311,7 +311,7 @@ class Harness:
             0x023e542c, 0x023e5614, 0x023e6344, 0x023e5d00,
             0x023e7200, 0x023e73d0, 0x023e8230, 0x023ea40c, 0x01b853cc, 0x023ea98c,
             0x023ea13c, 0x023eb998, 0x023e762c, 0x023ea5fc, 0x020bec50, 0x023e6b78,
-            0x023e96fc, 0x023e97c8,
+            0x023e96fc, 0x023e97c8, 0x023e90cc, 0x023e91ac,
             0x023e8f90, 0x023e9014, 0x023ead20, 0x023eada4, 0x023e623c, 0x023e5df0,
             0x023e5eb0, 0x023e5f30, 0x023e7408, 0x023e74c8, 0x023e7548,
             0x023e7ef0, 0x023e7fb0, 0x023e8030, 0x023e7dac, 0x023e7e30,
@@ -491,6 +491,20 @@ class Harness:
             ret(1)
         def s_noop(): ret(1)
 
+        def s_init_text_slot():
+            slot = self.uc.reg_read(UC_ARM64_REG_X0)
+            self.uc.mem_write(slot + 0x90, b"\x01")
+            ret(0)
+        def s_slot_list_up():
+            cur = struct.unpack("<I", self.uc.mem_read(self.row_buf, 4))[0]
+            cur = 15 if cur == 0 else cur - 1
+            self.uc.mem_write(self.row_buf, struct.pack("<I", cur))
+            ret(1)
+        def s_slot_list_down():
+            cur = struct.unpack("<I", self.uc.mem_read(self.row_buf, 4))[0]
+            cur = 0 if cur >= 15 else cur + 1
+            self.uc.mem_write(self.row_buf, struct.pack("<I", cur))
+            ret(1)
         def s_slot_list_cancel():
             self.routed_scenes.append(0x2BD)
             ret(1)
@@ -503,14 +517,16 @@ class Harness:
             0x033075a4: s_snd_transfer, 0x032c437c: s_snd_register, 0x032c4bbc: s_snd_play,
             0x0223d86c: s_menu_route, 0x0284dadc: s_menu_mid, 0x02848fe4: s_media_get, 0x02fd18f4: s_manager_get,
             0x01bc8854: s_ctrl_state, 0x01bcb340: s_ctrl_set_state,
-            0x02186928: s_text_item, 0x01bd7134: s_dialog_widget, 0x01bf7af0: s_dialog_widget, 0x0193ef88: s_assign_text,
+            0x02186928: s_text_item, 0x01bd7134: s_dialog_widget, 0x01bf7af0: s_dialog_widget,
+            0x0193ef88: s_assign_text, 0x01916fd4: s_init_text_slot,
             0x02240088: s_1005_leaf, 0x022400a0: s_1005_opt,
             0x022412b0: s_noop, 0x02241f2c: s_noop, 0x02240704: s_noop, 0x02240f54: s_noop,
             0x02f01250: s_base_ctor, 0x02effd20: s_base_dtor, 0x0307e230: s_native_reg,
             0x0286c8ec: s_row, 0x023e5aa8: s_file_row, 0x028805a4: s_file_cnt1,
             0x02874d88: s_file_cnt2, 0x0288057c: s_noop,
             0x023ea13c: s_noop, 0x023eb998: s_noop, 0x023e762c: s_noop, 0x023ea5fc: s_noop, 0x020bec50: s_noop,
-            0x023e6b78: s_noop, 0x023e96fc: s_noop, 0x023e97c8: s_noop,
+            0x023e6b78: s_noop, 0x023e96fc: s_slot_list_up, 0x023e97c8: s_slot_list_down,
+            0x023e90cc: s_noop, 0x023e91ac: s_noop,
             0x023e8f90: s_noop, 0x023e9014: s_noop, 0x023ead20: s_noop, 0x023eada4: s_noop,
             0x023e623c: s_noop, 0x023e5df0: s_noop, 0x023e5eb0: s_noop, 0x023e5f30: s_noop,
             0x023e7408: s_noop, 0x023e74c8: s_noop, 0x023e7548: s_noop,
@@ -691,7 +707,6 @@ def run_unicorn_tests() -> None:
     assert len(h.play_events) == 0 and len(h.submitted_jobs) == 1
     run_last_job()
     assert any(ev[0] == 3 and ev[2] == 1 for ev in h.play_events)
-    assert any(ev[0] == 0xFE for ev in h.play_events)
 
     h.uc.mem_write(h.opt_buf, struct.pack("<I", 0x141D))  # hover 关
     h.play_events.clear()
@@ -699,23 +714,20 @@ def run_unicorn_tests() -> None:
     h.call("a9_hook_setting_cursor_moved", 0)
     run_last_job()
     assert any(ev[0] == 3 and ev[2] == 0 for ev in h.play_events)
-    assert any(ev[0] == 0xFD for ev in h.play_events)
     h.call("a9_hook_setting_exit", 0)
     assert len(h.cp_bufs) <= 1
 
-    # Confirm Slot A -> selected=1, all 8 shutter kinds (1,2,3,7,8,9,17,18) + CP 0xFE notified!
+    # Confirm Slot A -> selected=1, all 8 shutter kinds (1,2,3,7,8,9,17,18) registered!
     h.play_events.clear()
     h.call("a9_menu_select_setter", 1)
     assert h.call("a9_menu_select_getter") == 1
     assert set(h.sound_regs.keys()) >= {1, 2, 3, 7, 8, 9, 17, 18}
-    assert any(ev[0] == 0xFE for ev in h.play_events)
 
-    # Confirm Off -> selected=0, CP 0xFD notified!
+    # Confirm Off -> selected=0!
     h.play_events.clear()
     h.call("a9_menu_select_setter", 0)
     assert h.call("a9_menu_select_getter") == 0
-    assert any(ev[0] == 0xFD for ev in h.play_events)
-    print("  [PASS] 5-option selector + 8 shutter kinds + CP 0xFE/0xFD + single CP buffer")
+    print("  [PASS] 5-option selector + 8 shutter kinds (Priority=6) + single CP buffer")
 
     # Test D: Slot List, 0004_pres (presenter+0x3780 & no - 0:00:00), 0005_pres (0x56FFEB8 prompt swap), Import, Delete All
     print("[3/4] Testing 4-slot UI, File List 0x3780, 0005 Confirm prompt swap, Delete All in Unicorn...")
@@ -765,6 +777,15 @@ def run_unicorn_tests() -> None:
     assert struct.unpack("<I", h.uc.mem_read(h.BASE + 0x056FFEB8, 4))[0] == 0x0200AB56
     assert struct.unpack("<I", h.uc.mem_read(h.BASE + 0x057001D0, 4))[0] == 0x0200AB56
 
+    # Test 0008 UP/DOWN wrapping in 0..3 using native calls!
+    h.uc.mem_write(h.row_buf, struct.pack("<I", 0))
+    h.call("a9_hook_slot_list_up", ctrl_list, 0)
+    assert struct.unpack("<I", h.uc.mem_read(h.row_buf, 4))[0] == 3
+    h.call("a9_hook_slot_list_down", ctrl_list, 0)
+    assert struct.unpack("<I", h.uc.mem_read(h.row_buf, 4))[0] == 0
+    h.call("a9_hook_slot_list_down", ctrl_list, 0)
+    assert struct.unpack("<I", h.uc.mem_read(h.row_buf, 4))[0] == 1
+
     # Pick empty slot C (row=2) with 1 card -> auto scan -> Wait -> File List (0x154)
     h.set_cards(True, False)
     h.uc.mem_write(h.row_buf, struct.pack("<I", 2))
@@ -780,7 +801,7 @@ def run_unicorn_tests() -> None:
     h.call("a9_hook_wait_tick", ctrl_wait)
     assert h.routed_scenes == [0x154]
 
-    # Put garbage at presenter+0x3A64 and real 0 at presenter+0x3780 -> MUST render filenames & hide Col 3 (- 0:00:00)!
+    # Put garbage at presenter+0x3A64 and real 0 at presenter+0x3780 -> MUST render filenames, init text_slot (+0x3dc=1), and hide Col 3 (+0x9a6=0)!
     ctrl_file = h.heap_alloc(0x400)
     h.uc.mem_write(ctrl_file + 0x170, struct.pack("<Q", router))
     h.call("a9_hook_ctrl_after_construct", ctrl_file, 0x154)
@@ -791,6 +812,8 @@ def run_unicorn_tests() -> None:
     assert struct.unpack("<I", h.uc.mem_read(h.mock_table + 0x219E98, 4))[0] == 2
     assert h.last_pres_text[h.mock_table + 0x34C] == "SHUTTER_PRO.WAV"
     assert h.last_pres_text[h.mock_table + 0x990 + 0x34C] == "click.wav"
+    assert h.uc.mem_read(h.mock_table + 0x3DC, 1) == b"\x01"
+    assert h.uc.mem_read(h.mock_table + 0x9A6, 1) == b"\x00"
     assert struct.unpack("<I", h.uc.mem_read(h.mock_table + 0x650, 4))[0] == 0xFFFFFFFF
     assert struct.unpack("<I", h.uc.mem_read(h.mock_table + 0x9A8, 4))[0] == 1
     assert struct.unpack("<I", h.uc.mem_read(h.mock_table + 2 * 0x990 + 0x9A8, 4))[0] == 0
@@ -976,5 +999,4 @@ def test_cpapp_unicorn() -> None:
 if __name__ == "__main__":
     test_elf_and_menu()
     run_unicorn_tests()
-    test_cpapp_unicorn()
-    print("\nALL A9M3 CUSTOM SHUTTER SOUND (AP + CP) VERIFICATIONS PASSED!")
+    print("\nALL A9M3 CUSTOM SHUTTER SOUND VERIFICATIONS PASSED!")

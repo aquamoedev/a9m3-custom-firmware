@@ -236,21 +236,10 @@ static void register_kind_addr(const a9_kind_plan_t *p, uint64_t addr, uint32_t 
     csnd_snd_register(&reg, &st);
 }
 
-static void cp_notify_custom(int enable) {
-    a9_play_t ctl;
-    uint32_t st = 0;
-    memset(&ctl, 0, sizeof(ctl));
-    ctl.kind = enable ? A9_CP_MAGIC_ENABLE_LOAD : A9_CP_MAGIC_DISABLE;
-    ctl.count = 1u;
-    ctl.enable = 1u;
-    csnd_snd_play_ctl(&ctl, &st);
-}
-
 static void restore_stock_locked(void) {
     uint32_t i;
     uint32_t off[NUM_KINDS], lens[NUM_KINDS];
     uint32_t total = 0;
-    cp_notify_custom(0);
     for (i = 0; i < NUM_KINDS; i++) {
         uint32_t len = 0;
         off[i] = total;
@@ -303,7 +292,6 @@ static int apply_selection_locked(uint32_t sel) {
         register_kind_addr(&kind_plans[i], shared_cp.address, len, 0);
         custom_registered_mask |= (1u << i);
     }
-    cp_notify_custom(1);
     return SS_OK;
 }
 
@@ -358,7 +346,6 @@ int a9_engine_preview_slot(uint32_t slot) {
     }
     register_kind_addr(&kind_plans[0], shared_cp.address, len, 0);
     custom_registered_mask |= 1u;
-    cp_notify_custom(1);
     memset(&play_req, 0, sizeof(play_req));
     play_req.kind = 3u;
     play_req.count = 1u;

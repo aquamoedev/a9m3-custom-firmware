@@ -16,11 +16,14 @@ extern uint32_t *csnd_0004_file_count2(void);
 extern void *csnd_native_text_item(void **);
 extern void *csnd_native_dialog_widget(void **);
 extern void csnd_native_assign_text(void *, const char *);
+extern void csnd_native_init_text_slot(void *);
 extern uintptr_t csnd_original_menu_route(void *, const uint32_t *, const uint32_t *, const uint32_t *);
 extern int csnd_original_slot_list_confirm(void *, const void *);
 extern int csnd_original_slot_list_cancel(void *, const void *);
 extern int csnd_original_slot_list_up(void *, const void *);
 extern int csnd_original_slot_list_down(void *, const void *);
+extern int csnd_original_slot_list_touch0(void *, const void *);
+extern int csnd_original_slot_list_touch1(void *, const void *);
 extern int csnd_original_slot_action_confirm(void *, const void *);
 extern int csnd_original_slot_action_cancel(void *, const void *);
 extern int csnd_original_card_confirm(void *, const void *);
@@ -372,14 +375,13 @@ uintptr_t a9_hook_menu_route(void *controller, const uint32_t *scene,
 
     a9_engine_boot_init();
 
-    if (mid != A9_CSND_MENU_IMPORT_EDIT && mid != A9_CSND_MENU_DELETE_ALL) {
-        if (active_flow) close_flow(active_flow);
+    if (!controller || !scene) return 0;
+    if (!((mid == A9_CSND_MENU_IMPORT_EDIT && *scene == A9_SCENE_SLOT_LIST) ||
+          (mid == A9_CSND_MENU_DELETE_ALL && *scene == A9_SCENE_DELETE_ALL_CONFIRM))) {
+        if (active_flow && *scene != A9_SCENE_INVALID) close_flow(active_flow);
         set_custom_headers(0);
         return csnd_original_menu_route(controller, scene, secondary, third);
     }
-    if (!controller || !scene) return 0;
-    if (mid == A9_CSND_MENU_IMPORT_EDIT && *scene != A9_SCENE_SLOT_LIST) return 0;
-    if (mid == A9_CSND_MENU_DELETE_ALL && *scene != A9_SCENE_DELETE_ALL_CONFIRM) return 0;
     if (active_flow) close_flow(active_flow);
 
     manager = csnd_native_manager_get();
@@ -575,8 +577,15 @@ int a9_hook_slot_list_up(void *controller, const void *msg) {
     if (!b) return csnd_original_slot_list_up(controller, msg);
     if (!owned(b, A9_SCENE_SLOT_LIST)) return 1;
     cur = *csnd_0008_selected_row();
-    cur = (cur == 0u) ? (A9_CSND_SLOT_COUNT - 1u) : (cur - 1u);
-    *csnd_0008_selected_row() = cur;
+    if (cur == 0u) {
+        csnd_original_slot_list_down(controller, msg);
+        csnd_original_slot_list_down(controller, msg);
+        csnd_original_slot_list_down(controller, msg);
+    } else {
+        csnd_original_slot_list_up(controller, msg);
+    }
+    cur = *csnd_0008_selected_row();
+    if (cur >= A9_CSND_SLOT_COUNT) cur = A9_CSND_SLOT_COUNT - 1u;
     b->owner->selected_slot_row = cur;
     return 1;
 }
@@ -587,10 +596,47 @@ int a9_hook_slot_list_down(void *controller, const void *msg) {
     if (!b) return csnd_original_slot_list_down(controller, msg);
     if (!owned(b, A9_SCENE_SLOT_LIST)) return 1;
     cur = *csnd_0008_selected_row();
-    cur = (cur + 1u < A9_CSND_SLOT_COUNT) ? (cur + 1u) : 0u;
-    *csnd_0008_selected_row() = cur;
+    if (cur + 1u >= A9_CSND_SLOT_COUNT) {
+        csnd_original_slot_list_up(controller, msg);
+        csnd_original_slot_list_up(controller, msg);
+        csnd_original_slot_list_up(controller, msg);
+    } else {
+        csnd_original_slot_list_down(controller, msg);
+    }
+    cur = *csnd_0008_selected_row();
+    if (cur >= A9_CSND_SLOT_COUNT) cur = 0u;
     b->owner->selected_slot_row = cur;
     return 1;
+}
+
+int a9_hook_slot_list_touch0(void *controller, const void *msg) {
+    a9_binding *b = ensure_binding(controller, A9_SCENE_SLOT_LIST);
+    int rc;
+    uint32_t row;
+    if (!b) return csnd_original_slot_list_touch0(controller, msg);
+    if (!owned(b, A9_SCENE_SLOT_LIST)) return 1;
+    if (msg && *(const uint32_t *)((const uint8_t *)msg + 0x30) >= A9_CSND_SLOT_COUNT)
+        return 1;
+    rc = csnd_original_slot_list_touch0(controller, msg);
+    row = *csnd_0008_selected_row();
+    if (row >= A9_CSND_SLOT_COUNT) row = 0u;
+    b->owner->selected_slot_row = row;
+    return rc;
+}
+
+int a9_hook_slot_list_touch1(void *controller, const void *msg) {
+    a9_binding *b = ensure_binding(controller, A9_SCENE_SLOT_LIST);
+    int rc;
+    uint32_t row;
+    if (!b) return csnd_original_slot_list_touch1(controller, msg);
+    if (!owned(b, A9_SCENE_SLOT_LIST)) return 1;
+    if (msg && *(const uint32_t *)((const uint8_t *)msg + 0x18) >= A9_CSND_SLOT_COUNT)
+        return 1;
+    rc = csnd_original_slot_list_touch1(controller, msg);
+    row = *csnd_0008_selected_row();
+    if (row >= A9_CSND_SLOT_COUNT) row = 0u;
+    b->owner->selected_slot_row = row;
+    return rc;
 }
 
 int a9_hook_slot_list_confirm(void *controller, const void *msg) {
@@ -780,14 +826,14 @@ void a9_hook_file_pres_update(void *presenter) {
                                  f->session->list.entries[idx].name_bytes);
         *(uint32_t *)(r + 0x40) = 0xffffffffu;
         *(uint32_t *)(r + 0x328) = 0u;
-        *(uint32_t *)(r + 0x344) = A9_TXT_FMT_V1;
-        *(uint32_t *)(r + 0x348) = 1u;
+        *(uint32_t *)(r + 0x344) = 0x0207a029u;
+        csnd_native_init_text_slot(r + 0x34c);
         csnd_native_assign_text(r + 0x34c, name_buf);
         *(uint32_t *)(r + 0x630) = 1u;
         *(uint32_t *)(r + 0x650) = 0xffffffffu;
         *(uint32_t *)(r + 0x938) = 0u;
         *(uint32_t *)(r + 0x950) = 0xfu;
-        *(uint8_t *)(r + 0x9a6) = 1u;
+        *(uint8_t *)(r + 0x9a6) = 0u;
         *(uint8_t *)(r + 0x9a8) = 1u;
     }
 }

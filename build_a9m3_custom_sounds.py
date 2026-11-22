@@ -245,12 +245,8 @@ def patch_appfw(mod_elf_path: Path, out_so: Path) -> dict:
         (0x17D37B8, sym("a9_tramp_t5_insert"), True),
         (0x17D37FC, sym("a9_tramp_t6_insert"), True),
         (0x17D3840, sym("a9_tramp_t7_insert"), True),
-        # Menu route callers (scr7001_1004_controller::open_screen)
-        (0x223DB68, sym("a9_hook_menu_route"), True),
-        (0x223DBBC, sym("a9_hook_menu_route"), True),
-        (0x223DD30, sym("a9_hook_menu_route"), True),
+        # Menu route caller (scr7001_1004_controller::open_screen leaf opener ONLY; do NOT hook 0x223F134 back!)
         (0x223EB14, sym("a9_hook_menu_route"), True),
-        (0x223F134, sym("a9_hook_menu_route"), True),
         # scr7001_1005 (0x2d3 5-option selector) cursor-hover preview
         (0x22413FC, sym("a9_tramp_1005_cursor"), True),
         (0x224142C, sym("a9_tramp_1005_cursor"), True),
@@ -329,6 +325,8 @@ def patch_appfw(mod_elf_path: Path, out_so: Path) -> dict:
         0x5273D00: sym("a9_hook_slot_list_down"),
         0x5273D20: sym("a9_hook_slot_list_confirm"),
         0x5273D30: sym("a9_hook_slot_list_cancel"),
+        0x5273D40: sym("a9_hook_slot_list_touch0"),
+        0x5273D50: sym("a9_hook_slot_list_touch1"),
         0x5273D80: sym("a9_aux_list_aux0"),
         0x5273D90: sym("a9_aux_list_aux1"),
         # 0009_ctrl (Delete All Confirm)
@@ -573,12 +571,10 @@ def main() -> int:
         shutil.rmtree(OUT_DIR)
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     appfw_info = patch_appfw(mod_elf, OUT_DIR / "lib" / "appFw.so")
-    cpapp_info = patch_cpapp(OUT_DIR / "cpapp-b.bin")
     uxc_count = patch_all_uxc(OUT_DIR / "share" / "app")
     manifest = {
         "target": "ILCE-9M3 4.00",
         "appFw": appfw_info,
-        "cpapp": cpapp_info,
         "uxc_banks_patched": uxc_count,
         "uxc_strings": [
             {"resource_id": hex(sid - 0x1C000000), "zh": zh, "en": en}

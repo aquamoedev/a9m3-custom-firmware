@@ -79,6 +79,7 @@ csnd_native_text_item        = 0x02186928;
 csnd_native_dialog_widget    = 0x01bd7134;
 csnd_native_focus_widget     = 0x01bf7af0;
 csnd_native_assign_text      = 0x0193ef88;
+csnd_native_init_text_slot   = 0x01916fd4;
 csnd_native_presenter_slots  = 0x07358da0;
 csnd_native_controller_arena = 0x07358dc8;
 
@@ -132,6 +133,8 @@ csnd_original_slot_list_confirm   = 0x023e92a0;
 csnd_original_slot_list_cancel    = 0x023e8f58;
 csnd_original_slot_list_up        = 0x023e96fc;
 csnd_original_slot_list_down      = 0x023e97c8;
+csnd_original_slot_list_touch0    = 0x023e90cc;
+csnd_original_slot_list_touch1    = 0x023e91ac;
 csnd_original_slot_action_confirm = 0x023eb2ec;
 csnd_original_slot_action_cancel  = 0x023eaf7c;
 csnd_original_card_confirm        = 0x023e542c;
