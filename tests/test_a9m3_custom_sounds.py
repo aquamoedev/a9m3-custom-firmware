@@ -80,8 +80,8 @@ def test_elf_and_menu() -> None:
     assert raw[0x05CD0000:0x05CD0000 + 0x5028] != b"\x00" * 0x5028
     relasz = dyn["DT_RELASZ"]
     relacount = dyn["DT_RELACOUNT"]
-    assert relacount == 0x000F9E9A + 55
-    assert relasz == 0x017A6918 + 55 * 24
+    assert relacount == 0x000F9E9A + 70
+    assert relasz == 0x017A6918 + 70 * 24
 
     # Verify all RELACOUNT entries are R_AARCH64_RELATIVE (0x403)
     rela_off = 0xF3E8
@@ -94,7 +94,7 @@ def test_elf_and_menu() -> None:
         if rtype == 0x403:
             rela_map[r_off] = r_add
 
-    # Verify Screen[7] has 12 rows (10 stock + 2 custom) and both new rows are relocated
+    # Verify Screen[7] has 12 rows (10 stock + 0x59E + 0x59F), and 0x59F has 3 rows (0x5A0, 0x5A1, 0x5A2)!
     s7_off = 0x049A31F8
     assert struct.unpack_from("<I", raw, s7_off + 8)[0] == 12
     k10, d10, sub10 = struct.unpack_from("<QQQ", raw, s7_off + 0x100)
@@ -109,10 +109,15 @@ def test_elf_and_menu() -> None:
         raise KeyError(hex(va))
 
     assert struct.unpack_from("<I", raw, v2o(d10) + 0xBC)[0] == 0x973
+    assert struct.unpack_from("<I", raw, v2o(sub11) + 0x5C)[0] == 3
     row0_d = rela_map[sub11 + 0x70]
     row1_d = rela_map[sub11 + 0x80]
+    row2_k = struct.unpack_from("<Q", raw, v2o(sub11) + 0x88)[0]
+    row2_d = rela_map[sub11 + 0x90]
+    assert row2_k == 0x5A2
     assert struct.unpack_from("<I", raw, v2o(row0_d) + 0xBC)[0] == 0x973
     assert struct.unpack_from("<I", raw, v2o(row1_d) + 0xBC)[0] == 0x973
+    assert struct.unpack_from("<I", raw, v2o(row2_d) + 0xBC)[0] == 0x973
 
     # Verify UXC resolution across zh & en horizontal/vertical banks
     import menu_dump as D
@@ -126,12 +131,19 @@ def test_elf_and_menu() -> None:
     assert D.resolve(zh, 0x0200AB51) == "快门声音"
     assert D.resolve(zh, 0x0200AB52) == "媒体名称"
     assert D.resolve(zh, 0x0200AB56) == "是否将此音频文件导入？"
+    assert D.resolve(zh, 0x0200AB58) == "音量调节"
+    assert D.resolve(zh, 0x0200AB5A) == "1档"
+    assert D.resolve(zh, 0x0200AB5B) == "2档"
+    assert D.resolve(zh, 0x0200AB5C) == "3档"
     assert D.resolve(zh, 0x0200A00F) == "关"
     assert D.resolve(en, 0x0200AB44) == "Custom Shutter Sound"
     assert D.resolve(en, 0x0200AB46) == "Import Shutter Sound"
     assert D.resolve(en, 0x0200AB48) == "Shutter Sound A"
     assert D.resolve(en, 0x0200AB51) == "Shutter Sound"
     assert D.resolve(en, 0x0200AB52) == "Media Name"
+    assert D.resolve(en, 0x0200AB58) == "Shutter Sound Volume"
+    assert D.resolve(en, 0x0200AB5A) == "Level 1"
+    assert D.resolve(en, 0x0200AB5C) == "Level 3"
     assert D.resolve(en, 0x0200A00F) == "Off"
 
     # Verify Sony's actual libObj.so (0x123560) parser resolves stock & new entries in patched UXC!
@@ -727,18 +739,49 @@ def run_unicorn_tests() -> None:
     h.call("a9_hook_setting_exit", 0)
     assert len(h.cp_bufs) <= 1
 
-    # Confirm Slot A -> selected=1, all 8 shutter kinds (1,2,3,7,8,9,17,18) registered with prio=6 at +0x18!
+    # Confirm Slot A -> selected=1, ONLY <=20fps kinds (1,2,3,7,8) registered (30/60/120fps 9,17,18 kept stock)!
     h.play_events.clear()
     h.call("a9_menu_select_setter", 1)
     assert h.call("a9_menu_select_getter") == 1
-    assert set(h.sound_regs.keys()) >= {1, 2, 3, 7, 8, 9, 17, 18}
-    assert all(h.sound_regs[k]["prio"] == 6 for k in (1, 2, 3, 7, 8, 9, 17, 18))
+    assert set(h.sound_regs.keys()) == {1, 2, 3, 7, 8}
+    assert all(h.sound_regs[k]["prio"] == 6 for k in (1, 2, 3, 7, 8))
+
+    # Test Volume adjustment (1档/2档/3档 = 1x/2x/3x, default 1档 -> raw 0) + live hover preview + scaling!
+    assert h.call("a9_menu_volume_getter") == 0
+    cp_1x = bytes(list(h.cp_bufs.values())[0][:1984])
+    def f0_rms(buf: bytes) -> float:
+        s2 = 0; n = 0
+        for off in range(0, len(buf), 32):
+            sh = buf[off] & 7
+            for b in buf[off + 1:off + 32]:
+                sb = b - 256 if b >= 128 else b
+                v = sb << sh
+                s2 += v * v; n += 1
+        return (s2 / max(n, 1)) ** 0.5
+    rms1 = f0_rms(cp_1x)
+    h.uc.mem_write(h.leaf_buf, struct.pack("<I", 0x5A2))  # 音量调节
+    h.uc.mem_write(h.opt_buf, struct.pack("<I", 0x1423))  # hover 2档 (2x)
+    h.play_events.clear()
+    h.submitted_jobs.clear()
+    h.call("a9_hook_setting_cursor_moved", 0)
+    assert len(h.submitted_jobs) == 1
+    run_last_job()
+    assert any(ev[0] == 3 and ev[2] == 1 for ev in h.play_events)
+    rms2 = f0_rms(bytes(list(h.cp_bufs.values())[0][:1984]))
+    assert rms2 > 1.7 * rms1, f"2x gain expected >1.7x {rms1:.1f}, got {rms2:.1f}"
+    h.call("a9_menu_volume_setter", 2)  # commit 3档 (raw=2 -> step=3 -> 3x)
+    assert h.call("a9_menu_volume_getter") == 2
+    assert struct.unpack("<I", h.vfs["/setting/csnd_vol.bin"])[0] == 3
+    rms3 = f0_rms(bytes(list(h.cp_bufs.values())[0][:1984]))
+    assert rms3 > rms2, f"3x gain expected >2x ({rms2:.1f}), got {rms3:.1f}"
+    h.call("a9_hook_setting_exit", 0)
+    h.call("a9_menu_volume_setter", 0)  # restore 1档
 
     # Confirm Off -> selected=0!
     h.play_events.clear()
     h.call("a9_menu_select_setter", 0)
     assert h.call("a9_menu_select_getter") == 0
-    print("  [PASS] 5-option selector + 8 shutter kinds (priority=6 @ +0x18) + single CP buffer")
+    print("  [PASS] 5-option selector + Volume 1x/2x/3x + <=20fps kinds {1,2,3,7,8} + single CP buffer")
 
     # Test D: Slot List, 0004_pres (presenter+0x3780 & no - 0:00:00), 0005_pres (0x56FFEB8 prompt swap), Import, Delete All
     print("[3/4] Testing 4-slot UI, File List 0x3780, 0005 Confirm prompt swap, Delete All in Unicorn...")

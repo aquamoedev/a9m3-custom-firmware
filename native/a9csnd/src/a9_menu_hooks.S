@@ -27,13 +27,13 @@ a9_get_aslr_base:
     ret
 .endm
 
-MAKE_MAP_HOOK a9_tramp_t1_insert, csnd_orig_t1_insert, a9_csnd_t1_entries, (3 * 16)
-MAKE_MAP_HOOK a9_tramp_t2_insert, csnd_orig_t2_insert, a9_csnd_t2_entries, (5 * 16)
-MAKE_MAP_HOOK a9_tramp_t3_insert, csnd_orig_t3_insert, a9_csnd_t3_entries, (4 * 16)
+MAKE_MAP_HOOK a9_tramp_t1_insert, csnd_orig_t1_insert, a9_csnd_t1_entries, (4 * 16)
+MAKE_MAP_HOOK a9_tramp_t2_insert, csnd_orig_t2_insert, a9_csnd_t2_entries, (8 * 16)
+MAKE_MAP_HOOK a9_tramp_t3_insert, csnd_orig_t3_insert, a9_csnd_t3_entries, (5 * 16)
 MAKE_MAP_HOOK a9_tramp_t4_insert, csnd_orig_t4_insert, a9_csnd_t4_entries, (1 * 16)
-MAKE_MAP_HOOK a9_tramp_t5_insert, csnd_orig_t5_insert, a9_csnd_t5_entries, (4 * 8)
-MAKE_MAP_HOOK a9_tramp_t6_insert, csnd_orig_t6_insert, a9_csnd_t6_entries, (5 * 8)
-MAKE_MAP_HOOK a9_tramp_t7_insert, csnd_orig_t7_insert, a9_csnd_t7_entries, (4 * 8)
+MAKE_MAP_HOOK a9_tramp_t5_insert, csnd_orig_t5_insert, a9_csnd_t5_entries, (5 * 8)
+MAKE_MAP_HOOK a9_tramp_t6_insert, csnd_orig_t6_insert, a9_csnd_t6_entries, (8 * 8)
+MAKE_MAP_HOOK a9_tramp_t7_insert, csnd_orig_t7_insert, a9_csnd_t7_entries, (5 * 8)
 
 /* --- 2. scr7001_1005 (0x2d3 5-option selector) cursor-hover preview hooks --- */
     .global a9_tramp_1005_cursor

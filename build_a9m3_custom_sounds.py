@@ -105,6 +105,12 @@ UXC_STRINGS = [
     (0x1E00AB55, "",                               ""),
     (0x1E00AB56, "是否将此音频文件导入？",           "Import this audio file?"),
     (0x1E00AB57, "是否删除此快门声音？",             "Delete this custom shutter sound?"),
+    (0x1E00AB58, "音量调节",                       "Shutter Sound Volume"),
+    (0x1E00AB59, "调节自定义快门声音的播放音量。",   "Adjusts custom shutter sound playback volume."),
+    (0x1E00AB5A, "1档",                            "Level 1"),
+    (0x1E00AB5B, "2档",                            "Level 2"),
+    (0x1E00AB5C, "3档",                            "Level 3"),
+    (0x1E00AB5D, "",                               ""),
 ]
 
 
@@ -218,12 +224,13 @@ def patch_appfw(mod_elf_path: Path, out_so: Path) -> dict:
     # Clear old .rela.plt area (to be reclaimed by expanded .rela.dyn)
     out[STOCK_JMPREL_OFF:STOCK_JMPREL_OFF + STOCK_JMPREL_SZ] = b"\x00" * STOCK_JMPREL_SZ
 
-    # 1. Patch Screen[7] (拍摄 -> 快门/静音) count 10 -> 12 and rows 10 & 11
+    # 1. Patch Screen[7] (拍摄 -> 快门/静音) count 10 -> 12 and rows 10 & 11 (音量调节 lives inside 0x59F subpage)
     s7_off = va_to_file_off(SCREEN7_VA)
     assert struct.unpack_from("<I", out, s7_off + 8)[0] == 10
     struct.pack_into("<I", out, s7_off + 8, 12)
     leaf_va = sym("a9_csnd_select_leaf")
     sub_va = sym("a9_csnd_manage_subpage")
+    vol_va = sym("a9_csnd_volume_leaf")
     # Row 10 (+0x10 + 10*0x18 = +0x100)
     struct.pack_into("<QQQ", out, s7_off + 0x100, 0x59E, leaf_va, 0)
     # Row 11 (+0x10 + 11*0x18 = +0x118)
@@ -231,9 +238,9 @@ def patch_appfw(mod_elf_path: Path, out_so: Path) -> dict:
     new_relocs[SCREEN7_VA + 0x108] = leaf_va
     new_relocs[SCREEN7_VA + 0x128] = sub_va
 
-    # 2. Patch profile_update max ID check: cmp w1, #0x2ea -> cmp w1, #0x5a1
+    # 2. Patch profile_update max ID check: cmp w1, #0x2ea -> cmp w1, #0x5a2
     assert struct.unpack_from("<I", out, 0x1C9C864)[0] == 0x710BA83F
-    struct.pack_into("<I", out, 0x1C9C864, 0x7116843F)  # cmp w1, #0x5a1
+    struct.pack_into("<I", out, 0x1C9C864, 0x7116883F)  # cmp w1, #0x5a2
 
     # 3. Patch .text bl/b hooks
     text_hooks = [
@@ -441,6 +448,7 @@ def patch_appfw(mod_elf_path: Path, out_so: Path) -> dict:
         "symbols": {
             "select_leaf": hex(leaf_va),
             "manage_subpage": hex(sub_va),
+            "volume_leaf": hex(vol_va),
             "menu_route": hex(sym("a9_hook_menu_route")),
             "cursor_tramp": hex(sym("a9_tramp_1005_cursor")),
         },
@@ -542,8 +550,12 @@ def patch_uxc_bank(raw: bytes, is_zh: bool) -> bytes:
         rec = struct.pack("<I", stored_id) + txt.encode("utf-8") + b"\x00"
         while len(rec) & 3:
             rec += b"\x00"
-        offs[idx] = len(body) // 4
-        body.extend(rec)
+        word_off = len(body) // 4
+        if word_off < 0xFFFF:
+            offs[idx] = word_off
+            body.extend(rec)
+        else:
+            offs[idx] = 0xFFFF
 
     new_base = 16 + 2 * new_cnt
     assert new_base == 16 + (((new_cnt * 0x1001) >> 11) & 0x7FFC)

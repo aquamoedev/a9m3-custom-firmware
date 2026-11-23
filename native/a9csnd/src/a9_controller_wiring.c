@@ -339,7 +339,7 @@ void a9_hook_setting_cursor_moved(void *controller) {
     uint32_t leaf_id, opt_id;
     (void)controller;
     leaf_id = *csnd_1005_get_leaf();
-    if (leaf_id != A9_CSND_MENU_SELECT_LEAF) return;
+    if (leaf_id != A9_CSND_MENU_SELECT_LEAF && leaf_id != A9_CSND_MENU_VOLUME) return;
     opt_id = *csnd_1005_get_opt();
     a9_preview_submit_async(csnd_native_manager_get(), opt_id);
 }
@@ -350,10 +350,15 @@ void a9_hook_setting_touch_row(void *controller, const void *msg) {
     (void)controller;
     if (!msg) return;
     leaf_id = *csnd_1005_get_leaf();
-    if (leaf_id != A9_CSND_MENU_SELECT_LEAF) return;
     row = *(const int32_t *)((const uint8_t *)msg + 0xc) - 9;
-    if (row >= 0 && row <= 4) {
-        a9_preview_submit_async(csnd_native_manager_get(), A9_CSND_OPT_OFF + (uint32_t)row);
+    if (leaf_id == A9_CSND_MENU_SELECT_LEAF) {
+        if (row >= 0 && row <= 4) {
+            a9_preview_submit_async(csnd_native_manager_get(), A9_CSND_OPT_OFF + (uint32_t)row);
+        }
+    } else if (leaf_id == A9_CSND_MENU_VOLUME) {
+        if (row >= 0 && row <= 2) {
+            a9_preview_submit_async(csnd_native_manager_get(), A9_CSND_OPT_VOL_1 + (uint32_t)row);
+        }
     }
 }
 
@@ -361,7 +366,7 @@ void a9_hook_setting_exit(void *controller) {
     uint32_t leaf_id;
     (void)controller;
     leaf_id = *csnd_1005_get_leaf();
-    if (leaf_id == A9_CSND_MENU_SELECT_LEAF) {
+    if (leaf_id == A9_CSND_MENU_SELECT_LEAF || leaf_id == A9_CSND_MENU_VOLUME) {
         a9_preview_cancel_pending();
         a9_engine_preview_stop();
     }

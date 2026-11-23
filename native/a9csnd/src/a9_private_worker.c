@@ -54,6 +54,9 @@ static void job_execute(a9_private_job *j) {
             } else if (j->opt_val >= A9_CSND_OPT_SLOT_A &&
                        j->opt_val <= A9_CSND_OPT_SLOT_D) {
                 (void)a9_engine_preview_slot(j->opt_val - A9_CSND_OPT_SLOT_A);
+            } else if (j->opt_val >= A9_CSND_OPT_VOL_1 &&
+                       j->opt_val <= A9_CSND_OPT_VOL_3) {
+                (void)a9_engine_preview_volume(j->opt_val - A9_CSND_OPT_VOL_1 + 1u);
             }
         }
         return;

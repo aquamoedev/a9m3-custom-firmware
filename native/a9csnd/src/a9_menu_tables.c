@@ -83,7 +83,9 @@ typedef struct __attribute__((packed)) {
     uint64_t row0_desc;     /* +0x70 */
     uint64_t row1_key;      /* +0x78 */
     uint64_t row1_desc;     /* +0x80 */
-    uint64_t zero88;        /* +0x88 */
+    uint64_t row2_key;      /* +0x88 */
+    uint64_t row2_desc;     /* +0x90 */
+    uint64_t zero98;        /* +0x98 */
 } a9_subpage_rec_t;
 
 typedef struct __attribute__((packed)) {
@@ -113,6 +115,23 @@ void a9_menu_select_setter(uint32_t val) {
     if (val <= A9_CSND_SLOT_COUNT) {
         if (a9_store_set_selected(val) == SS_OK) {
             (void)a9_engine_apply_selection(val);
+        }
+    }
+}
+
+uint32_t a9_menu_volume_getter(void) {
+    uint32_t v;
+    a9_engine_boot_init();
+    v = a9_store_get_volume();
+    return (v >= 1u && v <= 3u) ? (v - 1u) : 0u;
+}
+
+void a9_menu_volume_setter(uint32_t raw) {
+    uint32_t v = raw + 1u;
+    a9_engine_boot_init();
+    if (v >= 1u && v <= 3u) {
+        if (a9_store_set_volume(v) == SS_OK) {
+            (void)a9_engine_apply_selection(a9_store_get_selected());
         }
     }
 }
@@ -242,7 +261,44 @@ a9_leaf_rec_t a9_csnd_delete_all_leaf = {
     .parent_bc = 0x973u,
 };
 
-/* Row 11: 导入快门声音 (subpage modeled 1:1 on Manage User LUT 0x533b158) */
+__attribute__((section(".csnd_rw")))
+a9_option_rec_t a9_csnd_volume_options[3] = {
+    OPT_ENTRY(A9_CSND_OPT_VOL_1, A9_TXT_VOL_1, A9_TXT_VOLUME_DESC, 0u, a9_menu_always_avail, a9_menu_not_blocked),
+    OPT_ENTRY(A9_CSND_OPT_VOL_2, A9_TXT_VOL_2, A9_TXT_VOLUME_DESC, 1u, a9_menu_always_avail, a9_menu_not_blocked),
+    OPT_ENTRY(A9_CSND_OPT_VOL_3, A9_TXT_VOL_3, A9_TXT_VOLUME_DESC, 2u, a9_menu_always_avail, a9_menu_not_blocked),
+};
+
+/* Subpage row 2: 音量调节 (3-option selector: 1档 / 2档 / 3档) */
+__attribute__((section(".csnd_rw")))
+a9_leaf_rec_t a9_csnd_volume_leaf = {
+    .title_id = A9_TXT_VOLUME_TITLE,
+    .pad04 = 0xffffffffu,
+    .pad08 = 0xffffffffu,
+    .desc_id = A9_TXT_VOLUME_DESC,
+    .pad10 = 0xffffffffu,
+    .invalid_parent = A9_CSND_MENU_MANAGE_SUB,
+    .alias18 = 0x2000000120000001ULL,
+    .scene1 = A9_SCENE_SETTING_LIST,
+    .scene2 = A9_SCENE_INVALID,
+    .flags28 = { 0x0001000100010101ULL, 0x0001000100010001ULL,
+                 0x0001000100010001ULL, 0x0001000100010001ULL,
+                 0x0001000100010001ULL },
+    .opt_count = 3u,
+    .opt_array = (uintptr_t)a9_csnd_volume_options,
+    .pad60 = 0xffffffffu,
+    .kind_word = 0x801u,
+    .flags68 = 0x4103ULL,
+    .avail_cb = (uintptr_t)a9_menu_always_avail,
+    .getter_cb = (uintptr_t)a9_menu_volume_getter,
+    .setter_cb = (uintptr_t)a9_menu_volume_setter,
+    .cb88 = 0,
+    .has_opts90 = 1u,
+    .enable_cb = (uintptr_t)a9_menu_not_blocked,
+    .tag_b8 = 0x4103u,
+    .parent_bc = 0x973u,
+};
+
+/* Row 11: 导入快门声音 (3 rows: 导入/编辑, 删除所有, 音量调节) */
 __attribute__((section(".csnd_rw")))
 a9_subpage_rec_t a9_csnd_manage_subpage = {
     .title_id = A9_TXT_MANAGE_TITLE,
@@ -256,12 +312,14 @@ a9_subpage_rec_t a9_csnd_manage_subpage = {
     .flags38 = { 0x0001000100010000ULL, 0x0001000100000000ULL,
                  0x0001000000010001ULL, 0x0001000000000001ULL },
     .one58 = 1u,
-    .row_count = 2u,
+    .row_count = 3u,
     .flags60 = 0x2000000120000001ULL,
     .row0_key = A9_CSND_MENU_IMPORT_EDIT,
     .row0_desc = (uintptr_t)&a9_csnd_import_edit_leaf,
     .row1_key = A9_CSND_MENU_DELETE_ALL,
     .row1_desc = (uintptr_t)&a9_csnd_delete_all_leaf,
+    .row2_key = A9_CSND_MENU_VOLUME,
+    .row2_desc = (uintptr_t)&a9_csnd_volume_leaf,
 };
 
 #define PROF_ENTRY(mid) \
@@ -279,58 +337,69 @@ a9_subpage_rec_t a9_csnd_manage_subpage = {
     }
 
 __attribute__((section(".csnd_rw")))
-a9_profile_rec_t a9_csnd_profiles[4] = {
+a9_profile_rec_t a9_csnd_profiles[5] = {
     PROF_ENTRY(A9_CSND_MENU_SELECT_LEAF),
     PROF_ENTRY(A9_CSND_MENU_MANAGE_SUB),
     PROF_ENTRY(A9_CSND_MENU_IMPORT_EDIT),
     PROF_ENTRY(A9_CSND_MENU_DELETE_ALL),
+    PROF_ENTRY(A9_CSND_MENU_VOLUME),
 };
 
 /* Startup std::map insertion ranges (consumed by a9_menu_hooks.S) */
 __attribute__((section(".csnd_rw")))
-a9_map_ptr_entry_t a9_csnd_t1_entries[3] = {
+a9_map_ptr_entry_t a9_csnd_t1_entries[4] = {
     { A9_CSND_MENU_SELECT_LEAF, (uintptr_t)&a9_csnd_select_leaf },
     { A9_CSND_MENU_IMPORT_EDIT, (uintptr_t)&a9_csnd_import_edit_leaf },
     { A9_CSND_MENU_DELETE_ALL,  (uintptr_t)&a9_csnd_delete_all_leaf },
+    { A9_CSND_MENU_VOLUME,      (uintptr_t)&a9_csnd_volume_leaf },
 };
 __attribute__((section(".csnd_rw")))
-a9_map_ptr_entry_t a9_csnd_t2_entries[5] = {
+a9_map_ptr_entry_t a9_csnd_t2_entries[8] = {
     { A9_CSND_OPT_OFF,    (uintptr_t)&a9_csnd_select_options[0] },
     { A9_CSND_OPT_SLOT_A, (uintptr_t)&a9_csnd_select_options[1] },
     { A9_CSND_OPT_SLOT_B, (uintptr_t)&a9_csnd_select_options[2] },
     { A9_CSND_OPT_SLOT_C, (uintptr_t)&a9_csnd_select_options[3] },
     { A9_CSND_OPT_SLOT_D, (uintptr_t)&a9_csnd_select_options[4] },
+    { A9_CSND_OPT_VOL_1,  (uintptr_t)&a9_csnd_volume_options[0] },
+    { A9_CSND_OPT_VOL_2,  (uintptr_t)&a9_csnd_volume_options[1] },
+    { A9_CSND_OPT_VOL_3,  (uintptr_t)&a9_csnd_volume_options[2] },
 };
 __attribute__((section(".csnd_rw")))
-a9_map_ptr_entry_t a9_csnd_t3_entries[4] = {
+a9_map_ptr_entry_t a9_csnd_t3_entries[5] = {
     { A9_CSND_MENU_SELECT_LEAF, (uintptr_t)&a9_csnd_profiles[0] },
     { A9_CSND_MENU_MANAGE_SUB,  (uintptr_t)&a9_csnd_profiles[1] },
     { A9_CSND_MENU_IMPORT_EDIT, (uintptr_t)&a9_csnd_profiles[2] },
     { A9_CSND_MENU_DELETE_ALL,  (uintptr_t)&a9_csnd_profiles[3] },
+    { A9_CSND_MENU_VOLUME,      (uintptr_t)&a9_csnd_profiles[4] },
 };
 __attribute__((section(".csnd_rw")))
 a9_map_ptr_entry_t a9_csnd_t4_entries[1] = {
     { A9_CSND_MENU_MANAGE_SUB,  (uintptr_t)&a9_csnd_manage_subpage },
 };
 __attribute__((section(".csnd_rw")))
-a9_map_u32_entry_t a9_csnd_t5_entries[4] = {
+a9_map_u32_entry_t a9_csnd_t5_entries[5] = {
     { A9_CSND_MENU_SELECT_LEAF, 0x33au },
     { A9_CSND_MENU_MANAGE_SUB,  0x33au },
     { A9_CSND_MENU_IMPORT_EDIT, 0x33au },
     { A9_CSND_MENU_DELETE_ALL,  0x33au },
+    { A9_CSND_MENU_VOLUME,      0x33au },
 };
 __attribute__((section(".csnd_rw")))
-a9_map_u32_entry_t a9_csnd_t6_entries[5] = {
+a9_map_u32_entry_t a9_csnd_t6_entries[8] = {
     { A9_CSND_OPT_OFF,    A9_CSND_MENU_SELECT_LEAF },
     { A9_CSND_OPT_SLOT_A, A9_CSND_MENU_SELECT_LEAF },
     { A9_CSND_OPT_SLOT_B, A9_CSND_MENU_SELECT_LEAF },
     { A9_CSND_OPT_SLOT_C, A9_CSND_MENU_SELECT_LEAF },
     { A9_CSND_OPT_SLOT_D, A9_CSND_MENU_SELECT_LEAF },
+    { A9_CSND_OPT_VOL_1,  A9_CSND_MENU_VOLUME },
+    { A9_CSND_OPT_VOL_2,  A9_CSND_MENU_VOLUME },
+    { A9_CSND_OPT_VOL_3,  A9_CSND_MENU_VOLUME },
 };
 __attribute__((section(".csnd_rw")))
-a9_map_u32_entry_t a9_csnd_t7_entries[4] = {
+a9_map_u32_entry_t a9_csnd_t7_entries[5] = {
     { A9_CSND_MENU_SELECT_LEAF, 7u },
     { A9_CSND_MENU_MANAGE_SUB,  7u },
     { A9_CSND_MENU_IMPORT_EDIT, 7u },
     { A9_CSND_MENU_DELETE_ALL,  7u },
+    { A9_CSND_MENU_VOLUME,      7u },
 };

@@ -118,17 +118,15 @@ typedef struct {
     const char *stock_path;
 } a9_kind_plan_t;
 
-static const a9_kind_plan_t kind_plans[8] = {
+/* Stock A9M3 shutter sound resources (<= 20fps ONLY; leave 30/60/120fps KindID 9/17/18 stock). */
+static const a9_kind_plan_t kind_plans[5] = {
     {  3u, 6u, 0u, 0u,     0u,     "/usr/share/avsystemsound/Dslr_Emnt_High_10FPS_Kasha.bin" },
     {  1u, 6u, 0u, 0u,     0u,     "/usr/share/avsystemsound/Dslr_Emnt_High_Shutter_Ka.bin" },
     {  2u, 6u, 0u, 0u,     0u,     "/usr/share/avsystemsound/Dslr_Emnt_High_Shutter_Sha.bin" },
     {  7u, 6u, 0u, 0u,     0u,     "/usr/share/avsystemsound/Dslr_Emnt_High_Shutter_Burst.bin" },
     {  8u, 6u, 1u, 0x4e0u, 0x720u, "/usr/share/avsystemsound/20fps_KaSha.bin" },
-    {  9u, 6u, 1u, 0x4e0u, 0x720u, "/usr/share/avsystemsound/Dslr_Emnt_High_Shutter_CONTINUOUS.bin" },
-    { 17u, 6u, 1u, 0x380u, 0x500u, "/usr/share/avsystemsound/Dslr_Emnt_High_Shutter_CONTINUOUS_60fps.bin" },
-    { 18u, 6u, 1u, 0x300u, 0x440u, "/usr/share/avsystemsound/Dslr_Emnt_High_Shutter_CONTINUOUS_120fps.bin" },
 };
-#define NUM_KINDS 8u
+#define NUM_KINDS 5u
 
 /* Magic kinds handled by our cpapp-b.bin hook at 0x2b7048:
  *   0xFE: silently load kind=3 into CP DSP & enable custom capture playback
@@ -296,6 +294,36 @@ static void restore_stock_locked(void) {
     }
 }
 
+static void scale_f0_volume(uint8_t *buf, uint32_t len, uint32_t vol_gain) {
+    uint32_t off, i;
+    if (!buf || vol_gain <= 1u) return;
+    if (vol_gain > 3u) vol_gain = 3u;
+    for (off = 0; off + 32u <= len; off += 32u) {
+        uint32_t sh_in = (uint32_t)(buf[off] & 7u);
+        int32_t smp[31];
+        uint32_t peak = 0u, sh_out = 0u;
+        for (i = 0; i < 31u; i++) {
+            int32_t raw = (int32_t)(int8_t)buf[off + 1u + i];
+            int32_t v = (raw << sh_in) * (int32_t)vol_gain;
+            if (v > 16256) v = 16256;
+            if (v < -16384) v = -16384;
+            uint32_t a = (uint32_t)(v < 0 ? -v : v);
+            smp[i] = v;
+            if (a > peak) peak = a;
+        }
+        while (sh_out < 7u && peak > (127u << sh_out)) sh_out++;
+        buf[off] = (uint8_t)sh_out;
+        for (i = 0; i < 31u; i++) {
+            int32_t v = smp[i];
+            uint32_t a = (uint32_t)(v < 0 ? -v : v);
+            uint32_t q = (a + (sh_out ? (1u << (sh_out - 1u)) : 0u)) >> sh_out;
+            if (v >= 0 && q > 127u) q = 127u;
+            if (v < 0 && q > 128u) q = 128u;
+            buf[off + 1u + i] = (uint8_t)(v < 0 ? -(int32_t)q : (int32_t)q);
+        }
+    }
+}
+
 static int apply_selection_locked(uint32_t sel) {
     uint32_t len = 0;
     uint32_t i;
@@ -310,6 +338,7 @@ static int apply_selection_locked(uint32_t sel) {
         restore_stock_locked();
         return rc;
     }
+    scale_f0_volume(engine_payload, len, a9_store_get_volume());
     rc = xfer_to_cp(engine_payload, len, &shared_cp, &shared_cp_valid);
     if (rc != SS_OK) return rc;
     for (i = 0; i < NUM_KINDS; i++) {
@@ -344,14 +373,11 @@ int a9_engine_apply_selection(uint32_t sel) {
     return rc;
 }
 
-int a9_engine_preview_slot(uint32_t slot) {
+static int preview_slot_volume_locked(uint32_t slot, uint32_t vol_step) {
     uint32_t len = 0;
     int rc;
     a9_play_t stop_req, play_req;
     uint32_t st = 0;
-    a9_engine_boot_init();
-    if (slot >= A9_CSND_SLOT_COUNT) return SS_INVALID;
-    lock_enter();
     memset(&stop_req, 0, sizeof(stop_req));
     stop_req.kind = 3u;
     csnd_snd_play_ctl(&stop_req, &st);
@@ -359,13 +385,12 @@ int a9_engine_preview_slot(uint32_t slot) {
     rc = a9_store_read_slot_payload(slot, engine_payload, sizeof(engine_payload), &len, 0);
     if (rc != SS_OK) {
         preview_active = 0;
-        lock_leave();
         return rc;
     }
+    scale_f0_volume(engine_payload, len, vol_step);
     rc = xfer_to_cp(engine_payload, len, &shared_cp, &shared_cp_valid);
     if (rc != SS_OK) {
         preview_active = 0;
-        lock_leave();
         return rc;
     }
     register_kind_addr(&kind_plans[0], shared_cp.address, len, 0);
@@ -376,8 +401,41 @@ int a9_engine_preview_slot(uint32_t slot) {
     play_req.enable = 1u;
     csnd_snd_play_ctl(&play_req, &st);
     preview_active = 1u;
-    lock_leave();
     return SS_OK;
+}
+
+int a9_engine_preview_slot(uint32_t slot) {
+    int rc;
+    a9_engine_boot_init();
+    if (slot >= A9_CSND_SLOT_COUNT) return SS_INVALID;
+    lock_enter();
+    rc = preview_slot_volume_locked(slot, a9_store_get_volume());
+    lock_leave();
+    return rc;
+}
+
+int a9_engine_preview_volume(uint32_t vol_step) {
+    uint32_t sel, slot = 0xffffffffu, i;
+    int rc;
+    a9_engine_boot_init();
+    if (vol_step < 1u || vol_step > 3u) return SS_INVALID;
+    sel = a9_store_get_selected();
+    if (sel >= 1u && sel <= A9_CSND_SLOT_COUNT) {
+        slot = sel - 1u;
+    } else {
+        for (i = 0; i < A9_CSND_SLOT_COUNT; i++) {
+            a9_slot_meta m;
+            if (a9_store_get_slot_meta(i, &m) == SS_OK && m.filled) {
+                slot = i;
+                break;
+            }
+        }
+    }
+    if (slot >= A9_CSND_SLOT_COUNT) return SS_OK;
+    lock_enter();
+    rc = preview_slot_volume_locked(slot, vol_step);
+    lock_leave();
+    return rc;
 }
 
 void a9_engine_preview_stop(void) {

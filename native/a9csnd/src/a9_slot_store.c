@@ -47,6 +47,8 @@ static inline long sc4(long n, long a0, long a1, long a2, long a3) {
 static const char store_dir[] = "/setting/csnd";
 static const char selected_path[] = "/setting/csnd_sel.bin";
 static const char selected_tmp[] = "/setting/csnd_sel.tmp";
+static const char volume_path[] = "/setting/csnd_vol.bin";
+static const char volume_tmp[] = "/setting/csnd_vol.tmp";
 static const char *const slot_paths[A9_CSND_SLOT_COUNT] = {
     "/setting/csnd_a.bin",
     "/setting/csnd_b.bin",
@@ -125,6 +127,7 @@ static int atomic_write_two(const char *tmp_path, const char *dst_path,
 
 static a9_slot_meta slot_cache[A9_CSND_SLOT_COUNT];
 static uint32_t selected_cache;
+static uint32_t volume_cache = 1u;
 static uint32_t store_initialized;
 static uint32_t store_lock;
 
@@ -170,7 +173,7 @@ static void reload_slot_meta(uint32_t slot) {
 void a9_store_init(void) {
     uint8_t sel_buf[4];
     size_t got = 0;
-    uint32_t i, val = 0;
+    uint32_t i, val = 0, vval = 1u;
     st_enter();
     if (!store_initialized) {
         sc3(SYS_mkdirat, AT_FDCWD, (long)store_dir, 0755);
@@ -180,9 +183,39 @@ void a9_store_init(void) {
             if (val > A9_CSND_SLOT_COUNT || (val >= 1 && !slot_cache[val - 1].filled)) val = 0;
         }
         selected_cache = val;
+        got = 0;
+        if (read_all_path(volume_path, sel_buf, sizeof(sel_buf), &got) == 0 && got == 4) {
+            vval = rd_le32(sel_buf);
+            if (vval < 1u || vval > 3u) vval = 1u;
+        }
+        volume_cache = vval;
         store_initialized = 1;
     }
     st_leave();
+}
+
+uint32_t a9_store_get_volume(void) {
+    uint32_t v;
+    a9_store_init();
+    st_enter();
+    v = volume_cache;
+    st_leave();
+    return v;
+}
+
+int a9_store_set_volume(uint32_t vol_step) {
+    uint8_t buf[4];
+    a9_store_init();
+    if (vol_step < 1u || vol_step > 3u) return SS_INVALID;
+    st_enter();
+    wr_le32(buf, vol_step);
+    if (atomic_write_two(volume_tmp, volume_path, buf, 4, 0, 0) != 0) {
+        st_leave();
+        return SS_STORAGE;
+    }
+    volume_cache = vol_step;
+    st_leave();
+    return SS_OK;
 }
 
 uint32_t a9_store_get_selected(void) {

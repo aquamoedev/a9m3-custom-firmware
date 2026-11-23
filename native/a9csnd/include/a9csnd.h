@@ -18,12 +18,16 @@ static inline size_t a9_cstr_len(const char *s) {
 #define A9_CSND_MENU_MANAGE_SUB     0x59Fu  /* 导入快门声音 (subpage) */
 #define A9_CSND_MENU_IMPORT_EDIT    0x5A0u  /* 导入/编辑 (launches scene 0x156) */
 #define A9_CSND_MENU_DELETE_ALL     0x5A1u  /* 删除所有 (launches scene 0x161) */
+#define A9_CSND_MENU_VOLUME         0x5A2u  /* 音量调节 (10-option selector: 10%..100%) */
 
 #define A9_CSND_OPT_OFF             0x141Du /* 关 */
 #define A9_CSND_OPT_SLOT_A          0x141Eu /* 快门声音A */
 #define A9_CSND_OPT_SLOT_B          0x141Fu /* 快门声音B */
 #define A9_CSND_OPT_SLOT_C          0x1420u /* 快门声音C */
 #define A9_CSND_OPT_SLOT_D          0x1421u /* 快门声音D */
+#define A9_CSND_OPT_VOL_1           0x1422u /* 1档 */
+#define A9_CSND_OPT_VOL_2           0x1423u /* 2档 */
+#define A9_CSND_OPT_VOL_3           0x1424u /* 3档 */
 
 /* New UXC text IDs appended to all 68 _horizontal.uxc / _vertical.uxc banks */
 #define A9_TXT_SELECT_TITLE         0x0200AB44u /* 自定义快门声音 */
@@ -45,6 +49,11 @@ static inline size_t a9_cstr_len(const char *s) {
 #define A9_TXT_DELALL_PROMPT        0x0200AB54u /* 删除所有已导入的快门声音？ */
 #define A9_TXT_CONFIRM_IMPORT_HDR   0x0200AB56u /* 是否将此音频文件导入？ */
 #define A9_TXT_CONFIRM_DELETE_HDR   0x0200AB57u /* 是否删除此快门声音？ */
+#define A9_TXT_VOLUME_TITLE         0x0200AB58u /* 音量调节 */
+#define A9_TXT_VOLUME_DESC          0x0200AB59u
+#define A9_TXT_VOL_1                0x0200AB5Au /* 1档 */
+#define A9_TXT_VOL_2                0x0200AB5Bu /* 2档 */
+#define A9_TXT_VOL_3                0x0200AB5Cu /* 3档 */
 #define A9_TXT_OFF                  0x0200A00Fu /* 关 (stock UXC ID) */
 
 /* A9M3 native scene IDs for scr7246 & scr7001_1005 */
@@ -126,6 +135,8 @@ typedef struct {
 void a9_store_init(void);
 uint32_t a9_store_get_selected(void); /* 0 = Off, 1..4 = A..D */
 int a9_store_set_selected(uint32_t sel);
+uint32_t a9_store_get_volume(void); /* 1..3 (1x, 2x, 3x) */
+int a9_store_set_volume(uint32_t vol_step);
 int a9_store_get_slot_meta(uint32_t slot, a9_slot_meta *out);
 int a9_store_read_slot_payload(uint32_t slot, uint8_t *buf, uint32_t cap,
                                uint32_t *out_len, char media_name[A9_CSND_MEDIA_NAME_BYTES]);
@@ -138,6 +149,7 @@ int a9_store_delete_all(void);
 void a9_engine_boot_init(void);
 int a9_engine_apply_selection(uint32_t sel);
 int a9_engine_preview_slot(uint32_t slot);
+int a9_engine_preview_volume(uint32_t vol_step);
 void a9_engine_preview_stop(void);
 void a9_engine_refresh_if_active(uint32_t slot);
 
