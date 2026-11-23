@@ -53,26 +53,29 @@ int ss_parse_wav(const uint8_t *wav, size_t length, ss_format *output) {
     ss_format f;
     size_t pos = 12;
     int have_fmt = 0, have_data = 0;
+    uint64_t riff_end;
     if (!wav || !output || length < 12) return SS_WAV_INVALID;
     if (length > SS_MAX_WAV_BYTES) return SS_LIMIT;
+    riff_end = (uint64_t)le32(wav + 4) + 8u;
     if (memcmp(wav, "RIFF", 4) || memcmp(wav + 8, "WAVE", 4) ||
-        (uint64_t)le32(wav + 4) + 8u != length)
+        riff_end < 12u || riff_end > length)
         return SS_WAV_INVALID;
+    if (riff_end < length) length = (size_t)riff_end;
     memset(&f, 0, sizeof(f));
-    while (pos < length) {
+    while (pos + 8 <= length) {
         uint32_t size;
         size_t start, padded;
-        if (length - pos < 8) return SS_WAV_INVALID;
         size = le32(wav + pos + 4);
         start = pos + 8;
         if ((size_t)size > length - start) return SS_WAV_INVALID;
         padded = (size_t)size + (size & 1u);
-        if (padded > length - start) return SS_WAV_INVALID;
+        if (padded > length - start) padded = length - start;
         if (!memcmp(wav + pos, "fmt ", 4)) {
-            uint32_t byte_rate;
-            if (have_fmt || (size != 16 && size != 18) || le16(wav + start) != 1)
+            uint32_t byte_rate, wfmt;
+            if (have_fmt || (size != 16 && size != 18 && size != 40))
                 return SS_WAV_INVALID;
-            if (size == 18 && le16(wav + start + 16) != 0)
+            wfmt = le16(wav + start);
+            if (wfmt != 1 && !(wfmt == 0xFFFEu && size == 40 && le16(wav + start + 24) == 1))
                 return SS_WAV_INVALID;
             f.channels = le16(wav + start + 2);
             f.sample_rate = le32(wav + start + 4);

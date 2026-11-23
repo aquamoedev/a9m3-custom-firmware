@@ -116,9 +116,23 @@ static int scan_one_dir(const uint8_t *media, uint32_t card, const char *dir,
                 break;
             }
             a9_picker_entry *entry = &out->entries[out->count++];
+            uint16_t fdate = 0, ftime = 0;
+            memcpy(&fdate, fileinfo + 0x14, 2);
+            memcpy(&ftime, fileinfo + 0x16, 2);
             entry->kind = 2;
             entry->name_bytes = (uint32_t)length;
             entry->file_bytes = bytes;
+            if (fdate != 0u) {
+                entry->year  = (uint16_t)(1980u + ((fdate >> 9) & 0x7fu));
+                entry->month = (uint8_t)((fdate >> 5) & 0xfu);
+                entry->day   = (uint8_t)(fdate & 0x1fu);
+            } else {
+                entry->year = 2025u; entry->month = 1u; entry->day = 1u;
+            }
+            entry->hour = (uint8_t)((ftime >> 11) & 0x1fu);
+            entry->min  = (uint8_t)((ftime >> 5) & 0x3fu);
+            entry->sec  = (uint8_t)((ftime & 0x1fu) * 2u);
+            entry->pad_dt = 0u;
             memcpy(entry->name, name, length);
             entry->name[length] = 0;
         }
@@ -196,21 +210,36 @@ int a9_sd_import_wav(const uint8_t *media, uint32_t card, uint32_t slot,
         if (at == 0 || at > A9_CSND_MAX_WAV_BYTES) {
             status = SS_LIMIT;
         } else {
-            int crc = csnd_wav_to_f0(wav_buf, (uint32_t)at, f0_buf,
-                                     A9_CSND_HOOK_PAYLOAD_BYTES, &info);
-            if (crc != CSND_CONVERT_OK) {
-                status = (crc == CSND_CONVERT_CAPACITY || crc == CSND_CONVERT_LIMIT)
-                             ? SS_LIMIT : SS_WAV_INVALID;
+            ss_format fmt;
+            int prc = ss_parse_wav(wav_buf, at, &fmt);
+            if (prc != SS_OK) {
+                status = prc;
             } else {
-                uint32_t aligned = (info.encoded_bytes + 63u) & ~63u;
-                if (aligned > A9_CSND_HOOK_PAYLOAD_BYTES) {
-                    status = SS_LIMIT;
+                uint32_t max_out_frames = ((A9_CSND_HOOK_PAYLOAD_BYTES / 32u) * 31u);
+                uint32_t max_in_frames = (uint32_t)(((uint64_t)(max_out_frames - 16u) * fmt.sample_rate) / 24000u);
+                if (max_in_frames > 0u && fmt.frames > max_in_frames) {
+                    fmt.frames = max_in_frames;
+                    fmt.data_bytes = fmt.frames * fmt.block_align;
+                }
+                const uint8_t *pcm_ptr = wav_buf + fmt.data_offset;
+                uint32_t pcm_bytes = fmt.data_bytes;
+                fmt.data_offset = 0;
+                int crc = csnd_pcm_f0_volume(pcm_ptr, pcm_bytes, &fmt,
+                                             f0_buf, A9_CSND_HOOK_PAYLOAD_BYTES, &info, 10u);
+                if (crc != CSND_CONVERT_OK) {
+                    status = (crc == CSND_CONVERT_CAPACITY || crc == CSND_CONVERT_LIMIT)
+                                 ? SS_LIMIT : SS_WAV_INVALID;
                 } else {
-                    if (aligned > info.encoded_bytes)
-                        memset(f0_buf + info.encoded_bytes, 0, aligned - info.encoded_bytes);
-                    status = a9_store_write_slot(slot, name, name_bytes, f0_buf, aligned);
-                    if (status == SS_OK) {
-                        a9_engine_refresh_if_active(slot);
+                    uint32_t aligned = (info.encoded_bytes + 63u) & ~63u;
+                    if (aligned > A9_CSND_HOOK_PAYLOAD_BYTES) {
+                        status = SS_LIMIT;
+                    } else {
+                        if (aligned > info.encoded_bytes)
+                            memset(f0_buf + info.encoded_bytes, 0, aligned - info.encoded_bytes);
+                        status = a9_store_write_slot(slot, name, name_bytes, f0_buf, aligned);
+                        if (status == SS_OK) {
+                            a9_engine_refresh_if_active(slot);
+                        }
                     }
                 }
             }

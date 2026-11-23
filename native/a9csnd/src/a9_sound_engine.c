@@ -11,6 +11,7 @@
 #define AT_FDCWD   (-100L)
 #define O_RDONLY   0
 #define O_RDWR     2
+#define O_SYNC     0x101000
 #define PROT_READ  1
 #define PROT_WRITE 2
 #define MAP_SHARED 1
@@ -68,7 +69,7 @@ typedef struct {
     uint64_t address;
     uint32_t size;
     uint32_t rsv0;
-    uint32_t rsv1;
+    uint32_t status;      /* +0x18: 0 = OK (written by 0x3346ed4) */
     uint32_t rsv2;
 } a9_alloc_t;
 
@@ -81,17 +82,16 @@ typedef struct {
 } a9_xfer_t;
 
 typedef struct {
-    uint32_t enable;
-    uint32_t kind;
-    uint64_t address;
-    uint32_t length;
-    uint32_t priority;
-    uint32_t format;
-    uint32_t continuous;
-    uint32_t loop;
-    uint32_t first_only;
-    uint32_t rsv0;
-    uint32_t rsv1;
+    uint32_t enable;      /* +0x00 */
+    uint32_t kind;        /* +0x04 */
+    uint64_t address;     /* +0x08 */
+    uint64_t length;      /* +0x10 (64-bit in 0x32e8540!) */
+    uint32_t priority;    /* +0x18 */
+    uint32_t format;      /* +0x1c */
+    uint32_t continuous;  /* +0x20 */
+    uint32_t loop;        /* +0x24 */
+    uint32_t first_only;  /* +0x28 */
+    uint32_t rsv0;        /* +0x2c */
 } a9_reg_t;
 
 typedef struct {
@@ -101,11 +101,11 @@ typedef struct {
     uint8_t pad[3];
 } a9_play_t;
 
-extern int csnd_snd_allocate(const a9_alloc_req_t *req, a9_alloc_t *out);
-extern int csnd_snd_release(uint32_t handle);
-extern int csnd_snd_transfer(const a9_xfer_t *args, uint32_t *status_out);
-extern int csnd_snd_register(const a9_reg_t *reg, uint32_t *status_out);
-extern int csnd_snd_play_ctl(const a9_play_t *ctl, uint32_t *status_out);
+extern void csnd_snd_allocate(const a9_alloc_req_t *req, a9_alloc_t *out);
+extern void csnd_snd_release(const uint32_t *handle, uint32_t *status_out);
+extern void csnd_snd_transfer(const a9_xfer_t *args, uint32_t *status_out);
+extern void csnd_snd_register(const a9_reg_t *reg, uint32_t *status_out);
+extern void csnd_snd_play_ctl(const a9_play_t *ctl, uint32_t *status_out);
 
 /* Stock A9M3 shutter sound resources from /usr/share/avsystemsound/beeplist.txt
  * Note: KindID 11/12 in beeplist.txt are hex (0x11=17 60fps, 0x12=18 120fps). */
@@ -119,14 +119,14 @@ typedef struct {
 } a9_kind_plan_t;
 
 static const a9_kind_plan_t kind_plans[8] = {
-    {  3u, 6u, 0u, 0u, 0u, "/usr/share/avsystemsound/Dslr_Emnt_High_10FPS_Kasha.bin" },
-    {  1u, 6u, 0u, 0u, 0u, "/usr/share/avsystemsound/Dslr_Emnt_High_Shutter_Ka.bin" },
-    {  2u, 6u, 0u, 0u, 0u, "/usr/share/avsystemsound/Dslr_Emnt_High_Shutter_Sha.bin" },
-    {  7u, 6u, 0u, 0u, 0u, "/usr/share/avsystemsound/Dslr_Emnt_High_Shutter_Burst.bin" },
-    {  8u, 6u, 1u, 0u, 1u, "/usr/share/avsystemsound/20fps_KaSha.bin" },
-    {  9u, 6u, 1u, 0u, 1u, "/usr/share/avsystemsound/Dslr_Emnt_High_Shutter_CONTINUOUS.bin" },
-    { 17u, 6u, 1u, 0u, 1u, "/usr/share/avsystemsound/Dslr_Emnt_High_Shutter_CONTINUOUS_60fps.bin" },
-    { 18u, 6u, 1u, 0u, 1u, "/usr/share/avsystemsound/Dslr_Emnt_High_Shutter_CONTINUOUS_120fps.bin" },
+    {  3u, 6u, 0u, 0u,     0u,     "/usr/share/avsystemsound/Dslr_Emnt_High_10FPS_Kasha.bin" },
+    {  1u, 6u, 0u, 0u,     0u,     "/usr/share/avsystemsound/Dslr_Emnt_High_Shutter_Ka.bin" },
+    {  2u, 6u, 0u, 0u,     0u,     "/usr/share/avsystemsound/Dslr_Emnt_High_Shutter_Sha.bin" },
+    {  7u, 6u, 0u, 0u,     0u,     "/usr/share/avsystemsound/Dslr_Emnt_High_Shutter_Burst.bin" },
+    {  8u, 6u, 1u, 0x4e0u, 0x720u, "/usr/share/avsystemsound/20fps_KaSha.bin" },
+    {  9u, 6u, 1u, 0x4e0u, 0x720u, "/usr/share/avsystemsound/Dslr_Emnt_High_Shutter_CONTINUOUS.bin" },
+    { 17u, 6u, 1u, 0x380u, 0x500u, "/usr/share/avsystemsound/Dslr_Emnt_High_Shutter_CONTINUOUS_60fps.bin" },
+    { 18u, 6u, 1u, 0x300u, 0x440u, "/usr/share/avsystemsound/Dslr_Emnt_High_Shutter_CONTINUOUS_120fps.bin" },
 };
 #define NUM_KINDS 8u
 
@@ -168,33 +168,47 @@ static int read_stock_file(const char *path, uint8_t *buf, uint32_t cap, uint32_
     return 0;
 }
 
+static int alloc_valid(const a9_alloc_t *a, uint32_t want_len) {
+    return a && a->status == 0u && a->type == 0x70817u &&
+           a->handle != 0xffffffffu && a->address != 0ULL && a->size >= want_len;
+}
+
 static int xfer_to_cp(const uint8_t *src, uint32_t len, a9_alloc_t *cp, uint32_t *cp_valid) {
-    a9_alloc_req_t ap_req = { 1u, 0u };
-    a9_alloc_req_t cp_req = { 1u, 1u };
+    a9_alloc_req_t ap_req = { 0x70817u, 0u };
+    a9_alloc_req_t cp_req = { 0x70817u, 1u };
     a9_alloc_t ap;
     long fd;
     uintptr_t page_base, page_off, map_len;
     long mapped;
     a9_xfer_t xf;
-    uint32_t st = 0;
-    int rc;
+    uint32_t st = 0xffffffffu, rel_st = 0xffffffffu;
+    volatile uint8_t *dst;
+    uint32_t i;
 
     if (!src || len == 0 || len > A9_CSND_HOOK_PAYLOAD_BYTES) return SS_INVALID;
     memset(&ap, 0, sizeof(ap));
-    if (csnd_snd_allocate(&ap_req, &ap) != 0) return SS_STORAGE;
+    ap.status = 0xffffffffu;
+    csnd_snd_allocate(&ap_req, &ap);
+    if (!alloc_valid(&ap, len)) {
+        if (ap.status == 0u && ap.handle != 0xffffffffu) csnd_snd_release(&ap.handle, &rel_st);
+        return SS_STORAGE;
+    }
 
     if (!*cp_valid) {
         memset(cp, 0, sizeof(*cp));
-        if (csnd_snd_allocate(&cp_req, cp) != 0) {
-            csnd_snd_release(ap.handle);
+        cp->status = 0xffffffffu;
+        csnd_snd_allocate(&cp_req, cp);
+        if (!alloc_valid(cp, A9_CSND_HOOK_PAYLOAD_BYTES)) {
+            if (cp->status == 0u && cp->handle != 0xffffffffu) csnd_snd_release(&cp->handle, &rel_st);
+            csnd_snd_release(&ap.handle, &rel_st);
             return SS_STORAGE;
         }
         *cp_valid = 1u;
     }
 
-    fd = sc4(SYS_openat, AT_FDCWD, (long)"/dev/mem", O_RDWR, 0);
+    fd = sc4(SYS_openat, AT_FDCWD, (long)"/dev/mem", O_RDWR | O_SYNC, 0);
     if (fd < 0) {
-        csnd_snd_release(ap.handle);
+        csnd_snd_release(&ap.handle, &rel_st);
         return A9_CSND_IO;
     }
     page_base = (uintptr_t)ap.address & ~(uintptr_t)0xfffu;
@@ -203,10 +217,11 @@ static int xfer_to_cp(const uint8_t *src, uint32_t len, a9_alloc_t *cp, uint32_t
     mapped = sc6(SYS_mmap, 0, (long)map_len, PROT_READ | PROT_WRITE, MAP_SHARED, fd, (long)page_base);
     sc1(SYS_close, fd);
     if (mapped < 0 && mapped > -4096) {
-        csnd_snd_release(ap.handle);
+        csnd_snd_release(&ap.handle, &rel_st);
         return A9_CSND_IO;
     }
-    memcpy((uint8_t *)(uintptr_t)mapped + page_off, src, len);
+    dst = (volatile uint8_t *)(uintptr_t)mapped + page_off;
+    for (i = 0; i < len; i++) dst[i] = src[i];
     __asm__ volatile("dsb sy" ::: "memory");
     sc2(SYS_munmap, mapped, (long)map_len);
 
@@ -215,14 +230,14 @@ static int xfer_to_cp(const uint8_t *src, uint32_t len, a9_alloc_t *cp, uint32_t
     xf.cp_handle = cp->handle;
     xf.cp_offset = 0;
     xf.length = len;
-    rc = csnd_snd_transfer(&xf, &st);
-    csnd_snd_release(ap.handle);
-    return (rc == 0 && st == 0) ? SS_OK : A9_CSND_IO;
+    csnd_snd_transfer(&xf, &st);
+    csnd_snd_release(&ap.handle, &rel_st);
+    return (st == 0u) ? SS_OK : A9_CSND_IO;
 }
 
 static void register_kind_addr(const a9_kind_plan_t *p, uint64_t addr, uint32_t len, int is_stock) {
-    a9_reg_t reg;
-    uint32_t st = 0;
+    a9_reg_t reg, rem;
+    uint32_t st = 0xffffffffu, ust = 0xffffffffu;
     memset(&reg, 0, sizeof(reg));
     reg.enable = 1u;
     reg.kind = p->kind;
@@ -234,6 +249,15 @@ static void register_kind_addr(const a9_kind_plan_t *p, uint64_t addr, uint32_t 
     reg.loop = is_stock ? p->loop : 0u;
     reg.first_only = is_stock ? p->first_only : 0u;
     csnd_snd_register(&reg, &st);
+    if (st == 131u) {
+        memset(&rem, 0, sizeof(rem));
+        rem.kind = p->kind;
+        csnd_snd_register(&rem, &ust);
+        if (ust == 0u) {
+            st = 0xffffffffu;
+            csnd_snd_register(&reg, &st);
+        }
+    }
 }
 
 static void restore_stock_locked(void) {

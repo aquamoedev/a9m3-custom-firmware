@@ -32,6 +32,8 @@ from unicorn.arm64_const import (
     UC_ARM64_REG_X1,
     UC_ARM64_REG_X2,
     UC_ARM64_REG_X3,
+    UC_ARM64_REG_X4,
+    UC_ARM64_REG_X5,
     UC_ARM64_REG_X8,
 )
 
@@ -78,8 +80,8 @@ def test_elf_and_menu() -> None:
     assert raw[0x05CD0000:0x05CD0000 + 0x5028] != b"\x00" * 0x5028
     relasz = dyn["DT_RELASZ"]
     relacount = dyn["DT_RELACOUNT"]
-    assert relacount == 0x000F9E9A + 51
-    assert relasz == 0x017A6918 + 51 * 24
+    assert relacount == 0x000F9E9A + 55
+    assert relasz == 0x017A6918 + 55 * 24
 
     # Verify all RELACOUNT entries are R_AARCH64_RELATIVE (0x403)
     rela_off = 0xF3E8
@@ -248,6 +250,7 @@ class Harness:
         # Populate stock .bin files in vfs so switching to Off restores stock cleanly
         stock_snd_dir = FW_DIR.parent / "unpacked" / "a9m3_fw" / "firmware.tar_unpacked" / "0700_part_image" / "dev" / "nflasha15_unpacked" / "share" / "avsystemsound"
         for fn in [
+            "Dslr_Emnt_High_Startup.bin",
             "Dslr_Emnt_High_10FPS_Kasha.bin",
             "Dslr_Emnt_High_Shutter_Burst.bin",
             "20fps_KaSha.bin",
@@ -308,7 +311,8 @@ class Harness:
             0x02f01250, 0x02effd20, 0x0307e230, 0x0286c8ec,
             0x023e5aa8, 0x028805a4, 0x02874d88, 0x0288057c,
             0x023e92a0, 0x023e8f58, 0x023eb2ec, 0x023eaf7c,
-            0x023e542c, 0x023e5614, 0x023e6344, 0x023e5d00,
+            0x023e542c, 0x023e5614, 0x023e66e0, 0x023e5d00,
+            0x01b70724, 0x01b706f8, 0x01b706c8,
             0x023e7200, 0x023e73d0, 0x023e8230, 0x023ea40c, 0x01b853cc, 0x023ea98c,
             0x023ea13c, 0x023eb998, 0x023e762c, 0x023ea5fc, 0x020bec50, 0x023e6b78,
             0x023e96fc, 0x023e97c8, 0x023e90cc, 0x023e91ac,
@@ -360,6 +364,7 @@ class Harness:
             self.last_pres_text[item] = txt
             b = txt.encode("utf-8")[:128]
             self.uc.mem_write(item, struct.pack("<I", 1) + b + b"\x00")
+            self.uc.mem_write(item + 0x90, b"\x01")
             ret(0)
 
         def s_find_first():
@@ -425,20 +430,23 @@ class Harness:
             req_p = self.uc.reg_read(UC_ARM64_REG_X0)
             out_p = self.uc.reg_read(UC_ARM64_REG_X1)
             typ, remote = struct.unpack("<II", self.uc.mem_read(req_p, 8))
+            assert typ == 0x70817, f"Unexpected csnd_snd_allocate type {hex(typ)}"
             h = self.next_handle; self.next_handle += 1
             if remote:
                 h |= 0x8000
                 addr = 0x50000000 + (h & 0xFF) * 0x10000
                 self.cp_bufs[h] = bytearray(51200)
             else:
-                addr = self.devmem_page - self.BASE + 0x1000 * (h & 0x7)
-                # Return physical-like offset usable with our /dev/mem mmap stub
                 addr = 0x40000000 + (h & 0x7) * 0x10000
                 self.ap_bufs[h] = addr
             self.uc.mem_write(out_p, struct.pack("<IIQIIII", typ, h, addr, 51200, 0, 0, 0))
             ret(0)
 
         def s_snd_release():
+            hp = self.uc.reg_read(UC_ARM64_REG_X0)
+            stp = self.uc.reg_read(UC_ARM64_REG_X1)
+            assert hp >= self.BASE and stp >= self.BASE, f"csnd_snd_release expects pointers, got {hex(hp)}, {hex(stp)}"
+            self.uc.mem_write(stp, struct.pack("<I", 0))
             ret(0)
 
         def s_snd_transfer():
@@ -455,11 +463,12 @@ class Harness:
         def s_snd_register():
             reg_p = self.uc.reg_read(UC_ARM64_REG_X0)
             st_p = self.uc.reg_read(UC_ARM64_REG_X1)
-            en, kind, addr, length, prio, fmt, cont, loop, first, _ = struct.unpack(
-                "<IIQQIIIIII", self.uc.mem_read(reg_p, 48)
+            en, kind, addr, length, prio, fmt, cont, loop, first = struct.unpack(
+                "<IIQQIIIII", self.uc.mem_read(reg_p, 44)
             )
             if en:
-                self.sound_regs[kind] = {"addr": addr, "len": length, "cont": cont, "loop": loop, "first": first}
+                assert prio > 0, f"priority at +0x18 must be non-zero, got {prio} (kind={kind})"
+                self.sound_regs[kind] = {"addr": addr, "len": length, "prio": prio, "cont": cont, "loop": loop, "first": first}
             else:
                 self.sound_regs.pop(kind, None)
             self.uc.mem_write(st_p, struct.pack("<I", 0))
@@ -533,7 +542,8 @@ class Harness:
             0x023e7ef0: s_noop, 0x023e7fb0: s_noop, 0x023e8030: s_noop, 0x023e7dac: s_noop,
             0x023e7e30: s_noop, 0x023e8558: s_noop, 0x023e80b0: s_noop,
             0x023e92a0: s_noop, 0x023e8f58: s_slot_list_cancel, 0x023eb2ec: s_noop, 0x023eaf7c: s_noop,
-            0x023e542c: s_noop, 0x023e5614: s_noop, 0x023e6344: s_noop, 0x023e5d00: s_noop,
+            0x023e542c: s_noop, 0x023e5614: s_noop, 0x023e66e0: s_noop, 0x023e5d00: s_noop,
+            0x01b70724: s_noop, 0x01b706f8: s_noop, 0x01b706c8: s_noop,
             0x023e7200: s_noop, 0x023e73d0: s_noop, 0x023e8230: s_noop, 0x023ea40c: s_noop,
             0x01b853cc: s_noop, 0x023ea98c: s_noop,
         }
@@ -666,19 +676,19 @@ def run_unicorn_tests() -> None:
     assert cnt == 2, f"Expected 2 .wav files, got {cnt}"
     names = []
     for i in range(cnt):
-        ent = h.uc.mem_read(out_list + 16 + i * 272, 272)
+        ent = h.uc.mem_read(out_list + 16 + i * 280, 280)
         nlen = struct.unpack_from("<I", ent, 4)[0]
-        names.append(ent[16:16 + nlen].decode("utf-8"))
+        names.append(ent[24:24 + nlen].decode("utf-8"))
     assert set(names) == {"click.wav", "SHUTTER_PRO.WAV"}, f"Bad filter: {names}"
     print("  [PASS] /Private/Sony/PRO/Sound WAV extension filter:", names)
 
-    # Test B: Import WAV into Slot A -> /setting/csnd/slot_a.bin (A9CSND02)
+    # Test B: Import WAV into Slot A -> /setting/csnd_a.bin (A9CSND02)
     name_p = h.heap_alloc(64)
     h.uc.mem_write(name_p, b"SHUTTER_PRO.WAV\x00")
     rc = h.call("a9_sd_import_wav", h.media_buf, 0, 0, name_p, len("SHUTTER_PRO.WAV"))
     assert rc == 0, f"import rc={rc}"
-    assert "/setting/csnd/slot_a.bin" in h.vfs
-    slot_a_bytes = h.vfs["/setting/csnd/slot_a.bin"]
+    assert "/setting/csnd_a.bin" in h.vfs
+    slot_a_bytes = h.vfs["/setting/csnd_a.bin"]
     assert slot_a_bytes[:8] == b"A9CSND02"
     f0_len, n_len = struct.unpack_from("<II", slot_a_bytes, 8)
     assert f0_len > 0 and slot_a_bytes[16:16 + n_len] == b"SHUTTER_PRO.WAV"
@@ -717,17 +727,18 @@ def run_unicorn_tests() -> None:
     h.call("a9_hook_setting_exit", 0)
     assert len(h.cp_bufs) <= 1
 
-    # Confirm Slot A -> selected=1, all 8 shutter kinds (1,2,3,7,8,9,17,18) registered!
+    # Confirm Slot A -> selected=1, all 8 shutter kinds (1,2,3,7,8,9,17,18) registered with prio=6 at +0x18!
     h.play_events.clear()
     h.call("a9_menu_select_setter", 1)
     assert h.call("a9_menu_select_getter") == 1
     assert set(h.sound_regs.keys()) >= {1, 2, 3, 7, 8, 9, 17, 18}
+    assert all(h.sound_regs[k]["prio"] == 6 for k in (1, 2, 3, 7, 8, 9, 17, 18))
 
     # Confirm Off -> selected=0!
     h.play_events.clear()
     h.call("a9_menu_select_setter", 0)
     assert h.call("a9_menu_select_getter") == 0
-    print("  [PASS] 5-option selector + 8 shutter kinds (Priority=6) + single CP buffer")
+    print("  [PASS] 5-option selector + 8 shutter kinds (priority=6 @ +0x18) + single CP buffer")
 
     # Test D: Slot List, 0004_pres (presenter+0x3780 & no - 0:00:00), 0005_pres (0x56FFEB8 prompt swap), Import, Delete All
     print("[3/4] Testing 4-slot UI, File List 0x3780, 0005 Confirm prompt swap, Delete All in Unicorn...")
@@ -750,6 +761,11 @@ def run_unicorn_tests() -> None:
         h.uc.reg_write(UC_ARM64_REG_PC, h.uc.reg_read(UC_ARM64_REG_LR))
     def on_router_pop_to():
         sp = h.uc.reg_read(UC_ARM64_REG_X2)
+        inv_p = h.uc.reg_read(UC_ARM64_REG_X3)
+        a4 = h.uc.reg_read(UC_ARM64_REG_X4) & 0xFFFFFFFF
+        a5 = h.uc.reg_read(UC_ARM64_REG_X5) & 0xFFFFFFFF
+        assert struct.unpack("<I", h.uc.mem_read(inv_p, 4))[0] == 0x48B
+        assert a4 == 1 and a5 == 1, f"vt[3] pop_to args a4={a4} a5={a5}"
         scn = struct.unpack("<I", h.uc.mem_read(sp, 4))[0]
         h.routed_scenes.append(scn)
         if getattr(h, "pop_teardown_ctrls", None):
@@ -801,19 +817,21 @@ def run_unicorn_tests() -> None:
     h.call("a9_hook_wait_tick", ctrl_wait)
     assert h.routed_scenes == [0x154]
 
-    # Put garbage at presenter+0x3A64 and real 0 at presenter+0x3780 -> MUST render filenames, init text_slot (+0x3dc=1), and hide Col 3 (+0x9a6=0)!
+    # Assert presenter+0x3780 == selected_row (e.g. 1) keeps first_row == 0 and table+0x30 == 1!
     ctrl_file = h.heap_alloc(0x400)
     h.uc.mem_write(ctrl_file + 0x170, struct.pack("<Q", router))
     h.call("a9_hook_ctrl_after_construct", ctrl_file, 0x154)
-    h.uc.mem_write(h.mock_presenter + 0x3A64, struct.pack("<I", 999))
-    h.uc.mem_write(h.mock_presenter + 0x3780, struct.pack("<I", 0))
+    h.uc.mem_write(h.file_row_buf, struct.pack("<I", 1))
+    h.uc.mem_write(h.mock_presenter + 0x3780, struct.pack("<I", 1))
     h.last_pres_text.clear()
     h.call("a9_hook_file_pres_update", h.mock_presenter)
     assert struct.unpack("<I", h.uc.mem_read(h.mock_table + 0x219E98, 4))[0] == 2
+    assert struct.unpack("<I", h.uc.mem_read(h.mock_table + 0x30, 4))[0] == 1
     assert h.last_pres_text[h.mock_table + 0x34C] == "SHUTTER_PRO.WAV"
     assert h.last_pres_text[h.mock_table + 0x990 + 0x34C] == "click.wav"
     assert h.uc.mem_read(h.mock_table + 0x3DC, 1) == b"\x01"
-    assert h.uc.mem_read(h.mock_table + 0x9A6, 1) == b"\x00"
+    assert h.uc.mem_read(h.mock_table + 0x9A6, 1) == b"\x01"
+    assert struct.unpack("<I", h.uc.mem_read(h.mock_table + 0x970 + 0x20, 4))[0] == 0x42
     assert struct.unpack("<I", h.uc.mem_read(h.mock_table + 0x650, 4))[0] == 0xFFFFFFFF
     assert struct.unpack("<I", h.uc.mem_read(h.mock_table + 0x9A8, 4))[0] == 1
     assert struct.unpack("<I", h.uc.mem_read(h.mock_table + 2 * 0x990 + 0x9A8, 4))[0] == 0
@@ -827,7 +845,13 @@ def run_unicorn_tests() -> None:
     h.uc.mem_write(ctrl_conf + 0x170, struct.pack("<Q", router))
     h.call("a9_hook_ctrl_after_construct", ctrl_conf, 0x15D)
     h.last_pres_text.clear()
+    h.uc.mem_write(h.mock_widgets[0x30] + 0x54, b"\x01")
+    h.uc.mem_write(h.mock_widgets[0x48] + 0x54, b"\x01")
     h.call("a9_hook_confirm_pres_update", h.mock_presenter)
+    assert h.uc.mem_read(h.mock_widgets[0x30] + 0x54, 1) == b"\x01"
+    assert h.uc.mem_read(h.mock_widgets[0x48] + 0x54, 1) == b"\x01"
+    assert h.uc.mem_read(h.mock_widgets[0x30] + 0xE8, 1) == b"\x01"
+    assert h.uc.mem_read(h.mock_widgets[0x48] + 0xE8, 1) == b"\x01"
     assert "是否导入到快门声音C" in h.last_pres_text[h.mock_widgets[0x30] + 0x58]
     assert h.last_pres_text[h.mock_widgets[0x48] + 0x58] == "click.wav"
     h.uc.mem_write(ctrl_conf + 0x190, struct.pack("<I", 7))
@@ -836,7 +860,14 @@ def run_unicorn_tests() -> None:
     h.call("a9_hook_confirm_ok", ctrl_conf, 0)
     assert h.routed_scenes == [0x298] and len(h.submitted_jobs) == 1
     run_last_job()
-    assert "/setting/csnd/slot_c.bin" in h.vfs
+    assert "/setting/csnd_c.bin" in h.vfs
+    # Verify 0008_pres renders media_name in BOTH Col 1 (+0x44) and Col 3 (+0x654)!
+    h.last_pres_text.clear()
+    h.call("a9_hook_slot_list_pres_update", h.mock_presenter)
+    assert h.last_pres_text[h.mock_table + 0x44] == "快门声音A: SHUTTER_PRO.WAV"
+    assert h.last_pres_text[h.mock_table + 0x654] == "SHUTTER_PRO.WAV"
+    assert h.last_pres_text[h.mock_table + 2 * 0x990 + 0x44] == "快门声音C: click.wav"
+    assert h.last_pres_text[h.mock_table + 2 * 0x990 + 0x654] == "click.wav"
     ctrl_w2 = h.heap_alloc(0x400)
     h.uc.mem_write(ctrl_w2 + 0x170, struct.pack("<Q", router))
     h.call("a9_hook_ctrl_after_construct", ctrl_w2, 0x298)
@@ -971,17 +1002,18 @@ def test_cpapp_unicorn() -> None:
     call_cp(0x002B7B78, 18, 1, 0x01210000, 101)
     assert pin_plays == [3, 18] and app_plays == []
 
-    # 2. Magic 0xFE -> loads kind 3 into DSP, sets 0xFE & 3 refcount=1
+    # 2. Simulate kind=14 already cached at boot, then Magic 0xFE -> clears 14 & sets 0xFE!
+    rb_nodes[14] = (0x019000F0, 1); rebuild_list()
     dsp_loads.clear()
     assert call_cp(0x002B7048, 0, 0xFE, 0, 0) == 1
-    assert dsp_loads == [3] and rb_nodes[3][1] == 1 and rb_nodes[0xFE][1] == 1
+    assert 14 not in rb_nodes and rb_nodes[0xFE][1] == 1
 
-    # 3. Custom enabled -> all 8 shutter kinds (1,2,3,7,8,9,17,18) redirect to APP kind 3, refcount stays 1!
+    # 3. Custom enabled -> all 8 shutter kinds (1,2,3,7,8,9,17,18) redirect to APP kind 14, refcount stays 1!
     pin_plays.clear(); app_plays.clear()
     for k in (1, 2, 3, 7, 8, 9, 17, 18):
         assert call_cp(0x002B7B78, k, 1, 0x01210000, 200) == 1
-    assert pin_plays == [] and app_plays == [3] * 8
-    assert rb_nodes[3][1] == 1, f"Refcount leaked: {rb_nodes[3]}"
+    assert pin_plays == [] and app_plays == [14] * 8
+    assert rb_nodes[14][1] == 1, f"Refcount leaked: {rb_nodes[14]}"
 
     # 4. AF beep (kind=4) STILL uses stock PIN!
     call_cp(0x002B7B78, 4, 1, 0x01210000, 300)
@@ -989,11 +1021,11 @@ def test_cpapp_unicorn() -> None:
 
     # 5. Magic 0xFD -> disables custom -> shutter reverts to stock PIN!
     assert call_cp(0x002B7048, 0, 0xFD, 0, 0) == 1
-    assert 0xFE not in rb_nodes and 3 not in rb_nodes
+    assert 0xFE not in rb_nodes and 14 not in rb_nodes
     pin_plays.clear(); app_plays.clear()
     call_cp(0x002B7B78, 3, 1, 0x01210000, 400)
     assert pin_plays == [3] and app_plays == []
-    print("  [PASS] cpapp-b.bin 0xFE/0xFD + 8 shutter PIN->APP redirect + refcount balance + AF beep untouched!")
+    print("  [PASS] cpapp-b.bin 0xFE/0xFD + APP kind 14 + 8 shutter PIN->APP redirect + refcount=1!")
 
 
 if __name__ == "__main__":

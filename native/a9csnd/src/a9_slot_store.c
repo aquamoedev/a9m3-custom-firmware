@@ -1,7 +1,10 @@
 #include "a9csnd.h"
 #include <string.h>
 
-/* Direct Linux AArch64 syscalls so persistence works regardless of libc/appFw
+extern void *csnd_malloc(size_t);
+extern void csnd_free(void *);
+
+/* Direct Linux AArch64 syscalls for reading stock avsystemsound .bin files
  * wrapper availability and remains 100% testable in Unicorn. */
 #define SYS_mkdirat   34L
 #define SYS_unlinkat  35L
@@ -42,19 +45,19 @@ static inline long sc4(long n, long a0, long a1, long a2, long a3) {
 }
 
 static const char store_dir[] = "/setting/csnd";
-static const char selected_path[] = "/setting/csnd/selected";
-static const char selected_tmp[] = "/setting/csnd/selected.tmp";
+static const char selected_path[] = "/setting/csnd_sel.bin";
+static const char selected_tmp[] = "/setting/csnd_sel.tmp";
 static const char *const slot_paths[A9_CSND_SLOT_COUNT] = {
-    "/setting/csnd/slot_a.bin",
-    "/setting/csnd/slot_b.bin",
-    "/setting/csnd/slot_c.bin",
-    "/setting/csnd/slot_d.bin"
+    "/setting/csnd_a.bin",
+    "/setting/csnd_b.bin",
+    "/setting/csnd_c.bin",
+    "/setting/csnd_d.bin"
 };
 static const char *const slot_tmps[A9_CSND_SLOT_COUNT] = {
-    "/setting/csnd/slot_a.tmp",
-    "/setting/csnd/slot_b.tmp",
-    "/setting/csnd/slot_c.tmp",
-    "/setting/csnd/slot_d.tmp"
+    "/setting/csnd_a.tmp",
+    "/setting/csnd_b.tmp",
+    "/setting/csnd_c.tmp",
+    "/setting/csnd_d.tmp"
 };
 
 static const uint8_t magic_v1[8] = {'A','9','C','S','N','D','0','1'};
@@ -221,41 +224,46 @@ int a9_store_get_slot_meta(uint32_t slot, a9_slot_meta *out) {
 
 int a9_store_read_slot_payload(uint32_t slot, uint8_t *buf, uint32_t cap,
                                uint32_t *out_len, char media_name[A9_CSND_MEDIA_NAME_BYTES]) {
-    uint8_t file_buf[80 + A9_CSND_HOOK_PAYLOAD_BYTES];
+    uint8_t *file_buf;
     size_t got = 0;
+    int rc = SS_CORRUPT;
     a9_store_init();
     if (slot >= A9_CSND_SLOT_COUNT || !buf || !out_len) return SS_INVALID;
-    if (read_all_path(slot_paths[slot], file_buf, sizeof(file_buf), &got) != 0)
+    file_buf = (uint8_t *)csnd_malloc(80u + A9_CSND_HOOK_PAYLOAD_BYTES);
+    if (!file_buf) return SS_STORAGE;
+    if (read_all_path(slot_paths[slot], file_buf, 80u + A9_CSND_HOOK_PAYLOAD_BYTES, &got) != 0) {
+        csnd_free(file_buf);
         return A9_CSND_IO;
+    }
     if (got >= 80 && memcmp(file_buf, magic_v2, 8) == 0) {
         uint32_t f0_len = rd_le32(file_buf + 8);
         uint32_t name_len = rd_le32(file_buf + 12);
-        if (f0_len == 0 || f0_len > cap || f0_len > A9_CSND_HOOK_PAYLOAD_BYTES ||
-            (f0_len & 31u) != 0 || 80u + f0_len != got)
-            return SS_CORRUPT;
-        memcpy(buf, file_buf + 80, f0_len);
-        *out_len = f0_len;
-        if (media_name) {
-            memset(media_name, 0, A9_CSND_MEDIA_NAME_BYTES);
-            if (name_len >= A9_CSND_MEDIA_NAME_BYTES) name_len = A9_CSND_MEDIA_NAME_BYTES - 1;
-            memcpy(media_name, file_buf + 16, name_len);
+        if (f0_len > 0 && f0_len <= cap && f0_len <= A9_CSND_HOOK_PAYLOAD_BYTES &&
+            (f0_len & 31u) == 0 && 80u + f0_len == got) {
+            memcpy(buf, file_buf + 80, f0_len);
+            *out_len = f0_len;
+            if (media_name) {
+                memset(media_name, 0, A9_CSND_MEDIA_NAME_BYTES);
+                if (name_len >= A9_CSND_MEDIA_NAME_BYTES) name_len = A9_CSND_MEDIA_NAME_BYTES - 1;
+                memcpy(media_name, file_buf + 16, name_len);
+            }
+            rc = SS_OK;
         }
-        return SS_OK;
-    }
-    if (got >= 12 && memcmp(file_buf, magic_v1, 8) == 0) {
+    } else if (got >= 12 && memcmp(file_buf, magic_v1, 8) == 0) {
         uint32_t f0_len = rd_le32(file_buf + 8);
-        if (f0_len == 0 || f0_len > cap || f0_len > A9_CSND_HOOK_PAYLOAD_BYTES ||
-            (f0_len & 31u) != 0 || 12u + f0_len != got)
-            return SS_CORRUPT;
-        memcpy(buf, file_buf + 12, f0_len);
-        *out_len = f0_len;
-        if (media_name) {
-            memset(media_name, 0, A9_CSND_MEDIA_NAME_BYTES);
-            memcpy(media_name, "Custom.wav", 10);
+        if (f0_len > 0 && f0_len <= cap && f0_len <= A9_CSND_HOOK_PAYLOAD_BYTES &&
+            (f0_len & 31u) == 0 && 12u + f0_len == got) {
+            memcpy(buf, file_buf + 12, f0_len);
+            *out_len = f0_len;
+            if (media_name) {
+                memset(media_name, 0, A9_CSND_MEDIA_NAME_BYTES);
+                memcpy(media_name, "Custom.wav", 10);
+            }
+            rc = SS_OK;
         }
-        return SS_OK;
     }
-    return SS_CORRUPT;
+    csnd_free(file_buf);
+    return rc;
 }
 
 int a9_store_write_slot(uint32_t slot, const char *media_name, size_t name_len,

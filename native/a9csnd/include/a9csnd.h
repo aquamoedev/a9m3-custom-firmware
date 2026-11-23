@@ -62,7 +62,7 @@ static inline size_t a9_cstr_len(const char *s) {
 
 #define A9_CSND_SLOT_COUNT          4u
 #define A9_CSND_HOOK_PAYLOAD_BYTES  51200u
-#define A9_CSND_MAX_WAV_BYTES       (1024u * 1024u)
+#define A9_CSND_MAX_WAV_BYTES       (4u * 1024u * 1024u)
 #define A9_CSND_PICKER_CAPACITY     60u
 #define A9_CSND_MEDIA_NAME_BYTES    64u
 
@@ -99,6 +99,13 @@ typedef struct {
     uint32_t kind; /* 2 = WAV file */
     uint32_t name_bytes;
     uint64_t file_bytes;
+    uint16_t year;
+    uint8_t month;
+    uint8_t day;
+    uint8_t hour;
+    uint8_t min;
+    uint8_t sec;
+    uint8_t pad_dt;
     char name[256];
 } a9_picker_entry;
 

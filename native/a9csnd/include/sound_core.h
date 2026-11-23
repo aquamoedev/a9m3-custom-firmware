@@ -4,8 +4,8 @@
 #include <stdint.h>
 
 /* Generic offline profile, not an assertion about the camera's audio ABI. */
-#define SS_MAX_WAV_BYTES (1024u * 1024u)
-#define SS_MAX_SECONDS 5u
+#define SS_MAX_WAV_BYTES (4u * 1024u * 1024u)
+#define SS_MAX_SECONDS 60u
 #define SS_NAME_BYTES 256u
 #define SS_SLOT_COUNT 2u
 #define SS_SNAPSHOT_FIXED (32u + 304u * SS_SLOT_COUNT)

@@ -303,6 +303,9 @@ def patch_appfw(mod_elf_path: Path, out_so: Path) -> dict:
         0x5273490: sym("a9_hook_file_confirm"),
         0x52734A0: sym("a9_hook_file_cancel"),
         0x52734D0: sym("a9_aux_file_aux1"),
+        0x52734E0: sym("a9_hook_file_menu"),
+        0x52734F0: sym("a9_hook_file_home"),
+        0x5273500: sym("a9_hook_file_close_all"),
         0x5273510: sym("a9_aux_file_aux2"),
         0x5273520: sym("a9_aux_file_aux3"),
         # 0005_ctrl (Import / Delete-Slot Confirm)

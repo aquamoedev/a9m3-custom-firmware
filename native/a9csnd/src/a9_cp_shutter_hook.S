@@ -11,6 +11,8 @@
  *   0x2b7b78 (PIN Play):  f0b5 03af 2de9 000f -> b.w cp_pin_hook; resume @ 0x2b7b80
  */
 
+.equ CUSTOM_APP_KIND, 14
+
 /* Helper: check if key r0 is in RB list (0x018bbeb8). Returns r0=1 if found, 0 if not.
  * Clobbers r1, r2, r3. */
     .thumb_func
@@ -51,26 +53,24 @@ app_enable_custom:
     push {r4, lr}
     movw r4, #:lower16:RB_SET_ADDR
     movt r4, #:upper16:RB_SET_ADDR
-    /* Ensure kind=3 is in RB set (without bumping refcount > 1) */
-    movs r0, #3
-    bl   rb_has_key
-    cbnz r0, 1f
-    mov  r0, r4
-    movs r1, #3
-    bl   FN_RB_ADD
+    /* Remove CUSTOM_APP_KIND (14) from RB set so next play/shutter fetches shared_cp from AP */
 1:
-    /* Unconditionally fetch latest AP buffer (kind=3) and push 0x0400 to DSP */
-    movs r0, #3
-    movs r1, #0
-    bl   FN_LOAD_AP_SND
+    movs r0, #CUSTOM_APP_KIND
+    bl   rb_has_key
+    cbz  r0, 2f
+    mov  r0, r4
+    movs r1, #CUSTOM_APP_KIND
+    bl   FN_RB_REM
+    b    1b
+2:
     /* Ensure sentinel 0xFE is in RB set */
     movs r0, #0xFE
     bl   rb_has_key
-    cbnz r0, 2f
+    cbnz r0, 3f
     mov  r0, r4
     movs r1, #0xFE
     bl   FN_RB_ADD
-2:
+3:
     movs r0, #1
     pop  {r4, pc}
 
@@ -78,20 +78,23 @@ app_disable_custom:
     push {r4, lr}
     movw r4, #:lower16:RB_SET_ADDR
     movt r4, #:upper16:RB_SET_ADDR
-    movs r0, #0xFE
-    bl   rb_has_key
-    cbz  r0, 1f
-    mov  r0, r4
-    movs r1, #0xFE
-    bl   FN_RB_REM
 1:
-    movs r0, #3
+    movs r0, #0xFE
     bl   rb_has_key
     cbz  r0, 2f
     mov  r0, r4
-    movs r1, #3
+    movs r1, #0xFE
     bl   FN_RB_REM
+    b    1b
 2:
+    movs r0, #CUSTOM_APP_KIND
+    bl   rb_has_key
+    cbz  r0, 3f
+    mov  r0, r4
+    movs r1, #CUSTOM_APP_KIND
+    bl   FN_RB_REM
+    b    2b
+3:
     movs r0, #1
     pop  {r4, pc}
 
@@ -132,24 +135,29 @@ pin_orig:
 pin_custom_active:
     pop  {r0, r1, r2, r3, lr}
     cbz  r2, pin_stop_noop
-    push {r4, lr}
+    push {r4, r5, lr}
     sub  sp, #12
     str  r2, [sp, #0]
     str  r3, [sp, #4]
+    movs r0, #CUSTOM_APP_KIND
+    bl   rb_has_key
+    mov  r5, r0
     movs r0, #0
-    movs r1, #3
+    movs r1, #CUSTOM_APP_KIND
     movs r2, #0
     add  r3, sp, #8
     bl   FN_APP_START
     mov  r4, r0
-    /* Balance refcount incremented by FN_APP_START so 3 stays refcount=1 */
+    cbz  r5, 1f
+    /* Already in RB set before call: drop extra refcount so it stays 1 */
     movw r0, #:lower16:RB_SET_ADDR
     movt r0, #:upper16:RB_SET_ADDR
-    movs r1, #3
+    movs r1, #CUSTOM_APP_KIND
     bl   FN_RB_REM
+1:
     mov  r0, r4
     add  sp, #12
-    pop  {r4, pc}
+    pop  {r4, r5, pc}
 
 pin_stop_noop:
     movs r0, #1

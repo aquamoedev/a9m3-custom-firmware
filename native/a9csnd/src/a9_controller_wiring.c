@@ -30,6 +30,9 @@ extern int csnd_original_card_confirm(void *, const void *);
 extern int csnd_original_card_cancel(void *, const void *);
 extern int csnd_original_file_confirm(void *, const void *);
 extern int csnd_original_file_cancel(void *, const void *);
+extern int csnd_original_file_menu(void *, const void *);
+extern int csnd_original_file_home(void *, const void *);
+extern int csnd_original_file_close_all(void *, const void *);
 extern int csnd_original_confirm_ok(void *, const void *);
 extern int csnd_original_confirm_cancel(void *, const void *);
 extern int csnd_original_wait_tick(void *);
@@ -294,14 +297,15 @@ static int route_pop_to(a9_binding *b, uint32_t scene) {
     void *router;
     uintptr_t *vt;
     a9_flow *f = b->owner;
+    uint32_t invalid_scn = A9_SCENE_INVALID;
     if (__atomic_load_n(&f->closed, __ATOMIC_ACQUIRE)) return A9_CSND_NOT_READY;
     router = *(void **)((uint8_t *)b->controller + 0x170);
     if (!router || !(vt = *(uintptr_t **)router) || !vt[3]) return SS_INVALID;
     f->expected_scene = scene;
     f->in_route++;
     retain_flow(f);
-    ((void (*)(void *, void *, const uint32_t *))vt[3])(
-        router, (uint8_t *)b->controller + 0x168, &scene);
+    ((void (*)(void *, void *, const uint32_t *, const uint32_t *, uint32_t, uint32_t))vt[3])(
+        router, (uint8_t *)b->controller + 0x168, &scene, &invalid_scn, 1u, 1u);
     f->in_route--;
     release_flow(f);
     return SS_OK;
@@ -488,7 +492,7 @@ void a9_hook_ctrl_before_destroy(void *controller) {
         f->active_ctrl = (w > 0u) ? f->stack_ctrl[w - 1u] : 0;
     }
     memset(b, 0, sizeof(*b));
-    should_close = (!f->in_route && f->references == 2u && !f->expected_scene);
+    should_close = (!f->in_route && f->references <= 1u && !f->expected_scene);
     flow_unlock();
     if (should_close) {
         close_flow(f);
@@ -524,7 +528,16 @@ static int enter_card_or_scan(a9_binding *b) {
 
 /* --- 4. scr7246_0008 (0x156 Slot List: A/B/C/D) --- */
 
+static size_t cstr_len(const char *s) {
+    size_t n = 0;
+    while (s && s[n]) n++;
+    return n;
+}
+
 void a9_hook_slot_list_pres_update(void *presenter) {
+    static const char *const slot_prefixes[4] = {
+        "快门声音A: ", "快门声音B: ", "快门声音C: ", "快门声音D: "
+    };
     static const uint32_t slot_titles[4] = {
         A9_TXT_SLOT_A, A9_TXT_SLOT_B, A9_TXT_SLOT_C, A9_TXT_SLOT_D
     };
@@ -552,22 +565,39 @@ void a9_hook_slot_list_pres_update(void *presenter) {
         uint8_t *r = table + row * 0x990u;
         a9_slot_meta meta;
         const char *mtxt;
+        char col1_buf[129];
+        size_t pfx_len, m_len;
         if (row >= A9_CSND_SLOT_COUNT) {
             *(uint8_t *)(r + 0x9a8) = 0u;
             continue;
         }
         a9_store_get_slot_meta(row, &meta);
         mtxt = (meta.filled && meta.media_name[0]) ? meta.media_name : "(未导入)";
-        *(uint32_t *)(r + 0x40) = slot_titles[row];
-        *(uint32_t *)(r + 0x328) = 0u;
-        *(uint32_t *)(r + 0x344) = A9_TXT_EMPTY;
+        pfx_len = cstr_len(slot_prefixes[row]);
+        m_len = cstr_len(mtxt);
+        if (m_len > 128u - pfx_len) m_len = 128u - pfx_len;
+        memcpy(col1_buf, slot_prefixes[row], pfx_len);
+        memcpy(col1_buf + pfx_len, mtxt, m_len);
+        col1_buf[pfx_len + m_len] = 0;
+
+        /* Col 1 (+0x40): "快门声音A: duang.wav" via A9_TXT_FMT_V1 (${v1}) */
+        *(uint32_t *)(r + 0x40) = A9_TXT_FMT_V1;
+        csnd_native_init_text_slot(r + 0x44);
+        csnd_native_assign_text(r + 0x44, col1_buf);
+        *(uint32_t *)(r + 0x328) = 1u;
+        /* Col 2 (+0x348 in 0008_pres): hide stock SG3/SL3 */
+        *(uint32_t *)(r + 0x344) = 0xffffffffu;
+        *(uint32_t *)(r + 0x348) = 0xffffffffu;
         *(uint32_t *)(r + 0x630) = 0u;
+        /* Col 3 (+0x650): media name ("duang.wav" / "(未导入)") */
         *(uint32_t *)(r + 0x650) = A9_TXT_FMT_V1;
-        *(uint32_t *)(r + 0x654) = 1u;
-        csnd_native_assign_text(r + 0x658, mtxt);
+        csnd_native_init_text_slot(r + 0x654);
+        csnd_native_assign_text(r + 0x654, mtxt);
         *(uint32_t *)(r + 0x938) = 1u;
+        *(uint32_t *)(r + 0x950) = 0x11u;
         *(uint8_t *)(r + 0x9a6) = 1u;
         *(uint8_t *)(r + 0x9a8) = 1u;
+        (void)slot_titles;
     }
 }
 
@@ -681,39 +711,7 @@ int a9_hook_slot_list_cancel(void *controller, const void *msg) {
 /* --- 5. scr7246_0011 (0x147 Slot Action: Import/Replace | Delete | Cancel) --- */
 
 void a9_hook_slot_action_pres_update(void *presenter) {
-    a9_flow *f = active_flow;
-    uint8_t *view;
-    void *r0, *r1, *r2;
-    uint8_t *w0, *w1, *w2;
-    if (!f || __atomic_load_n(&f->closed, __ATOMIC_ACQUIRE)) {
-        csnd_original_slot_action_pres_update(presenter);
-        return;
-    }
     csnd_original_slot_action_pres_update(presenter);
-    if (!presenter) return;
-    view = *(uint8_t **)((uint8_t *)presenter + 0x20);
-    if (!view) return;
-    r0 = view + 0xf0;
-    r1 = view + 0xd8;
-    r2 = view + 0xc0;
-    w0 = (uint8_t *)csnd_native_dialog_widget(&r0);
-    w1 = (uint8_t *)csnd_native_dialog_widget(&r1);
-    w2 = (uint8_t *)csnd_native_dialog_widget(&r2);
-    if (w0) {
-        *(uint32_t *)(w0 + 0x54) = A9_TXT_FMT_V1;
-        *(uint32_t *)(w0 + 0x33c) = 1u;
-        csnd_native_assign_text(w0 + 0x58, "从媒体卡导入 / 替换");
-    }
-    if (w1) {
-        *(uint32_t *)(w1 + 0x54) = A9_TXT_FMT_V1;
-        *(uint32_t *)(w1 + 0x33c) = 1u;
-        csnd_native_assign_text(w1 + 0x58, "删除");
-    }
-    if (w2) {
-        *(uint32_t *)(w2 + 0x54) = A9_TXT_FMT_V1;
-        *(uint32_t *)(w2 + 0x33c) = 1u;
-        csnd_native_assign_text(w2 + 0x58, "取消");
-    }
 }
 
 int a9_hook_slot_action_confirm(void *controller, const void *msg) {
@@ -724,7 +722,8 @@ int a9_hook_slot_action_confirm(void *controller, const void *msg) {
     if (!owned(b, A9_SCENE_SLOT_ACTION)) return 1;
     f = b->owner;
     st = csnd_native_controller_state((uint8_t *)controller + 0x190);
-    if (st == 3u) {
+    /* Verified @ 0x23eb338..0x23eb5d0: st == 5 is Import/Replace, st == 4 is Delete, st == 3 is Cancel */
+    if (st == 5u) {
         f->action_is_delete = 0;
         if (enter_card_or_scan(b) != SS_OK) {
             f->phase = A9_UI_SLOT_LIST;
@@ -733,7 +732,7 @@ int a9_hook_slot_action_confirm(void *controller, const void *msg) {
     } else if (st == 4u) {
         f->action_is_delete = 1;
         f->phase = A9_UI_CONFIRM_DELETE_SLOT;
-        set_confirm_header_id(A9_TXT_CONFIRM_DELETE_HDR);
+        set_confirm_header_id(A9_TXT_FMT_V1);
         route_scene(b, A9_SCENE_IMPORT_CONFIRM);
     } else {
         route_back(b);
@@ -789,7 +788,7 @@ void a9_hook_file_pres_update(void *presenter) {
     a9_flow *f = active_flow;
     uint8_t *view, *table;
     void *ref;
-    uint32_t row, count, first_row;
+    uint32_t row, count, sel, first_row;
 
     if (!f || __atomic_load_n(&f->closed, __ATOMIC_ACQUIRE)) {
         csnd_original_file_pres_update(presenter);
@@ -805,25 +804,27 @@ void a9_hook_file_pres_update(void *presenter) {
     if (!table) return;
 
     count = f->session->list.count;
-    first_row = *(uint32_t *)(presenter + 0x3780);
-    if (first_row >= count) first_row = 0u;
+    sel = *csnd_0004_selected_row();
+    if (sel >= count) sel = (count > 0u) ? (count - 1u) : 0u;
+    first_row = (sel >= 6u) ? (sel - 5u) : 0u;
     *(uint32_t *)(table + 0x219e98) = count;
     *(uint32_t *)(table + 0x219e9c) = (count < 6u) ? count : 6u;
-    *(uint32_t *)(table + 0x30) = first_row;
+    *(uint32_t *)(table + 0x30) = sel - first_row;
     for (row = 0; row < 6u; row++) {
         uint8_t *r = table + row * 0x990u;
         uint32_t idx = first_row + row;
         char name_buf[129];
         if (idx >= count) {
-            *(uint8_t *)(r + 0x9a8) = 0u;
+            memset(r, 0, 0x990u);
             *(uint32_t *)(r + 0x40) = 0xffffffffu;
             *(uint32_t *)(r + 0x344) = A9_TXT_EMPTY;
             *(uint32_t *)(r + 0x650) = 0xffffffffu;
+            *(uint8_t *)(r + 0x9a6) = 0u;
+            *(uint8_t *)(r + 0x9a8) = 0u;
             continue;
         }
-        a9_selector_project_name(name_buf,
-                                 f->session->list.entries[idx].name,
-                                 f->session->list.entries[idx].name_bytes);
+        const a9_picker_entry *ent = &f->session->list.entries[idx];
+        a9_selector_project_name(name_buf, ent->name, ent->name_bytes);
         *(uint32_t *)(r + 0x40) = 0xffffffffu;
         *(uint32_t *)(r + 0x328) = 0u;
         *(uint32_t *)(r + 0x344) = 0x0207a029u;
@@ -833,7 +834,17 @@ void a9_hook_file_pres_update(void *presenter) {
         *(uint32_t *)(r + 0x650) = 0xffffffffu;
         *(uint32_t *)(r + 0x938) = 0u;
         *(uint32_t *)(r + 0x950) = 0xfu;
-        *(uint8_t *)(r + 0x9a6) = 0u;
+        *(uint32_t *)(r + 0x970 + 0x00) = 1u;
+        *(uint32_t *)(r + 0x970 + 0x04) = (f->card == 1u) ? 1u : 0u;
+        *(uint32_t *)(r + 0x970 + 0x08) = ent->year;
+        *(uint32_t *)(r + 0x970 + 0x0c) = ent->month;
+        *(uint32_t *)(r + 0x970 + 0x10) = ent->day;
+        *(uint32_t *)(r + 0x970 + 0x14) = ent->hour;
+        *(uint32_t *)(r + 0x970 + 0x18) = ent->min;
+        *(uint32_t *)(r + 0x970 + 0x1c) = ent->sec;
+        *(uint32_t *)(r + 0x970 + 0x20) = 0x42u;
+        *(uint32_t *)(r + 0x970 + 0x24) = 0x42u;
+        *(uint8_t *)(r + 0x9a6) = 1u;
         *(uint8_t *)(r + 0x9a8) = 1u;
     }
 }
@@ -854,18 +865,45 @@ int a9_hook_file_confirm(void *controller, const void *msg) {
            f->session->selected_name_bytes + 1u);
     f->action_is_delete = 0;
     f->phase = A9_UI_CONFIRM_IMPORT;
-    set_confirm_header_id(A9_TXT_CONFIRM_IMPORT_HDR);
+    set_confirm_header_id(A9_TXT_FMT_V1);
     route_scene(b, A9_SCENE_IMPORT_CONFIRM);
     return 1;
 }
 
 int a9_hook_file_cancel(void *controller, const void *msg) {
     a9_binding *b = ensure_binding(controller, A9_SCENE_FILE_SELECT);
+    uint32_t i;
+    int has_slot_list = 0;
     if (!b) return csnd_original_file_cancel(controller, msg);
     if (!owned(b, A9_SCENE_FILE_SELECT)) return 1;
+    for (i = 0; i < b->owner->stack_len; i++) {
+        if (b->owner->stack_scene[i] == A9_SCENE_SLOT_LIST) has_slot_list = 1;
+    }
     b->owner->phase = A9_UI_SLOT_LIST;
-    route_pop_to(b, A9_SCENE_SLOT_LIST);
+    if (has_slot_list) {
+        route_pop_to(b, A9_SCENE_SLOT_LIST);
+    } else {
+        route_back(b);
+    }
     return 1;
+}
+
+int a9_hook_file_menu(void *controller, const void *msg) {
+    a9_binding *b = find_binding(controller);
+    if (b && b->owner) close_flow(b->owner);
+    return csnd_original_file_menu(controller, msg);
+}
+
+int a9_hook_file_home(void *controller, const void *msg) {
+    a9_binding *b = find_binding(controller);
+    if (b && b->owner) close_flow(b->owner);
+    return csnd_original_file_home(controller, msg);
+}
+
+int a9_hook_file_close_all(void *controller, const void *msg) {
+    a9_binding *b = find_binding(controller);
+    if (b && b->owner) close_flow(b->owner);
+    return csnd_original_file_close_all(controller, msg);
 }
 
 /* --- 8. scr7246_0005 (0x15D Import / Delete-Slot Confirm) --- */
@@ -883,6 +921,7 @@ void a9_hook_confirm_pres_update(void *presenter) {
         csnd_original_confirm_pres_update(presenter);
         return;
     }
+    set_confirm_header_id(A9_TXT_FMT_V1);
     csnd_original_confirm_pres_update(presenter);
     if (!presenter) return;
     view = *(uint8_t **)((uint8_t *)presenter + 0x20);
@@ -896,23 +935,23 @@ void a9_hook_confirm_pres_update(void *presenter) {
         a9_slot_meta meta;
         a9_store_get_slot_meta(f->slot, &meta);
         if (meta.media_name[0]) fname = meta.media_name;
-        memcpy(prompt, "是否删除快门声音", 25);
+        memcpy(prompt, "是否删除快门声音", 24);
         prompt[24] = sl[0];
         memcpy(prompt + 25, "？", 4);
     } else {
         if (f->session && f->session->selected_name[0]) fname = f->session->selected_name;
-        memcpy(prompt, "是否导入到快门声音", 28);
+        memcpy(prompt, "是否导入到快门声音", 27);
         prompt[27] = sl[0];
         memcpy(prompt + 28, "？", 4);
     }
     if (w) {
-        *(uint32_t *)(w + 0x54) = A9_TXT_FMT_V1;
         *(uint32_t *)(w + 0x33c) = 1u;
+        csnd_native_init_text_slot(w + 0x58);
         csnd_native_assign_text(w + 0x58, prompt);
     }
     if (wf) {
-        *(uint32_t *)(wf + 0x54) = A9_TXT_FMT_V1;
         *(uint32_t *)(wf + 0x33c) = 1u;
+        csnd_native_init_text_slot(wf + 0x58);
         csnd_native_assign_text(wf + 0x58, fname);
     }
 }
@@ -983,6 +1022,21 @@ int a9_hook_wait_tick(void *controller) {
         f->phase = A9_UI_SLOT_LIST;
         set_custom_headers(1);
         route_pop_to(b, A9_SCENE_SLOT_LIST);
+        if (f->stack_len > 0u && f->stack_scene[0] == A9_SCENE_SLOT_LIST) {
+            uint32_t s = native_slot_idx(f->stack_ctrl[0]);
+            if (s < 6u && native_presenter_slots()[s]) {
+                void *pres = native_presenter_slots()[s];
+                uint8_t *view = *(uint8_t **)((uint8_t *)pres + 0x20);
+                a9_hook_slot_list_pres_update(pres);
+                if (view) {
+                    void *vobj = *(void **)(view + 0x18);
+                    uintptr_t *vt = vobj ? *(uintptr_t **)vobj : 0;
+                    if (vt && vt[4]) {
+                        ((void (*)(void *, uint32_t))vt[4])(vobj, 1u);
+                    }
+                }
+            }
+        }
     }
     return 1;
 }
