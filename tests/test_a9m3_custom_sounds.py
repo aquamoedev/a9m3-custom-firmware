@@ -317,6 +317,7 @@ class Harness:
             0x017bb250, 0x017bd4b0, 0x017bc730, 0x017be190, 0x017bc900,
             0x034559f4, 0x03455a24, 0x0345594c, 0x03455980, 0x0345596c,
             0x03346eac, 0x03347094, 0x033075a4, 0x032c437c, 0x032c4bbc,
+            0x02f225b8, 0x032013e4, 0x0324f514,
             0x0223d86c, 0x0284dadc, 0x02848fe4, 0x02fd18f4,
             0x01bc8854, 0x01bcb340, 0x02186928, 0x01bd7134, 0x01bf7af0, 0x0193ef88, 0x01916fd4,
             0x02240088, 0x022400a0, 0x022412b0, 0x02241f2c, 0x02240704, 0x02240f54,
@@ -536,6 +537,7 @@ class Harness:
             0x0345594c: s_fsys_open, 0x03455980: s_fsys_read, 0x0345596c: s_fsys_close,
             0x03346eac: s_snd_allocate, 0x03347094: s_snd_release,
             0x033075a4: s_snd_transfer, 0x032c437c: s_snd_register, 0x032c4bbc: s_snd_play,
+            0x02f225b8: s_noop, 0x032013e4: s_noop, 0x0324f514: s_noop,
             0x0223d86c: s_menu_route, 0x0284dadc: s_menu_mid, 0x02848fe4: s_media_get, 0x02fd18f4: s_manager_get,
             0x01bc8854: s_ctrl_state, 0x01bcb340: s_ctrl_set_state,
             0x02186928: s_text_item, 0x01bd7134: s_dialog_widget, 0x01bf7af0: s_dialog_widget,
@@ -776,6 +778,29 @@ def run_unicorn_tests() -> None:
     assert rms3 > rms2, f"3x gain expected >2x ({rms2:.1f}), got {rms3:.1f}"
     h.call("a9_hook_setting_exit", 0)
     h.call("a9_menu_volume_setter", 0)  # restore 1档
+
+    # Simulate mem suspend/resume (cp power off wipes CP DRAM & clears registrations while AP keeps boot_initialized=1)
+    for k in list(h.cp_bufs.keys()):
+        h.cp_bufs[k][:] = b"\xAA\x55" * (len(h.cp_bufs[k]) // 2)
+    h.sound_regs.clear()
+    h.call("a9_hook_sequence_power_on", 0)
+    assert set(h.sound_regs.keys()) == {1, 2, 3, 7, 8}
+    reg_addr = h.sound_regs[3]["addr"]
+    new_h = 0x8000 | ((reg_addr - 0x50000000) // 0x10000)
+    new_cp = h.cp_bufs[new_h]
+    assert bytes(new_cp[:1984]) == cp_1x, "mem resume must re-allocate/re-transfer valid f0 into CP!"
+
+    # Simulate Silent Shooting (mode=2 in sequence_set_audio_signals): must NOT re-enable custom sounds!
+    seq_obj = h.heap_alloc(0x20)
+    h.uc.mem_write(seq_obj + 0x14, struct.pack("<I", 2))
+    h.sound_regs.clear()
+    h.call("a9_hook_sequence_set_audio_signals", seq_obj)
+    assert len(h.sound_regs) == 0, "Silent Shooting mode=2 must keep shutter sounds disabled"
+
+    # Simulate Normal Shooting (mode=1 in sequence_set_audio_signals): must re-register custom sounds!
+    h.uc.mem_write(seq_obj + 0x14, struct.pack("<I", 1))
+    h.call("a9_hook_sequence_set_audio_signals", seq_obj)
+    assert set(h.sound_regs.keys()) == {1, 2, 3, 7, 8}
 
     # Confirm Off -> selected=0!
     h.play_events.clear()

@@ -145,13 +145,17 @@ int a9_store_write_slot(uint32_t slot, const char *media_name, size_t name_len,
 int a9_store_delete_slot(uint32_t slot);
 int a9_store_delete_all(void);
 
-/* Sound engine (boot init, dynamic shutter switching, cursor preview) */
+/* Sound engine (boot init, dynamic shutter switching, cursor preview, mem resume) */
 void a9_engine_boot_init(void);
+void a9_engine_on_resume(int realloc_cp);
 int a9_engine_apply_selection(uint32_t sel);
 int a9_engine_preview_slot(uint32_t slot);
 int a9_engine_preview_volume(uint32_t vol_step);
 void a9_engine_preview_stop(void);
 void a9_engine_refresh_if_active(uint32_t slot);
+void a9_hook_snd_init_worker(void *self);
+void a9_hook_sequence_power_on(void *self);
+void a9_hook_sequence_set_audio_signals(void *self);
 
 /* SD card / Fsys backend */
 int a9_sd_card_count(const uint8_t *media, uint32_t *single_card_out);

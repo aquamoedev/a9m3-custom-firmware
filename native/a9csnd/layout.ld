@@ -60,6 +60,9 @@ csnd_snd_release             = 0x03347094;
 csnd_snd_transfer            = 0x033075a4;
 csnd_snd_register            = 0x032c437c;
 csnd_snd_play_ctl            = 0x032c4bbc;
+csnd_orig_snd_init_worker    = 0x02f225b8;
+csnd_orig_sequence_power_on  = 0x032013e4;
+csnd_orig_sequence_set_audio = 0x0324f514;
 
 csnd_orig_t1_insert          = 0x01d4a0ec;
 csnd_orig_t2_insert          = 0x01d4a340;

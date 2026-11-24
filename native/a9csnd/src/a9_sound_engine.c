@@ -106,6 +106,9 @@ extern void csnd_snd_release(const uint32_t *handle, uint32_t *status_out);
 extern void csnd_snd_transfer(const a9_xfer_t *args, uint32_t *status_out);
 extern void csnd_snd_register(const a9_reg_t *reg, uint32_t *status_out);
 extern void csnd_snd_play_ctl(const a9_play_t *ctl, uint32_t *status_out);
+extern void csnd_orig_snd_init_worker(void *self);
+extern void csnd_orig_sequence_power_on(void *self);
+extern void csnd_orig_sequence_set_audio(void *self);
 
 /* Stock A9M3 shutter sound resources from /usr/share/avsystemsound/beeplist.txt
  * Note: KindID 11/12 in beeplist.txt are hex (0x11=17 60fps, 0x12=18 120fps). */
@@ -356,12 +359,57 @@ void a9_engine_boot_init(void) {
         boot_initialized = 1u;
         sel = a9_store_get_selected();
         if (sel >= 1u && sel <= A9_CSND_SLOT_COUNT) {
-            if (apply_selection_locked(sel) != SS_OK) {
-                (void)a9_store_set_selected(0);
-            }
+            (void)apply_selection_locked(sel);
         }
     }
     lock_leave();
+}
+
+void a9_engine_on_resume(int realloc_cp) {
+    uint32_t sel;
+    a9_store_init();
+    lock_enter();
+    boot_initialized = 1u;
+    if (realloc_cp && shared_cp_valid) {
+        uint32_t rel_st = 0xffffffffu;
+        csnd_snd_release(&shared_cp.handle, &rel_st);
+        memset(&shared_cp, 0, sizeof(shared_cp));
+        shared_cp_valid = 0u;
+        custom_registered_mask = 0u;
+    }
+    sel = a9_store_get_selected();
+    if (sel >= 1u && sel <= A9_CSND_SLOT_COUNT) {
+        if (apply_selection_locked(sel) != SS_OK && shared_cp_valid) {
+            uint32_t rel_st = 0xffffffffu;
+            csnd_snd_release(&shared_cp.handle, &rel_st);
+            memset(&shared_cp, 0, sizeof(shared_cp));
+            shared_cp_valid = 0u;
+            custom_registered_mask = 0u;
+            (void)apply_selection_locked(sel);
+        }
+    }
+    lock_leave();
+}
+
+void a9_hook_snd_init_worker(void *self) {
+    csnd_orig_snd_init_worker(self);
+    a9_engine_on_resume(1);
+}
+
+void a9_hook_sequence_power_on(void *self) {
+    csnd_orig_sequence_power_on(self);
+    a9_engine_on_resume(1);
+}
+
+void a9_hook_sequence_set_audio_signals(void *self) {
+    uint32_t mode = 0u;
+    csnd_orig_sequence_set_audio(self);
+    if (self) {
+        mode = *(const uint32_t *)((const uint8_t *)self + 0x14);
+    }
+    if (mode != 2u) {
+        a9_engine_on_resume(0);
+    }
 }
 
 int a9_engine_apply_selection(uint32_t sel) {

@@ -277,6 +277,10 @@ def patch_appfw(mod_elf_path: Path, out_so: Path) -> dict:
         0x5197250: sym("a9_tramp_1005_touch"),
         0x5197380: sym("a9_tramp_1005_cancel"),
         0x5197390: sym("a9_tramp_1005_exit"),
+        # Sound init & power-on / mem-resume re-registration hooks
+        0x5494AA8: sym("a9_hook_snd_init_worker"),
+        0x5459268: sym("a9_hook_sequence_power_on"),
+        0x545CAE8: sym("a9_hook_sequence_set_audio_signals"),
         # scr7246 controller factories
         0x49C88B8: sym("a9_tramp_card_ctor"),
         0x49C8978: sym("a9_tramp_action_ctor"),
