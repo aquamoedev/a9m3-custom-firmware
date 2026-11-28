@@ -176,6 +176,17 @@ class CpUnicornHarness:
         self.stock_fallthroughs = []
         self.makernote_seen_style = None
 
+        # Record SP at cross-language call boundaries, before any callee
+        # prologue. Include the original MakerNote entry via its known
+        # 36-byte displaced prologue at the stub below.
+        self.call_sp = {}
+        def record(mu, address, size, name):
+            self.call_sp.setdefault(name, set()).add(mu.reg_read(A.UC_ARM_REG_SP) % 8)
+        for name in ("a9clut_cp_boot_init", "a9clut_cp_rpc_dispatch", "a9clut_cp_cc1_gate",
+                     "a9clut_cp_blk13_gate", "a9clut_cp_gamma_gate", "a9clut_cp_set_custom_grid"):
+            entry = syms[name] & ~1
+            self.mu.hook_add(uc.UC_HOOK_CODE, record, name, begin=entry, end=entry)
+
         # Place `bx lr` (ARM: 1e ff 2f e1 / Thumb: 70 47) at stub targets and hook them
         self.stubs = {
             0x00108768: ("mmu_map", True),
@@ -236,6 +247,7 @@ class CpUnicornHarness:
                 self.makernote_seen_style = mu.mem_read(st_ptr + 0x3F, 1)[0]
                 # Pop the prologue pushed by a9clut_gate_makernote: {r8,sb,sl,fp} then {r4,r5,r6,r7,pc}
                 sp = mu.reg_read(A.UC_ARM_REG_SP)
+                self.call_sp.setdefault("stock_makernote_entry", set()).add((sp + 36) % 8)
                 regs = struct.unpack("<9I", mu.mem_read(sp, 36))
                 mu.reg_write(A.UC_ARM_REG_SP, sp + 36)
                 for reg_id, val in zip([A.UC_ARM_REG_R8, A.UC_ARM_REG_SB, A.UC_ARM_REG_SL, A.UC_ARM_REG_FP,
@@ -260,8 +272,8 @@ class CpUnicornHarness:
                 mu.reg_write(A.UC_ARM_REG_SP, sp + 16)
                 mu.reg_write(A.UC_ARM_REG_LR, regs[3])
 
-    def call(self, addr, r0=0, r1=0, r2=0, r3=0, r4=0, stack_words=(), thumb=True):
-        sp = self.STACK_TOP - 0x400
+    def call(self, addr, r0=0, r1=0, r2=0, r3=0, r4=0, stack_words=(), thumb=True, sp_offset=0):
+        sp = self.STACK_TOP - 0x400 - sp_offset
         if stack_words:
             sp -= (len(stack_words) * 4 + 7) & ~7
             self.mu.mem_write(sp, struct.pack(f"<{len(stack_words)}I", *stack_words))
@@ -275,6 +287,7 @@ class CpUnicornHarness:
         start = (addr | 1) if thumb else (addr & ~1)
         self.mu.emu_start(start, self.RET_SENTINEL, timeout=2_000_000)
         assert self.mu.reg_read(A.UC_ARM_REG_PC) == self.RET_SENTINEL, "call did not return"
+        assert self.mu.reg_read(A.UC_ARM_REG_SP) == sp, "call returned with incorrect SP"
         return self.mu.reg_read(A.UC_ARM_REG_R0)
 
     def send_rpc(self, op, seq, arg0=0, arg1=0, arg2=0, arg3=0, payload=b""):
@@ -311,8 +324,9 @@ def main():
 
         r4_buf = h.SCRATCH + 0x40
         h.mu.mem_write(r4_buf, struct.pack("<I", 0xCAFEBABE))
-        ret_r0 = h.call(syms["a9clut_post_mmu_init"], r4=r4_buf, thumb=False)
-        assert ret_r0 == 0xCAFEBABE, f"Displaced ldr r0, [r4] failed: {ret_r0:#x}"
+        for offset in (0, 4):  # inserted at a load, not a normal function call
+            ret_r0 = h.call(syms["a9clut_post_mmu_init"], r4=r4_buf, thumb=False, sp_offset=offset)
+            assert ret_r0 == 0xCAFEBABE, f"Displaced ldr r0, [r4] failed: {ret_r0:#x}"
         # Verify stock Gamma table rows 0..51 copied into a9clut_gamma_table
         gtbl_va = syms["a9clut_gamma_table"]
         assert bytes(h.mu.mem_read(gtbl_va, 52 * 28)) == bytes(h.mu.mem_read(0x013B94A8, 52 * 28))
@@ -436,6 +450,11 @@ def main():
         h.call(syms["a9clut_gate_makernote"], mn_in, 0, thumb=True)
         assert h.makernote_seen_style == 0x13, f"MakerNote should see stock FL2 (0x13), saw {h.makernote_seen_style:#x}"
         assert h.mu.mem_read(mn_inner + 0x3F, 1)[0] == 0xC0, "MakerNote hook must restore 0xC0!"
+
+        required = {"a9clut_cp_boot_init", "a9clut_cp_rpc_dispatch", "a9clut_cp_cc1_gate",
+                    "a9clut_cp_blk13_gate", "a9clut_cp_gamma_gate", "a9clut_cp_set_custom_grid",
+                    "stock_makernote_entry"}
+        assert h.call_sp == {name: {0} for name in required}, f"misaligned or missing calls: {h.call_sp}"
 
         # Save exactly the pointers a downstream frame could retain. Do not
         # give the engine a synthetic capture owner or call a retire callback.

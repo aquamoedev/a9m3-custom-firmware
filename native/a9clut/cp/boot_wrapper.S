@@ -54,14 +54,18 @@ a9clut_pre_mmu_map:
     .global a9clut_post_mmu_init
     .type a9clut_post_mmu_init, %function
 a9clut_post_mmu_init:
-    push    {r1, r2, r3, r12, lr}
+    push    {r1-r4, r12, lr}
+    /* This call was inserted at a load, so preserve the caller's exact SP. */
+    mov     r4, sp
+    bic     sp, sp, #7
 
     /* Call Thumb-2 C boot initializer a9clut_cp_boot_init() with MMU ON */
     ldr     r12, =a9clut_cp_boot_init
     blx     r12
 
     /* Restore registers, execute displaced `ldr r0, [r4]`, return to 0x10875C */
-    pop     {r1, r2, r3, r12, lr}
+    mov     sp, r4
+    pop     {r1-r4, r12, lr}
     ldr     r0, [r4]
     bx      lr
     .pool

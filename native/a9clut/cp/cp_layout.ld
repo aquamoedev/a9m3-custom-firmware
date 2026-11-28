@@ -14,8 +14,6 @@ SECTIONS {
 
     .text : {
         KEEP(*(.text.gates))
-        KEEP(*(.text.a9clut_cp_cap_pin))
-        KEEP(*(.text.a9clut_cp_cap_unpin))
         *(.text*)
         *(.rodata*)
     } > CLUT_RX

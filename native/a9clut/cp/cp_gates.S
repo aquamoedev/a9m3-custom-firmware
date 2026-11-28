@@ -57,15 +57,15 @@ a9clut_cp_cc1_delta_helper:
     .type a9clut_gate_ipc, %function
     .thumb_func
 a9clut_gate_ipc:
-    push    {r0, r1, r2, r3, lr}
+    push    {r0-r4, lr}
     bl      a9clut_cp_rpc_dispatch
     cmp     r0, #0
     beq     1f
     add     sp, #4
     movs    r0, #1
-    pop     {r1, r2, r3, pc}
+    pop     {r1-r4, pc}
 1:
-    pop     {r0, r1, r2, r3, lr}
+    pop     {r0-r4, lr}
     push    {r4, r5, r6, r7, lr}
     add     r7, sp, #0x0c
     push.w  {r8, sb, fp}
@@ -87,14 +87,14 @@ a9clut_gate_cc1_photo:
     blo     1f
     cmp     r1, #0xFE
     bhi     1f
-    push    {r0, r1, r2, r3, lr}
+    push    {r0-r4, lr}
     movs    r3, #0                  /* is_live = 0 */
     bl      a9clut_cp_cc1_gate
     cmp     r0, #0
     beq     2f
-    pop     {r0, r1, r2, r3, pc}
+    pop     {r0-r4, pc}
 2:
-    pop     {r0, r1, r2, r3, lr}
+    pop     {r0-r4, lr}
 1:
     push    {r4, r5, r6, r7, lr}
     add     r7, sp, #0x0c
@@ -139,13 +139,13 @@ a9clut_gate_blk13:
     blo     1f
     cmp     r3, #0xFE
     bhi     1f
-    push    {r0, r1, r2, r3, lr}
+    push    {r0-r4, lr}
     bl      a9clut_cp_blk13_gate
     cmp     r0, #0
     beq     2f
-    pop     {r0, r1, r2, r3, pc}
+    pop     {r0-r4, pc}
 2:
-    pop     {r0, r1, r2, r3, lr}
+    pop     {r0-r4, lr}
 1:
     push    {r4, r5, r6, r7, lr}
     add     r7, sp, #0x0c
@@ -162,17 +162,17 @@ a9clut_gate_blk13:
     .type a9clut_gate_gamma, %function
     .thumb_func
 a9clut_gate_gamma:
-    push    {r0, r1, r2, r3, lr}
-    ldr     r12, [sp, #20]          /* 5th arg out_row2 on caller stack */
+    push    {r0-r4, lr}
+    ldr     r12, [sp, #24]          /* 5th arg out_row2 on caller stack */
     sub     sp, #8
     str     r12, [sp, #0]
     bl      a9clut_cp_gamma_gate
     add     sp, #8
     cmp     r0, #0
     beq     1f
-    pop     {r0, r1, r2, r3, pc}
+    pop     {r0-r4, pc}
 1:
-    pop     {r0, r1, r2, r3, lr}
+    pop     {r0-r4, lr}
     push    {r4, r5, r6, r7, lr}
     add     r7, sp, #0x0c
     push.w  {r8, sb, fp}
@@ -243,21 +243,7 @@ a9clut_gate_grid405:
     movt    r12, #0x0024
     bx      r12
 
-/* ---------- Hook 8: GFW Snapshot Freeze Pinning @ 0x00BA57AC ----------
- * Hooked right after stock copies [r0+0xAEC] -> [r6+0xB0C] (0xBA57AC..0xBA57B4).
- * Pins capture snapshot owner `r6` with custom marker `r1`. */
-    .global a9clut_gate_gfw_pin
-    .type a9clut_gate_gfw_pin, %function
-    .thumb_func
-a9clut_gate_gfw_pin:
-    ldr.w   r1, [r0, #0xaec]
-    str.w   r1, [r6, #0xb0c]
-    push    {r0, r1, r2, r3, lr}
-    mov     r0, r6
-    bl      a9clut_cp_cap_pin
-    pop     {r0, r1, r2, r3, pc}
-
-/* ---------- Hook 9: MakerNote Safe Fallback @ 0x00259B5C ----------
+/* ---------- Hook 8: MakerNote Safe Fallback @ 0x00259B5C ----------
  * Temporarily maps private custom style 0xC0..0xFE at [[r0]+0x3F] -> stock FL2 (0x13)
  * while stock 0x259B5C builds EXIF MakerNote tags, then restores original byte.
  * Uses r12 ONLY + pointer guards on fast path (zero reg clobber).
@@ -277,14 +263,14 @@ a9clut_gate_makernote:
     blo     1f
     cmp     r12, #0xFE
     bhi     1f
-    push    {r4, r5, lr}
+    push    {r4-r6, lr}
     ldr     r4, [r0]                /* save struct ptr */
     mov     r5, r12                 /* save original custom marker */
     movs    r12, #0x13              /* stock FL2 */
     strb.w  r12, [r4, #0x3f]
     bl      2f                      /* invoke stock 0x259B5C body */
     strb.w  r5, [r4, #0x3f]         /* restore original custom marker */
-    pop     {r4, r5, pc}
+    pop     {r4-r6, pc}
 1:
 2:
     push    {r4, r5, r6, r7, lr}

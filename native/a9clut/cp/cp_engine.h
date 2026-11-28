@@ -7,14 +7,6 @@
 #include "cache_core.h"
 #include "p6_blend.h"
 
-/* Maximum concurrent pinned capture-task snapshot contexts */
-#define A9CLUT_CAP_SLOTS 64u
-
-typedef struct {
-    void     *owner;
-    p6c_lease lease;
-} a9clut_cap_slot;
-
 /* Relocated 178 x 7 Gamma pointer table in CLUT_RW (52 stock + 63*2 custom).
  * Stock 0x482F52/483876/4838C4/4839AA/B70CCE movw/movt are patched to point here. */
 extern uint32_t a9clut_gamma_table[A9CLUT_CP_GAMMA_TOTAL_ROWS][A9CLUT_CP_GAMMA_COLS];
@@ -34,9 +26,6 @@ typedef struct {
     p6c_lease          upload_lease;
     uint8_t            stage_buf[A9CLUT_P3_FULL_BYTES];
 
-    /* Capture task snapshot leases (for GFW freeze / retire safety) */
-    uint32_t           cap_lock;
-    a9clut_cap_slot    cap_slots[A9CLUT_CAP_SLOTS];
 } a9clut_cp_state;
 
 extern a9clut_cp_state g_a9clut_cp;
@@ -49,10 +38,8 @@ extern void  a9clut_cp_free(void *ptr);
 extern void  a9clut_cp_send_reply(const void *buf, uint32_t len, uint32_t dst_id);
 extern void  a9clut_cp_cc1_delta_helper(int16_t out8[8], void *ctx);
 
-/* Boot & lifecycle */
+/* Boot */
 void    a9clut_cp_boot_init(void);
-void    a9clut_cp_cap_pin(void *owner, uint32_t style_marker);
-void    a9clut_cp_cap_unpin(void *owner);
 
 /* RPC handler (called from 0x38E2AC hook when api_id == 0x41F0) */
 int32_t a9clut_cp_rpc_dispatch(const void *msg, uint32_t msg_src);

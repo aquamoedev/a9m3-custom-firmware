@@ -4,8 +4,8 @@
 
 /* ============================================================================
  * Sony A9M3 (4.00) CP Color Engine & Consumer Gates (ARMv7-A Thumb-2)
- * Zero libc dependencies. Uses cache_core.c atomic refcount leases for every
- * active, preview, and capture-task consumer.
+ * Zero libc dependencies. Published table storage is retained until CP reset.
+ * Capture tasks need no additional lock or per-owner lease for this policy.
  * ============================================================================ */
 
 /* Relocated 178 x 7 Gamma pointer table in CLUT_RW (52 stock + 63*2 custom) */
@@ -17,18 +17,6 @@ a9clut_cp_state g_a9clut_cp;
 static void cp_zero(void *dst, uint32_t n) {
     uint8_t *p = (uint8_t *)dst;
     while (n--) *p++ = 0;
-}
-
-static inline void cap_lock_enter(void) {
-    uint32_t exp;
-    do {
-        exp = 0u;
-    } while (!__atomic_compare_exchange_n(&g_a9clut_cp.cap_lock, &exp, 1u, 0,
-                                          __ATOMIC_ACQUIRE, __ATOMIC_RELAXED));
-}
-
-static inline void cap_lock_leave(void) {
-    __atomic_store_n(&g_a9clut_cp.cap_lock, 0u, __ATOMIC_RELEASE);
 }
 
 /* Boot initialization (called once from ARM boot_mmu_wrapper after mapping CLUT_RW/RX) */
@@ -47,51 +35,6 @@ void a9clut_cp_boot_init(void) {
 
     __asm__ volatile("dmb sy" ::: "memory");
     g_a9clut_cp.initialized = 1u;
-}
-
-/* ---------- Capture Task Snapshot Lease Tracking (GFW Freeze / Retire) ---------- */
-void a9clut_cp_cap_pin(void *owner, uint32_t style_marker) {
-    if (!owner || !g_a9clut_cp.initialized) return;
-
-    cap_lock_enter();
-    /* Release any previous lease attached to the same recycled snapshot slot */
-    int free_idx = -1;
-    for (uint32_t i = 0; i < A9CLUT_CAP_SLOTS; i++) {
-        if (g_a9clut_cp.cap_slots[i].owner == owner) {
-            if (g_a9clut_cp.cap_slots[i].lease.held) {
-                (void)p6c_release(&g_a9clut_cp.cache, &g_a9clut_cp.cap_slots[i].lease);
-            }
-            g_a9clut_cp.cap_slots[i].owner = NULL;
-            if (free_idx < 0) free_idx = (int)i;
-        } else if (g_a9clut_cp.cap_slots[i].owner == NULL && free_idx < 0) {
-            free_idx = (int)i;
-        }
-    }
-
-    if (a9clut_is_custom_marker(style_marker) && free_idx >= 0) {
-        uint32_t bank = a9clut_marker_to_bank(style_marker);
-        p6c_lease l = { 0, 0, 0 };
-        if (p6c_acquire_current(&g_a9clut_cp.cache, bank, &l) == P6C_OK) {
-            g_a9clut_cp.cap_slots[free_idx].owner = owner;
-            g_a9clut_cp.cap_slots[free_idx].lease = l;
-        }
-    }
-    cap_lock_leave();
-}
-
-void a9clut_cp_cap_unpin(void *owner) {
-    if (!owner || !g_a9clut_cp.initialized) return;
-    cap_lock_enter();
-    for (uint32_t i = 0; i < A9CLUT_CAP_SLOTS; i++) {
-        if (g_a9clut_cp.cap_slots[i].owner == owner) {
-            if (g_a9clut_cp.cap_slots[i].lease.held) {
-                (void)p6c_release(&g_a9clut_cp.cache, &g_a9clut_cp.cap_slots[i].lease);
-            }
-            g_a9clut_cp.cap_slots[i].owner = NULL;
-            break;
-        }
-    }
-    cap_lock_leave();
 }
 
 /* Three-endpoint expansion for the 48-byte CC1 destination only. Tests
