@@ -776,6 +776,17 @@ def test_p6_blend(lib, env1):
     for target, curve in zip([*base.photo_divisions, base.live_divisions],
                              [*bank100.photo_gamma, bank100.live_gamma]):
         target[:] = curve[516:528]
+    # The 405-point hardware values are signed seven-bit corrections, even
+    # though a compiled cache uses a full byte for each. Do not fold +64
+    # into -64, or accept an invalid source only because its strength is low.
+    for pos, bad in ((5968, 64), (5968+1214, 191), (len(env)-1, 127)):
+        corrupted = bytearray(env)
+        corrupted[pos] = bad
+        struct.pack_into('<I', corrupted, 104, zlib.crc32(corrupted[128:]))
+        struct.pack_into('<I', corrupted, 108, zlib.crc32(corrupted[:108]))
+        for s, ref in ((100, None), (10, ctypes.byref(base))):
+            assert lib.a9clut_materialize_bank(bytes(corrupted), len(env), ref, s, ctypes.byref(bank100)) == -6
+            assert bytes(bank100) == sentinel
     # Invalid spans/counts in the last reference curve must fail before any
     # write. Valid different grids are exercised in the dual-processor test.
     for index, bad in ((5,16), (0,6), (5,0)):

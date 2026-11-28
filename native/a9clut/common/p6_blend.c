@@ -22,11 +22,46 @@ static int16_t blend_i16(int16_t base_v, int16_t cust_v, uint32_t s) {
 }
 
 static int8_t blend_i8_zero(int8_t cust_v, uint32_t s) {
-    int32_t num = (int32_t)cust_v * (int32_t)s;
-    int32_t v = (num >= 0) ? ((num + 50) / 100) : ((num - 50) / 100);
-    if (v < -64) v = -64;
-    if (v >  63) v =  63;
-    return (int8_t)v;
+    return (int8_t)blend_i16(0, cust_v, s);
+}
+
+static int cc1_endpoint_valid(int32_t b, int32_t delta) {
+    int32_t endpoint = b + delta;
+    return endpoint >= INT16_MIN && endpoint <= INT16_MAX;
+}
+
+static int32_t cc1_inputs(const uint8_t *src, const int16_t *base) {
+    for (unsigned i = 0; i < 8; ++i) {
+        int16_t b = rd_i16(src + 2*i);
+        for (unsigned j = i + 8; j < 24; j += 8) {
+            if (!cc1_endpoint_valid(b, rd_i16(src + 2*j))) return A9CLUT_ST_FORMAT;
+            if (base && !cc1_endpoint_valid(base[i], base[j])) return A9CLUT_ST_BAD_ARG;
+        }
+    }
+    return A9CLUT_ST_OK;
+}
+
+static void materialize_cc1(const uint8_t *src, const int16_t *base, uint16_t strength,
+                            int16_t dest[24]) {
+    for (unsigned i = 0; i < 8; ++i) {
+        int16_t b = rd_i16(src + 2*i);
+        if (base) b = blend_i16(base[i], b, strength);
+        dest[i] = b;
+        for (unsigned j = i + 8; j < 24; j += 8) {
+            int32_t delta = rd_i16(src + 2*j);
+            if (base) {
+                delta = blend_i16(base[j], (int16_t)delta, strength);
+                /* The exact endpoint is a convex combination of valid sums.
+                 * Each rounding error is at most 1/2, so a sum that exceeds
+                 * an integer bound must cross it by 1 with both errors at
+                 * their same-sign limit. Keep the shared B and resolve only
+                 * the offending delta's tie the other way. */
+                if (b + delta > INT16_MAX) --delta;
+                else if (b + delta < INT16_MIN) ++delta;
+            }
+            dest[j] = (int16_t)delta;
+        }
+    }
 }
 
 /* Production A7M4 input must expand as signed halfwords for all D in
@@ -211,12 +246,25 @@ int32_t a9clut_materialize_bank(const uint8_t *env, uint32_t env_bytes,
     const uint8_t *photo = env + A9CLUT_P3_PHOTO_OFF;
     const uint8_t *live  = env + A9CLUT_P3_LIVE_OFF;
     uint32_t has_grid    = (env_bytes == A9CLUT_P3_FULL_BYTES) ? 1u : 0u;
+    const int16_t *pc = strength < 100u ? base->photo_cc1 : NULL;
+    const int16_t *lc = strength < 100u ? base->live_cc1 : NULL;
     const int16_t *pm = strength < 100u ? base->photo_blk13 : NULL;
     const int16_t *lm = strength < 100u ? base->live_blk13 : NULL;
+    rc = cc1_inputs(photo + A9CLUT_BR_CC1_OFF, pc);
+    if (rc != A9CLUT_ST_OK) return rc;
+    rc = cc1_inputs(live + A9CLUT_BR_CC1_OFF, lc);
+    if (rc != A9CLUT_ST_OK) return rc;
     rc = matrix_inputs(photo+A9CLUT_BR_BLK13_OFF, pm);
     if (rc != A9CLUT_ST_OK) return rc;
     rc = matrix_inputs(live+A9CLUT_BR_BLK13_OFF, lm);
     if (rc != A9CLUT_ST_OK) return rc;
+    if (has_grid) {
+        /* Cache and transport store bytes; the RGB hardware fields only
+         * carry seven signed bits. Validate both branches before any write. */
+        const int8_t *grid = (const int8_t *)(env + A9CLUT_P3_GRID_OFF);
+        for (unsigned i = 0; i < A9CLUT_P3_GRID_BYTES; ++i)
+            if (grid[i] < -64 || grid[i] > 63) return A9CLUT_ST_FORMAT;
+    }
 
     /* Validate all eight records before changing any bytes of the destination.
      * A checksum protects the transfer, not the numeric contents of a curve. */
@@ -234,17 +282,8 @@ int32_t a9clut_materialize_bank(const uint8_t *env, uint32_t env_bytes,
     }
 
     /* 1. CC1 coefficients (24 int16 per branch) */
-    for (uint32_t i = 0; i < 24u; i++) {
-        int16_t pc = rd_i16(photo + A9CLUT_BR_CC1_OFF + i * 2u);
-        int16_t lc = rd_i16(live  + A9CLUT_BR_CC1_OFF + i * 2u);
-        if (strength == 100u) {
-            out->photo_cc1[i] = pc;
-            out->live_cc1[i]  = lc;
-        } else {
-            out->photo_cc1[i] = blend_i16(base->photo_cc1[i], pc, strength);
-            out->live_cc1[i]  = blend_i16(base->live_cc1[i],  lc, strength);
-        }
-    }
+    materialize_cc1(photo + A9CLUT_BR_CC1_OFF, pc, strength, out->photo_cc1);
+    materialize_cc1(live + A9CLUT_BR_CC1_OFF, lc, strength, out->live_cc1);
 
     /* 2. Block13 matrices (288 int16 per branch) */
     materialize_matrix(photo+A9CLUT_BR_BLK13_OFF, pm, strength, out->photo_blk13, out->matrix_domain[0]);

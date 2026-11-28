@@ -524,6 +524,13 @@ def main():
         assert h.send_rpc(OP_COMMIT, 293, payload=commit_tail)[0] == ST_STATE
         assert h.send_rpc(OP_STATUS, 294) == state
 
+        wrong_grid = bytearray(env_grid)
+        wrong_grid[-1] = 64  # beyond the highest signed seven-bit correction
+        struct.pack_into('<I', wrong_grid, 104, zlib.crc32(wrong_grid[128:]))
+        struct.pack_into('<I', wrong_grid, 108, zlib.crc32(wrong_grid[:108]))
+        assert commit(bytes(wrong_grid), 100)[0] == -6
+        assert h.send_rpc(OP_STATUS, 295) == state
+
         assert commit(env_plain, 55)[0] == -1, '55% is not a supported strength step'
         assert h.send_rpc(OP_STATUS, 100)[2:] == (grid_marker, grid_gen)
         assert commit(env_plain, 50)[0] == -8, "missing ST reference must reject partial strength"
