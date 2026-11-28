@@ -44,6 +44,10 @@ class APWithCP(ap.ApUnicornHarness):
         assert len(peer.replies) == 1
         dst, reply = peer.replies[0]
         assert dst == 0x80020002 and len(reply) == rd(regs.UC_ARM64_REG_X5)
+        if raw[1] == getattr(self, 'bad_identity_op', None):
+            reply = bytearray(reply)
+            struct.pack_into('<I', reply, 20, 0xff)  # valid ACK framing; wrong look
+            reply = bytes(reply)
         mu.mem_write(rd(regs.UC_ARM64_REG_X4), reply)
 
 
@@ -58,16 +62,17 @@ def main():
         host.peer = peer
         assert host.call('a9clut_ap_backend_init') == 0
 
-        def request(kind, slot, strength=100, arg=0):
+        def request(kind, slot, strength=100, arg=0, delta=(0,)*8):
             settings = host.scratch + 0x2100
-            host.mu.mem_write(settings, struct.pack('<8hHH', *([0]*8), strength, 0))
+            host.mu.mem_write(settings, struct.pack('<8hHH', *delta, strength, 0))
             host.call('a9clut_worker_submit', kind, slot, arg, 0, settings)
             rc = host.call('a9clut_worker_step_once') & 0xffffffff
             return rc if rc < 2**31 else rc - 2**32
 
         assert request(ap.REQ_SCAN, 0) == request(ap.REQ_IMPORT, 0xffffffff) == 0
         assert not host.rpc_log, 'SD import should not send color data'
-        assert request(ap.REQ_COMMIT, 0) == 0
+        edit = (0, -6, 5, -1, 0, 4, -2, -2)
+        assert request(ap.REQ_COMMIT, 0, delta=edit) == 0
         assert cp.OP_WRITE in host.rpc_log and cp.OP_COMMIT in host.rpc_log
         status, bank, marker, gen = peer.send_rpc(cp.OP_STATUS, 500)
         assert (status, bank, marker, gen) == (0, 0, 0xc0, 1)
@@ -76,8 +81,8 @@ def main():
         # native Sony builder or on-device transport is simulated here.
         wrapper = root/'packet.c'
         wrapper.write_text('#include "photo_look_packet.h"\n'
-                           '__declspec(dllexport) int project(uint8_t *p, size_t n, uint32_t b, '
-                           'uint64_t g, uint32_t m){return a9clut_project_st_packet(p,n,b,g,m);}',
+                           '__declspec(dllexport) int project(uint8_t *p, size_t n, unsigned l, '
+                           'const a9clut_frame_look *s, unsigned c){return a9clut_project_look(p,n,l,s,c);}',
                            encoding='ascii')
         dll = root/'packet.dll'
         ap.m1.zig_cc(['-shared', '-O2', '-Wall', '-Werror', '-I'+str(ap.AP_DIR),
@@ -86,31 +91,50 @@ def main():
         cleanup.callback(_ctypes.FreeLibrary, lib._handle)
         project = lib.project
         project.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint32,
-                            ctypes.c_uint64, ctypes.c_uint32]
+                            ctypes.c_void_p, ctypes.c_uint32]
         project.restype = ctypes.c_int
+        def read_look():
+            dest = host.scratch + 0x6000
+            if not host.call('a9clut_ap_frame_look', dest):
+                return None
+            return bytes(host.mu.mem_read(dest, 32))
+        look = read_look()
+        expected_adj = (2,-9,9,0,-2,9,1,0)
+        assert struct.unpack('<QII8h', look) == (gen, bank, marker, *expected_adj)
+        cmds = (0x402f,0x4030,0x40f3,0x40f4,0x40f5,0x4031,0x4032,0x40f6,0x40f7)
         def packet(style, live):
-            n, off = (12, 0) if live else (0xa50, 0x1c0)
+            n = 108 if live else 0xa50
+            offs = tuple(range(0,108,12)) if live else (0x1c0,0x1cc,0x6dc,0x6e8,0x6f4,0x1d8,0x1e4,0x700,0x70c)
             buf = bytearray([0x69])*n
-            buf[off:off+12] = struct.pack('<BBHII', 5, 0, 0x402f, 0, style)
-            return buf, off
-        def apply(buf, n=None, b=bank, g=gen, m=marker):
-            return project((ctypes.c_ubyte*len(buf)).from_buffer(buf), len(buf) if n is None else n,b,g,m)
+            for off, cmd, val in zip(offs, cmds, (style,250,0,0,1,0,5,3,2)):
+                buf[off:off+12] = struct.pack('<BBHII', 5, 0, cmd, 0, val)
+            return buf, offs
+        def apply(buf, layout, n=None, s=look, policy=1):
+            return project((ctypes.c_ubyte*len(buf)).from_buffer(buf), len(buf) if n is None else n, layout,s,policy)
         for is_live, key in [(0, 'photo'), (1, 'live')]:
             for native in [1,2,3,5,13,15,16,17,18,19,20,255]:
                 buf, _ = packet(native, is_live)
                 old = bytes(buf)
-                assert apply(buf) == 0 and bytes(buf) == old
-            buf, off = packet(0, is_live)
-            for pos in [0,2,3,9,10,11]:
+                assert apply(buf, is_live) == 0 and bytes(buf) == old
+            buf, offs = packet(0, is_live)
+            off = offs[0]
+            for pos in (o+p for o in offs for p in (0,2,3,9,10,11)):
                 bad = buf.copy()
-                bad[off+pos] ^= 1
+                bad[pos] ^= 1
                 old = bytes(bad)
-                assert apply(bad) == 0 and bytes(bad) == old
+                assert apply(bad, is_live) == 0 and bytes(bad) == old
             old = bytes(buf)
-            for args in [dict(g=0), dict(b=bank+1), dict(m=0), dict(n=len(buf)-1)]:
-                assert apply(buf, **args) == 0 and bytes(buf) == old
-            assert apply(buf) == 1
-            assert bytes(buf) == old[:off+8] + bytes([marker]) + old[off+9:]
+            wrong = list(expected_adj); wrong[6] = 0
+            for args in [dict(s=bytes(32)),dict(s=struct.pack('<QII8h',gen,bank+1,marker,*expected_adj)),
+                         dict(s=struct.pack('<QII8h',gen,bank,marker,*wrong)),dict(n=len(buf)-1),dict(policy=0)]:
+                assert apply(buf, is_live, **args) == 0 and bytes(buf) == old
+            for policy in (2,1):
+                buf[:] = old
+                assert apply(buf, is_live, policy=policy) == 1
+                expected = bytearray(old)
+                for i,(at,v) in enumerate(zip(offs,(marker,*expected_adj))):
+                    if i != 1 or policy == 1: expected[at+8] = v & 255
+                assert buf == expected
             out = peer.SCRATCH + 0x2500
             # This is a 48-byte mathematical endpoint fixture for each authored
             # branch, not the 32-byte stock auxiliary routine or proof of live view.
@@ -122,6 +146,7 @@ def main():
         assert request(ap.REQ_COMMIT, 0, strength=50) < 0
         assert peer.send_rpc(cp.OP_STATUS, 501) == (status, bank, marker, gen)
         assert host.internal_fs == files, 'rejected settings persisted'
+        assert read_look() == look, 'an explicit rejection must keep prior frame settings'
         host.drop_off = True
         for kind, slot, arg in [(ap.REQ_DELETE, 0, 0xffff), (ap.REQ_OFF, 16, 0),
                                 (ap.REQ_PREVIEW, 16, 0), (ap.REQ_COMMIT, 16, 0)]:
@@ -131,17 +156,19 @@ def main():
             # Public a9clut_ap_state prefix: active_marker and active_slot.
             state = host.call('a9clut_ap_get_state')
             assert struct.unpack('<II', host.mu.mem_read(state + 12, 8)) == (marker, 0)
+            assert read_look() is None
         host.drop_off = False
         assert request(ap.REQ_OFF, 0) == 0
         assert peer.send_rpc(cp.OP_STATUS, 503)[2] == 0
-        assert request(ap.REQ_PREVIEW, 0) == 0  # no persisted selection
-        assert peer.send_rpc(cp.OP_STATUS, 504)[2] == marker
+        assert read_look() is None
+        assert request(ap.REQ_PREVIEW, 0, delta=edit) == 0  # no persisted selection
+        assert peer.send_rpc(cp.OP_STATUS, 504)[2] != 0
         assert request(ap.REQ_DELETE, 0, arg=0xffff) == 0
         assert peer.send_rpc(cp.OP_STATUS, 505)[2] == 0, 'deleted preview still active on CP'
         assert '/setting/clut/looks/L00.JSON' not in host.internal_fs
         # Delete the saved slot while a different slot is being previewed.
         other = ap.m1.make_valid_look(uid='23456789-1234-4234-8234-123456789abc',
-                                     name='Other look', with_grid=False)
+                                     name='Other look', with_grid=False, curve_power=1.6)
         host.sd_files['02.json'] = ap.m1.look_v2.encode(other)
         assert request(ap.REQ_SCAN, 0) == request(ap.REQ_IMPORT, 0) == 0
         assert request(ap.REQ_IMPORT, 1, arg=1) == request(ap.REQ_COMMIT, 0) == 0
@@ -155,14 +182,43 @@ def main():
         snap_type = ap.m1.P4lSnapshot
         snap = snap_type.from_buffer_copy(host.mu.mem_read(host.scratch, ctypes.sizeof(snap_type)))
         assert (snap.committed_slot, snap.mask, snap.pin_mask) == (16, 2, 2)
+        # Reuse a real bank number/generation for a DIFFERENT look after a CP
+        # reset. Waking with an old cache must not map the second JSON to it.
+        host.call('a9clut_hook_power_quiesce')
+        peer.call(peer.syms['a9clut_cp_boot_init'])
+        host.call('a9clut_hook_power_resume')
+        assert read_look() is None
+        # Slot 1 takes bank zero / generation one in the new session. Slot 0
+        # used to have that identity, and must now re-upload its own tables.
+        assert request(ap.REQ_PREVIEW, 1) == 0
+        assert peer.send_rpc(cp.OP_STATUS, 509)[1:] == (0, 0xc0, 1)
+        host.rpc_log.clear()
+        assert request(ap.REQ_IMPORT, 0, arg=0) == 0
+        assert request(ap.REQ_PREVIEW, 0) == 0
+        assert cp.OP_COMMIT in host.rpc_log, 'stale pre-standby bank accepted for a different JSON'
+        assert peer.send_rpc(cp.OP_STATUS, 510)[1:] == (1, 0xc1, 1)
+        # Check what a delayed consumer would actually read, not only its ID.
+        gamma_base = peer.syms['a9clut_gamma_table']
+        for bnum, source in [(0,other),(1,doc)]:
+            for row, key, col in [(52+2*bnum, 'photo', 0),(53+2*bnum,'live',6)]:
+                ptr, = struct.unpack('<I', peer.mu.mem_read(gamma_base+(row*7+col)*4,4))
+                expected_record = bytes(source['parameters'][key]['gamma']['records'][0])
+                assert bytes(peer.mu.mem_read(ptr,576)) == expected_record + struct.pack('<I',2)
+        host.bad_identity_op = cp.OP_SELECT
+        host.rpc_log.clear()
+        assert request(ap.REQ_PREVIEW, 1) < 0, 'wrong marker accepted as active'
+        assert host.rpc_log == [cp.OP_SELECT], 'uncertain SELECT retried as an upload'
+        assert read_look() is None
+        del host.bad_identity_op
         # A peer activation can succeed even if saving the new selection fails.
         assert request(ap.REQ_OFF, 16) == 0
         files = dict(host.internal_fs)
         host.fail_index = True
         assert request(ap.REQ_COMMIT, 1) < 0 and host.internal_fs == files
-        assert peer.send_rpc(cp.OP_STATUS, 508) == active
+        active = peer.send_rpc(cp.OP_STATUS, 511)
+        assert active[2] != 0
         assert struct.unpack('<II', host.mu.mem_read(state + 12, 8)) == (active[2], 1)
-        print('[PASS] AP/CP photo/live CC1, OFF without ACK, preview-only delete and unrelated-slot deletion')
+        print('[PASS] Confirmed look and eight edits, stock-shaped still/live records, session rollover with distinct Gamma bytes, uncertain ACKs, and deletion')
 
 
 if __name__ == '__main__':

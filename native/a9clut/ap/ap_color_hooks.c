@@ -23,6 +23,7 @@ void a9clut_hook_power_resume(void) {
 
 void a9clut_hook_power_quiesce(void) {
     a9clut_ap_state *st = a9clut_ap_get_state();
+    __atomic_add_fetch(&st->cp_session, 1u, __ATOMIC_ACQ_REL);
     if (!st->initialized) return;
     if (st->lib_ctx) p4_library_cancel(st->lib_ctx);
     __atomic_store_n(&st->cp_synced, 0u, __ATOMIC_RELEASE);

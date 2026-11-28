@@ -1,6 +1,7 @@
 #include "ap_clut.h"
 #include "p6_blend.h"
 #include "cache_common.h"
+#include "photo_look_packet.h"
 
 /* ============================================================================
  * Sony A9M3 (4.00) AP <-> CP RPC Transport & Generation-Coalesced Owner Worker
@@ -8,6 +9,7 @@
  * ============================================================================ */
 
 static a9clut_ap_state g_a9clut_ap;
+enum { AP_REPLY_UNCERTAIN = -900 }; /* local transport outcome, never returned by the CP */
 static p4l_snapshot    g_ap_snap_buf; /* off-stack (5.7 KiB) to protect small UI thread stacks */
 
 a9clut_ap_state *a9clut_ap_get_state(void) {
@@ -30,6 +32,25 @@ static inline void ap_unlock(void) {
     __atomic_store_n(&g_a9clut_ap.lock, 0u, __ATOMIC_RELEASE);
 }
 
+/* Take a consistent copy without waiting or performing I/O. The offline
+ * packet test consumes this snapshot; no stock camera hook calls it. */
+int a9clut_ap_frame_look(a9clut_frame_look *out) {
+    uint32_t expected = 0;
+    if (!out || !__atomic_compare_exchange_n(&g_a9clut_ap.lock, &expected, 1u, 0,
+            __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) return 0;
+    int ready = __atomic_load_n(&g_a9clut_ap.cp_synced, __ATOMIC_ACQUIRE) &&
+        g_a9clut_ap.active_session == __atomic_load_n(&g_a9clut_ap.cp_session, __ATOMIC_ACQUIRE) &&
+        a9clut_is_custom_marker(g_a9clut_ap.active_marker) && g_a9clut_ap.active_generation;
+    if (ready) {
+        out->generation = g_a9clut_ap.active_generation;
+        out->marker = g_a9clut_ap.active_marker;
+        out->bank = a9clut_marker_to_bank(out->marker);
+        cache_copy(out->values, g_a9clut_ap.active_adj, sizeof(out->values));
+    }
+    ap_unlock();
+    return ready;
+}
+
 static uint32_t next_seq(void) {
     uint32_t s = __atomic_add_fetch(&g_a9clut_ap.rpc_seq, 1u, __ATOMIC_ACQ_REL);
     return s ? s : __atomic_add_fetch(&g_a9clut_ap.rpc_seq, 1u, __ATOMIC_ACQ_REL);
@@ -41,7 +62,7 @@ static int32_t rpc_call(const void *req, size_t req_len, a9clut_rpc_reply *rep) 
     clut_exec_infra_cmd(A9CLUT_IPC_MQ_ID, req, req_len, A9CLUT_IPC_API_ID, rep, sizeof(*rep));
     if (rep->msg_type != 1u || rep->api_id != A9CLUT_IPC_API_ID ||
         rep->magic != A9CLUT_RPC_MAGIC || rep->seq != hdr->seq || rep->op != hdr->op) {
-        return A9CLUT_ST_NOT_READY;
+        return AP_REPLY_UNCERTAIN;
     }
     return rep->status;
 }
@@ -79,6 +100,9 @@ int32_t a9clut_ap_ipc_select(uint32_t bank, uint64_t gen, uint32_t *out_marker) 
     req.arg3     = (uint32_t)(gen >> 32);
 
     int32_t rc = rpc_call(&req, sizeof(req), &rep);
+    if (rc == A9CLUT_ST_OK && (bank >= A9CLUT_MAX_BANKS || !gen || rep.bank != bank ||
+        rep.style_marker != a9clut_bank_to_marker(bank) || rep.gen_lo != (uint32_t)gen ||
+        rep.gen_hi != (uint32_t)(gen >> 32))) return AP_REPLY_UNCERTAIN;
     if (rc == A9CLUT_ST_OK && out_marker) {
         *out_marker = rep.style_marker;
     }
@@ -94,7 +118,10 @@ int32_t a9clut_ap_ipc_off(void) {
     req.api_id   = A9CLUT_IPC_API_ID;
     req.magic    = A9CLUT_RPC_MAGIC;
     req.seq      = next_seq();
-    return rpc_call(&req, sizeof(req), &rep);
+    int32_t rc = rpc_call(&req, sizeof(req), &rep);
+    if (rc == A9CLUT_ST_OK && (rep.style_marker || rep.bank != UINT32_MAX || rep.gen_lo || rep.gen_hi))
+        return AP_REPLY_UNCERTAIN;
+    return rc;
 }
 
 static void invalidate_cp_cache(void) {
@@ -102,10 +129,10 @@ static void invalidate_cp_cache(void) {
     g_a9clut_ap.bank_cache_cursor = 0u;
 }
 
-static a9clut_cp_bank_cache *find_cp_cache(const uint8_t sha[32], const p6_settings *st) {
+static a9clut_cp_bank_cache *find_cp_cache(const uint8_t sha[32], const p6_settings *st, uint32_t session) {
     for (uint32_t i = 0; i < A9CLUT_AP_BANK_CACHE_LEN; i++) {
         a9clut_cp_bank_cache *e = &g_a9clut_ap.bank_cache[i];
-        if (e->valid &&
+        if (e->valid && e->session == session &&
             cache_equal(e->content_sha256, sha, 32u) &&
             cache_equal(&e->settings, st, (uint32_t)sizeof(*st))) {
             return e;
@@ -115,12 +142,13 @@ static a9clut_cp_bank_cache *find_cp_cache(const uint8_t sha[32], const p6_setti
 }
 
 static void record_cp_cache(const uint8_t sha[32], const p6_settings *st,
-                            uint32_t bank, uint64_t gen) {
+                            uint32_t bank, uint64_t gen, uint32_t session) {
     uint32_t idx = g_a9clut_ap.bank_cache_cursor++ % A9CLUT_AP_BANK_CACHE_LEN;
     a9clut_cp_bank_cache *e = &g_a9clut_ap.bank_cache[idx];
     e->valid = 1u;
     e->bank = bank;
     e->generation = gen;
+    e->session = session;
     cache_copy(e->content_sha256, sha, 32u);
     e->settings = *st;
 }
@@ -134,18 +162,20 @@ int32_t a9clut_ap_ipc_upload(const p4_json_result *res, const p6_settings *st,
     }
 
     /* Fast path: if identical (content_sha256, settings) already resides on CP, try SELECT first */
-    if (activate && g_a9clut_ap.cp_synced) {
-        a9clut_cp_bank_cache *hit = find_cp_cache(res->content_sha256, st);
+    uint32_t session = __atomic_load_n(&g_a9clut_ap.cp_session, __ATOMIC_ACQUIRE);
+    if (activate && __atomic_load_n(&g_a9clut_ap.cp_synced, __ATOMIC_ACQUIRE)) {
+        a9clut_cp_bank_cache *hit = find_cp_cache(res->content_sha256, st, session);
         if (hit) {
             uint32_t mk = 0;
             int32_t src = a9clut_ap_ipc_select(hit->bank, hit->generation, &mk);
+            if (session != __atomic_load_n(&g_a9clut_ap.cp_session, __ATOMIC_ACQUIRE)) return A9CLUT_ST_NOT_READY;
             if (src == A9CLUT_ST_OK) {
                 if (out_bank)   *out_bank   = hit->bank;
                 if (out_marker) *out_marker = mk;
                 if (out_gen)    *out_gen    = hit->generation;
                 return A9CLUT_ST_OK;
             }
-            /* Stale / reclaimed on CP: invalidate entry and fall through to full upload */
+            if (src != A9CLUT_ST_STALE) return src;
             hit->valid = 0u;
         }
     }
@@ -203,8 +233,10 @@ int32_t a9clut_ap_ipc_upload(const p4_json_result *res, const p6_settings *st,
     if (rc != A9CLUT_ST_OK) return rc;
 
     uint64_t gen = (uint64_t)rep.gen_lo | ((uint64_t)rep.gen_hi << 32);
-    g_a9clut_ap.cp_synced = 1u;
-    record_cp_cache(res->content_sha256, st, rep.bank, gen);
+    if (session != __atomic_load_n(&g_a9clut_ap.cp_session, __ATOMIC_ACQUIRE)) return A9CLUT_ST_NOT_READY;
+    if (rep.bank >= A9CLUT_MAX_BANKS || !gen || (activate && rep.style_marker != a9clut_bank_to_marker(rep.bank)))
+        return AP_REPLY_UNCERTAIN;
+    record_cp_cache(res->content_sha256, st, rep.bank, gen, session);
 
     if (out_bank)   *out_bank   = rep.bank;
     if (out_marker) *out_marker = rep.style_marker;
@@ -394,8 +426,11 @@ static int32_t apply_slot_to_cp(uint32_t slot, const p6_settings *st, int is_com
 
     uint32_t bank = 0, marker = 0;
     uint64_t gen = 0;
+    uint32_t session = __atomic_load_n(&g_a9clut_ap.cp_session, __ATOMIC_ACQUIRE);
     int32_t irc = a9clut_ap_ipc_upload(compiled, &eff_st, 1u, &bank, &marker, &gen);
     if (irc != A9CLUT_ST_OK) {
+        if (irc == AP_REPLY_UNCERTAIN)
+            __atomic_store_n(&g_a9clut_ap.cp_synced, 0u, __ATOMIC_RELEASE);
         clut_free(compiled);
         return (irc == A9CLUT_ST_BUSY) ? P4L_BUSY : P4L_IO;
     }
@@ -413,6 +448,13 @@ static int32_t apply_slot_to_cp(uint32_t slot, const p6_settings *st, int is_com
     /* The CP already confirmed this activation. Track it even when updating
      * the saved index or preview pin subsequently fails. */
     ap_lock();
+    if (session != __atomic_load_n(&g_a9clut_ap.cp_session, __ATOMIC_ACQUIRE)) {
+        ap_unlock();
+        return P4L_UNCERTAIN;
+    }
+    g_a9clut_ap.active_session = session;
+    __atomic_store_n(&g_a9clut_ap.cp_synced, 1u, __ATOMIC_RELEASE);
+    g_a9clut_ap.active_generation = gen;
     g_a9clut_ap.active_marker   = marker;
     g_a9clut_ap.active_slot     = slot;
     g_a9clut_ap.active_settings = eff_st;
@@ -447,10 +489,14 @@ uint32_t a9clut_worker_submit(uint32_t kind, uint32_t slot, uint32_t cand_or_mas
 /* Runtime selection and saved selection change at different points. Only
  * publish OFF locally after the peer confirms, even if a later disk write fails. */
 static int32_t stop_runtime(void) {
-    if (a9clut_ap_ipc_off() != A9CLUT_ST_OK) return P4L_UNCERTAIN;
+    if (a9clut_ap_ipc_off() != A9CLUT_ST_OK) {
+        __atomic_store_n(&g_a9clut_ap.cp_synced, 0u, __ATOMIC_RELEASE);
+        return P4L_UNCERTAIN;
+    }
     ap_lock();
     g_a9clut_ap.active_marker = 0u;
     g_a9clut_ap.active_slot = P4L_OFF_SLOT;
+    g_a9clut_ap.active_generation = 0;
     ap_unlock();
     return P4L_OK;
 }
@@ -534,9 +580,8 @@ int32_t a9clut_worker_step_once(void) {
     }
 
     case A9CLUT_REQ_QUIESCE:
-        if (g_a9clut_ap.lib_ctx) p4_library_cancel(g_a9clut_ap.lib_ctx);
+        a9clut_hook_power_quiesce();
         invalidate_cp_cache();
-        g_a9clut_ap.cp_synced = 0u;
         rc = P4L_OK;
         break;
 

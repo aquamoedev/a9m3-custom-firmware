@@ -34,6 +34,7 @@ enum a9clut_worker_state {
 /* Cached CP-resident bank descriptor so rapid toggling reuses SELECT instead of re-upload */
 typedef struct {
     uint32_t     valid;
+    uint32_t     session;
     uint32_t     bank;
     uint64_t     generation;
     uint8_t      content_sha256[32];
@@ -83,6 +84,9 @@ typedef struct {
     uint32_t     cached_committed_slot;
     p6_settings  cached_settings[P4L_SLOTS];
     int16_t      cached_defaults[P4L_SLOTS][8];
+    uint32_t     cp_session;  /* changes on standby even if CP bank IDs restart */
+    uint32_t     active_session;
+    uint64_t     active_generation;
 } a9clut_ap_state;
 
 a9clut_ap_state *a9clut_ap_get_state(void);

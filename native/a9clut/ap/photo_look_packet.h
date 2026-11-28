@@ -3,24 +3,42 @@
 #include "a9clut_abi.h"
 #include "a9clut_proto.h"
 
-/* Offline adapter for an ALREADY constructed 4.00 style record. Do not call
- * this on a native settings object or install it on a stock CP. The caller
- * owns this packet exclusively and holds the selected bank generation for
- * its consumer. The experiment provides those conditions in simulation. */
-static inline int a9clut_project_st_packet(uint8_t *packet, size_t bytes,
-        uint32_t bank, uint64_t generation, uint32_t marker) {
-    if (!packet || !generation || !a9clut_is_custom_marker(marker) ||
-        bank != a9clut_marker_to_bank(marker)) return 0;
-    size_t off;
-    if (bytes == 12u) off = 0;
-    else if (bytes == 0xA50u) off = 0x1C0u;
-    else return 0;
-    uint8_t *r = packet + off;
-    /* Narrow prototype: only project a selected look onto native ST (0).
-     * All other stock styles, including FL2/FL3 and 0xff, stay unchanged. */
-    if (r[0] != 5 || r[2] != 0x2f || r[3] != 0x40 ||
-        r[8] || r[9] || r[10] || r[11]) return 0;
-    r[8] = (uint8_t)marker;
+typedef struct {
+    uint64_t generation;
+    uint32_t bank, marker;
+    int16_t values[8];
+} a9clut_frame_look;
+_Static_assert(sizeof(a9clut_frame_look) == 32, "look snapshot layout");
+
+/* Both layouts are offline fixtures. Capture is one stock 0xA50 object;
+ * live is a transcript of nine discrete sends, NOT a 108-byte wire packet.
+ * Caller owns all records and a current-session look. A complete transcript
+ * is required: never infer a missing live adjustment from an earlier frame. */
+enum a9clut_record_layout { A9CLUT_STILL_BATCH, A9CLUT_LIVE_TRANSCRIPT };
+enum a9clut_contrast_policy { A9CLUT_CONTRAST_UNKNOWN, A9CLUT_CONTRAST_DIRECT, A9CLUT_CONTRAST_TABLE };
+static inline int a9clut_project_look(uint8_t *packet, size_t bytes, unsigned layout,
+        const a9clut_frame_look *look, unsigned contrast) {
+    static const uint16_t ids[9] = {0x402f,0x4030,0x40f3,0x40f4,0x40f5,0x4031,0x4032,0x40f6,0x40f7};
+    static const uint16_t still[9] = {0x1c0,0x1cc,0x6dc,0x6e8,0x6f4,0x1d8,0x1e4,0x700,0x70c};
+    static const int8_t lo[8] = {-9,-9,-9,0,-9,0,1,0}, hi[8] = {9,9,9,9,9,9,5,9};
+    if (!packet || !look || !look->generation || !a9clut_is_custom_marker(look->marker) ||
+        look->bank != a9clut_marker_to_bank(look->marker) ||
+        (contrast != A9CLUT_CONTRAST_DIRECT && contrast != A9CLUT_CONTRAST_TABLE)) return 0;
+    if (!(layout == A9CLUT_STILL_BATCH && bytes == 0xa50u) &&
+        !(layout == A9CLUT_LIVE_TRANSCRIPT && bytes == 9u * 12u)) return 0;
+    uint8_t *value[9];
+    for (unsigned i = 0; i < 9; i++) {
+        uint8_t *r = packet + (layout == A9CLUT_STILL_BATCH ? still[i] : i*12u);
+        if (r[0] != 5 || r[2] != (ids[i] & 255) || r[3] != (ids[i] >> 8) || r[9] || r[10] || r[11]) return 0;
+        if (i && (look->values[i-1] < lo[i-1] || look->values[i-1] > hi[i-1])) return 0;
+        value[i] = r + 8;
+    }
+    if (*value[0] != 0) return 0;  /* Leave every native style except ST untouched. */
+    *value[0] = (uint8_t)look->marker;
+    for (unsigned i = 1; i < 9; i++) {
+        if (i == 1 && contrast == A9CLUT_CONTRAST_TABLE) continue;
+        *value[i] = (uint8_t)look->values[i-1];
+    }
     return 1;
 }
 #endif
