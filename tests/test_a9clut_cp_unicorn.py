@@ -50,7 +50,7 @@ def run_zig(args):
     return r
 
 
-def build_cp_elf(tmpdir: Path) -> Path:
+def build_cp_elf(tmpdir: Path, *, st_source: Path | None = None) -> Path:
     c_flags = [
         "cc", "-target", "thumb-freestanding-eabi", "-mcpu=cortex_r5",
         "-O2", "-ffreestanding", "-fno-builtin", "-fno-stack-protector",
@@ -62,6 +62,7 @@ def build_cp_elf(tmpdir: Path) -> Path:
     for src in [
         CP_DIR / "color_engine.c",
         CP_DIR / "rpc_handler.c",
+        st_source if st_source is not None else CP_DIR / "st_reference.c",
         COMMON / "cache_core.c",
         COMMON / "p6_blend.c",
     ]:

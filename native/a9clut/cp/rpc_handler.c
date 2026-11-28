@@ -165,11 +165,12 @@ int32_t a9clut_cp_rpc_dispatch(const void *msg, uint32_t msg_src) {
             init_reply(&rep, req, A9CLUT_ST_CRC);
             break;
         }
-        /* We do not have matched photo/live ST CC1, Block13 and Gamma data.
-         * Reject before allocating or publishing; keep the current bank active. */
-        if (creq->strength != 100u) {
-            int32_t why = !p6_strength_valid(creq->strength)
-                        ? A9CLUT_ST_BAD_ARG : A9CLUT_ST_NOT_READY;
+        /* Only the linked target profile can supply fixed factory ST. Never
+         * learn it from current user adjustments or an earlier upload. */
+        const a9clut_st_baseline *base = creq->strength == 100u ? NULL : a9clut_cp_fixed_st;
+        if (!p6_strength_valid(creq->strength) || (creq->strength != 100u && !base)) {
+            int32_t why = p6_strength_valid(creq->strength)
+                        ? A9CLUT_ST_NOT_READY : A9CLUT_ST_BAD_ARG;
             abort_upload_locked();
             init_reply(&rep, req, why);
             break;
@@ -187,7 +188,7 @@ int32_t a9clut_cp_rpc_dispatch(const void *msg, uint32_t msg_src) {
         }
 
         int32_t mrc = a9clut_materialize_bank(g_a9clut_cp.stage_buf, g_a9clut_cp.upload_total,
-                                              NULL, creq->strength, bp);
+                                              base, creq->strength, bp);
         if (mrc != A9CLUT_ST_OK) {
             abort_upload_locked();
             init_reply(&rep, req, mrc);

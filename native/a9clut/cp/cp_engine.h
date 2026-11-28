@@ -40,6 +40,8 @@ typedef struct {
 } a9clut_cp_state;
 
 extern a9clut_cp_state g_a9clut_cp;
+/* Read-only link input. NULL until both ILCE-9M3 default branches are known. */
+extern const a9clut_st_baseline *const a9clut_cp_fixed_st;
 
 /* External stock CP hooks (provided by cp_gates.S or Unicorn harness stubs) */
 extern void *a9clut_cp_malloc(uint32_t size);

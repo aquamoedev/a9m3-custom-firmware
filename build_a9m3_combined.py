@@ -323,6 +323,7 @@ def compile_a9clut_cp() -> tuple[Path, dict[str, int]]:
         CLUT_DIR / "common" / "p6_blend.c",
         CLUT_DIR / "cp" / "color_engine.c",
         CLUT_DIR / "cp" / "rpc_handler.c",
+        CLUT_DIR / "cp" / "st_reference.c",
     ]
     for src in c_srcs:
         obj = obj_dir / f"{src.stem}.o"
