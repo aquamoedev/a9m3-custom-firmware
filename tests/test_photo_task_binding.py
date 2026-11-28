@@ -1,0 +1,150 @@
+"""Interleave two real A7M4 looks on independent simulated capture-pool owners.
+
+The harness supplies native lifetime events, ordinary ST classification and
+the carried ticket. It does not insert an allocator/ISP hook or render pixels.
+"""
+import ctypes
+import hashlib
+import json
+import struct
+import tempfile
+from pathlib import Path
+
+from test_factory_gamma_work import FactoryWork
+from test_photo_look_apply import APWithCP, ap, cp
+
+ROOT = Path(__file__).resolve().parents[1]
+STRIDE, DESC = 0x6900, 0x343c
+FILES = {
+    'acros': 'ffd83376abc31fcbe1d67241064db69af0f36e631ea81e4b0dd3ea6c5eda3dff',
+    'velvia': '1622a5110557acfd83de60d9069f23c1b412e4173491622af7ab7be56b272baa',
+}
+
+
+def check_payload(peer, ptr, look):
+    assert ptr
+    cls = ap.m1.BankPayload
+    value = cls.from_buffer_copy(bytes(peer.mu.mem_read(ptr, ctypes.sizeof(cls))))
+    photo, grid = look['photo'], look['grids']['photo']
+    assert value.strength == 100 and value.has_grid == bool(grid)
+    assert bytes(value.photo_cc1) == photo[:48]
+    assert bytes(value.photo_blk13) == photo[48:624]
+    assert bytes(value.photo_grid) == grid
+    for col, rec in enumerate(value.photo_gamma):
+        start = 624 + 572 * col
+        assert bytes(rec) == photo[start:start + 572] + struct.pack('<I', 2)
+
+
+def check_gamma_work(vm, peer, ptr, look):
+    """Supply native direct-mode input from this *owner*, after global Off."""
+    start = ptr + ap.m1.BankPayload.photo_gamma.offset
+    pointers = [start + i*576 for i in range(7)]
+    vm.mu.mem_write(vm.TEST_TABLE, struct.pack('<7I', *pointers))
+    for col, record in enumerate(pointers):
+        vm.import_record(record, bytes(peer.mu.mem_read(record, 576)))
+        off = 624 + 572*col
+        want = look['photo'][off:off+572]
+        vm.run(vm.TEST_TABLE, col, vm.PHOTO, record, want[:516], want[516:528])
+
+
+def main():
+    originals, looks = {}, []
+    for name, sha in FILES.items():
+        raw = (ROOT / 'build/a7m4-public-looks' / f'filters_fuji_{name}.json').read_bytes()
+        assert hashlib.sha256(raw).hexdigest() == sha
+        originals[name + '.json'] = raw
+        looks.append(ap.m1.look_v2.compile_native(json.loads(raw)))
+    for start, end in [(0, 48), (48, 624)] + [(624+572*i, 1196+572*i) for i in range(7)]:
+        assert looks[0]['photo'][start:end] != looks[1]['photo'][start:end]
+    assert looks[0]['grids']['photo'] != looks[1]['grids']['photo']
+    with tempfile.TemporaryDirectory() as td:
+        tmp = Path(td)
+        peer = cp.CpUnicornHarness(*cp.inspect_elf(cp.build_cp_elf(tmp, photo_tasks=True)),
+                                   synthetic_gamma=True)
+        host = APWithCP(*ap.parse_ap_elf(ap.build_ap_m3_elf(tmp)), 0x10000000, originals)
+        host.peer = peer
+        peer.call(peer.syms['a9clut_cp_boot_init'])
+        assert host.request(ap.REQ_SCAN) == 0
+        for i in range(2):
+            assert host.request(ap.REQ_IMPORT, i, i) == 0
+        book, base = peer.SCRATCH + 0x10000, 0x12345000
+        def call(name, *args):
+            return peer.call(peer.syms['a9photo_' + name], book, *args)
+        assert not call('take', base)
+        assert not call('configure', 0xffff0000, 2 + 1)
+        assert not call('configure', base, 491)
+        assert call('configure', base, 490)
+        assert not any(call('take', v) for v in (base-4, base+2, base+490*STRIDE))
+        ta, tb, tc = base, base+489*STRIDE, base+STRIDE
+        def lookup(ticket, task):
+            return call('lookup', ticket, task + DESC)
+        def cc1(ticket, task, look):
+            ctx, out = book+0x1000, book+0x1100
+            peer.mu.mem_write(ctx, struct.pack('<III', 0, task+DESC, 0))
+            sentinel = bytes(range(50))
+            peer.mu.mem_write(out-2, sentinel + b'ZZ')
+            ok = call('write_cc1', ticket, ctx, out)
+            if look is None:
+                assert not ok and bytes(peer.mu.mem_read(out-2, 52)) == sentinel + b'ZZ'
+                return
+            # The native delta helper is stubbed with these eight adjustments.
+            src = struct.unpack('<24h', look['photo'][:48])
+            first = [a+b for a,b in zip(src[:8], (1,-1,2,-2,3,-3,4,-4), strict=True)]
+            expanded = first + [first[i%8]+v for i,v in enumerate(src[8:])]
+            expected = struct.pack('<24H', *(v & 0xffff for v in expanded))
+            assert ok and bytes(peer.mu.mem_read(out-2, 52)) == sentinel[:2] + expected + b'ZZ'
+        def select(slot):
+            assert host.request(ap.REQ_PREVIEW, slot) == 0
+        select(0)
+        a = call('take', ta)
+        assert a and not call('take', ta) and not lookup(a, ta)
+        assert call('bind_st', a) and not call('configure', base, 2)
+        select(1)
+        b = call('take', tb)
+        assert b and b != a and call('bind_st', b)
+        assert not call('bind_st', a)
+        assert not lookup(a, tb) and not lookup(b, ta)
+        assert not call('lookup', a, ta+0x341c)
+        assert host.request(ap.REQ_OFF) == 0
+        unbound = call('take', tc)
+        assert unbound and not lookup(unbound, tc)
+        vm = FactoryWork()
+        for ticket, task, look in [(b, tb, 1), (a, ta, 0), (b, tb, 1), (a, ta, 0)]:
+            ptr = lookup(ticket, task)
+            check_payload(peer, ptr, looks[look])
+            cc1(ticket, task, looks[look])
+            check_gamma_work(vm, peer, ptr, looks[look])
+        cc1(a, tb, None)
+        cc1(unbound, tc, None)
+        assert call('return', a) and not lookup(a, ta) and not call('return', a)
+        off = call('take', ta)
+        assert off and off != a and call('bind_st', off)
+        select(0)
+        assert not call('bind_st', off) and not lookup(off, ta)
+        assert not lookup(unbound, tc)
+        cc1(off, ta, None)
+        cc1(a, ta, None)
+        assert not call('bind_st', a) and not call('return', a)
+        check_payload(peer, lookup(b, tb), looks[1])
+        for t in (off, unbound, b):
+            assert call('return', t)
+        assert call('configure', 0, 0) and not lookup(b, tb)
+        assert call('configure', base, 2)
+        newer = call('take', ta)
+        assert newer not in (0, off, a) and call('bind_st', newer)
+        assert not lookup(a, ta) and not lookup(off, ta)
+        check_payload(peer, lookup(newer, ta), looks[0])
+        assert call('return', newer)
+        # Last allowed serial may be used once. Even a pool relocation cannot
+        # make any prior ticket valid through arithmetic wraparound.
+        peer.mu.mem_write(book + 8, struct.pack('<I', (0x7fffff-1) << 8))
+        last = call('take', ta)
+        assert last and call('bind_st', last) and call('return', last)
+        assert call('configure', base+STRIDE, 2) and not call('take', base+STRIDE)
+        assert not lookup(last, base+STRIDE)
+    print('[PASS] ACROS / Velvia / Off: interleaved owners retain matrix and grid, write their own '
+          '24 CC1 values and supply 28 native direct Gamma results; stale/unclassified owners use no look')
+
+
+if __name__ == '__main__':
+    main()

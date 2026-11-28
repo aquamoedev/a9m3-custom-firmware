@@ -37,29 +37,13 @@ void a9clut_cp_boot_init(void) {
     g_a9clut_cp.initialized = 1u;
 }
 
-/* Three-endpoint expansion for the 48-byte CC1 destination only. Tests
- * can select an authored branch explicitly. Never use for the 32-byte aux output. */
-int32_t a9clut_cp_cc1_gate(int16_t out24[24], uint32_t color_id, void *ctx, uint32_t is_live) {
-    if (!g_a9clut_cp.initialized || !a9clut_is_custom_marker(color_id) || !out24)
-        return 0;
-
-    uint32_t bank_idx = a9clut_marker_to_bank(color_id);
-    p6c_lease lease = { 0, 0, 0 };
-    if (p6c_acquire_current(&g_a9clut_cp.cache, bank_idx, &lease) != P6C_OK)
-        return 0; /* Fall back cleanly to stock ST */
-
-    const a9clut_bank_payload *bp = g_a9clut_cp.bank_pool[bank_idx];
-    if (!bp) {
-        (void)p6c_release(&g_a9clut_cp.cache, &lease);
-        return 0;
-    }
-
+/* Three endpoints for the 48-byte main output. Never call for the 32-byte aux output. */
+void a9clut_cp_expand_cc1(int16_t out24[24], const int16_t src[24], void *ctx) {
     int16_t dyn_delta[8] = { 0, 0, 0, 0, 0, 0, 0, 0 };
     if (ctx) {
         a9clut_cp_cc1_delta_helper(dyn_delta, ctx);
     }
 
-    const int16_t *src = is_live ? bp->live_cc1 : bp->photo_cc1;
     /* Exact stock formula verified at 0x7AB966..0x7AB988:
      *   out[0..7]   = B[i] + dyn_delta[i]
      *   out[8..15]  = out[i] + dA1[i]
@@ -70,9 +54,19 @@ int32_t a9clut_cp_cc1_gate(int16_t out24[24], uint32_t color_id, void *ctx, uint
         out24[8u + i]  = (int16_t)(b + src[8u + i]);
         out24[16u + i] = (int16_t)(b + src[16u + i]);
     }
+}
 
+int32_t a9clut_cp_cc1_gate(int16_t out24[24], uint32_t color_id, void *ctx, uint32_t is_live) {
+    if (!g_a9clut_cp.initialized || !a9clut_is_custom_marker(color_id) || !out24)
+        return 0;
+    uint32_t bank_idx = a9clut_marker_to_bank(color_id);
+    p6c_lease lease = { 0, 0, 0 };
+    if (p6c_acquire_current(&g_a9clut_cp.cache, bank_idx, &lease) != P6C_OK)
+        return 0;
+    const a9clut_bank_payload *bp = g_a9clut_cp.bank_pool[bank_idx];
+    if (bp) a9clut_cp_expand_cc1(out24, is_live ? bp->live_cc1 : bp->photo_cc1, ctx);
     (void)p6c_release(&g_a9clut_cp.cache, &lease);
-    return 1;
+    return bp != NULL;
 }
 
 /* ---------- Consumer Gate 2: Block13 3x16x6 Matrix Expansion (0x7AB662) ---------- */

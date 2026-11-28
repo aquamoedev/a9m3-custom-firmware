@@ -46,6 +46,7 @@ void    a9clut_cp_boot_init(void);
 int32_t a9clut_cp_rpc_dispatch(const void *msg, uint32_t msg_src);
 
 /* Color consumer gates (return 1 if handled custom, 0 to fall through to stock) */
+void a9clut_cp_expand_cc1(int16_t out24[24], const int16_t src[24], void *ctx);
 int32_t a9clut_cp_cc1_gate(int16_t out24[24], uint32_t color_id, void *ctx, uint32_t is_live);
 int32_t a9clut_cp_blk13_gate(int16_t *out, uint32_t mode, void *ctx, uint32_t color_id);
 /* Called only for a custom marker with a non-null descriptor. */

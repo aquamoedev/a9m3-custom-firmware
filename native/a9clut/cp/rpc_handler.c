@@ -22,7 +22,7 @@ static void init_reply(a9clut_rpc_reply *rep, const a9clut_rpc_req_hdr *req, int
     rep->seq      = req->seq;
     rep->status   = status;
     rep->bank     = 0xFFFFFFFFu;
-    rep->style_marker = g_a9clut_cp.active_marker;
+    rep->style_marker = __atomic_load_n(&g_a9clut_cp.active_marker, __ATOMIC_ACQUIRE);
     if (g_a9clut_cp.active_lease.held) {
         rep->bank   = g_a9clut_cp.active_lease.slot;
         rep->gen_lo = (uint32_t)g_a9clut_cp.active_lease.generation;
@@ -51,7 +51,7 @@ static int32_t activate_bank_locked(uint32_t bank, uint64_t gen, const a9clut_rp
 
     p6c_lease old_lease = g_a9clut_cp.active_lease;
     g_a9clut_cp.active_lease  = new_lease;
-    g_a9clut_cp.active_marker = a9clut_bank_to_marker(bank);
+    __atomic_store_n(&g_a9clut_cp.active_marker, a9clut_bank_to_marker(bank), __ATOMIC_RELEASE);
     __asm__ volatile("dmb sy" ::: "memory");
 
     if (old_lease.held) {
@@ -62,7 +62,7 @@ static int32_t activate_bank_locked(uint32_t bank, uint64_t gen, const a9clut_rp
 
 static void deactivate_active_locked(void) {
     p6c_lease old_lease = g_a9clut_cp.active_lease;
-    g_a9clut_cp.active_marker = 0u;
+    __atomic_store_n(&g_a9clut_cp.active_marker, 0u, __ATOMIC_RELEASE);
     rpc_zero(&g_a9clut_cp.active_lease, (uint32_t)sizeof(g_a9clut_cp.active_lease));
     __asm__ volatile("dmb sy" ::: "memory");
     if (old_lease.held) {

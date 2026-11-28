@@ -50,7 +50,7 @@ def run_zig(args):
     return r
 
 
-def build_cp_elf(tmpdir: Path, *, st_source: Path | None = None) -> Path:
+def build_cp_elf(tmpdir: Path, *, st_source: Path | None = None, photo_tasks=False) -> Path:
     c_flags = [
         "cc", "-target", "thumb-freestanding-eabi", "-mcpu=cortex_r5",
         "-O2", "-ffreestanding", "-fno-builtin", "-fno-stack-protector",
@@ -62,6 +62,7 @@ def build_cp_elf(tmpdir: Path, *, st_source: Path | None = None) -> Path:
     for src in [
         CP_DIR / "color_engine.c",
         CP_DIR / "rpc_handler.c",
+        *([CP_DIR / "photo_task.c"] if photo_tasks else []),
         st_source if st_source is not None else CP_DIR / "st_reference.c",
         COMMON / "cache_core.c",
         COMMON / "p6_blend.c",
@@ -78,9 +79,17 @@ def build_cp_elf(tmpdir: Path, *, st_source: Path | None = None) -> Path:
         objs.append(str(o))
 
     elf_path = tmpdir / "a9clut_cp.elf"
+    layout = CP_DIR / "cp_layout.ld"
+    if photo_tasks:
+        # The replay calls these directly; no firmware entry is redirected.
+        entries = " ".join("a9photo_" + n for n in
+                           ("configure", "take", "bind_st", "lookup", "return", "write_cc1"))
+        source = layout.read_text(encoding="utf-8")
+        layout = tmpdir / "photo_tasks.ld"
+        layout.write_text(f"EXTERN({entries})\n" + source, encoding="utf-8")
     run_zig([
         "cc", "-target", "arm-freestanding-eabi", "-mcpu=cortex_r5",
-        "-nostdlib", "-Wl,--gc-sections", f"-T{CP_DIR / 'cp_layout.ld'}",
+        "-nostdlib", "-Wl,--gc-sections", f"-T{layout}",
         "-o", str(elf_path),
     ] + objs)
     return elf_path
