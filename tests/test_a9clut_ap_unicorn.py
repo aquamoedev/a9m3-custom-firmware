@@ -131,6 +131,7 @@ class ApUnicornHarness:
         self.cp_next_bank = 0
         self.cp_active_marker = 0
         self.leaf_402f_seen = []
+        self.capture_style_seen = []
         self.capture_seen = 0
         self.mock_manager = 0
         self.registered_jobs = []
@@ -404,9 +405,12 @@ class ApUnicornHarness:
             mu.mem_write(rep_p, reply)
         elif nm == "orig_leaf_402f":
             p = mu.reg_read(A64.UC_ARM64_REG_X0)
-            self.leaf_402f_seen.append(struct.unpack("<I", mu.mem_read(p, 4))[0])
+            self.leaf_402f_seen.append((p, struct.unpack('<II', mu.mem_read(p + 4, 8))))
         elif nm == "orig_capture_cmd":
             self.capture_seen += 1
+            p = mu.reg_read(A64.UC_ARM64_REG_X0)
+            if p:
+                self.capture_style_seen.append((p, struct.unpack('<II', mu.mem_read(p + 0xf0, 8))))
 
     def call(self, sym_name, x0=0, x1=0, x2=0, x3=0, x4=0):
         self.mu.reg_write(A64.UC_ARM64_REG_SP, self.stack_top - 0x400)
@@ -439,7 +443,7 @@ def run_at_bias(secs, syms, relocs, bias, sd_files):
     assert "/setting/clut/looks/C00.BIN" in h.internal_fs
     assert "/setting/clut/looks/IDX0.BIN" in h.internal_fs
 
-    # 3. Preview slot 0 -> uploads to CP bank 0 (marker 0xC0) & Leaf 0x402F injects 0xC0!
+    # 3. Upload creates an active bank; the native builder must still see its original object.
     st_va = h.scratch + 0x2000
     h.mu.mem_write(st_va, struct.pack("<8hHH", 2, -1, 0, 0, 0, 0, 0, 0, 70, 0))
     h.rpc_log.clear()
@@ -449,9 +453,9 @@ def run_at_bias(secs, syms, relocs, bias, sd_files):
     assert h.cp_active_marker == 0xC0
 
     style_va = h.scratch + 0x2100
-    h.mu.mem_write(style_va, struct.pack("<I", 0x01))  # stock ST
+    h.mu.mem_write(style_va, struct.pack("<III", 0xcafef00d, 0, 11))  # native FL3
     h.call("a9clut_tramp_leaf_402f", style_va, 0)
-    assert h.leaf_402f_seen[-1] == 0xC0
+    assert h.leaf_402f_seen[-1] == (style_va, (0, 11))
 
     # 4. Commit same (slot 0, settings) -> CP bank cache HIT (uses fast OP_SELECT, ZERO OP_WRITE!)
     h.rpc_log.clear()
@@ -462,6 +466,12 @@ def run_at_bias(secs, syms, relocs, bias, sd_files):
     # 5. Power quiesce -> Power resume -> queues async BOOT_RESTORE -> step re-uploads slot 0 (bank 1 -> 0xC1)!
     h.call("a9clut_hook_power_quiesce")
     h.rpc_log.clear()
+    cap_req = h.scratch + 0x2800
+    h.mu.mem_write(cap_req + 0xf0, struct.pack('<II', 0x10, 7))
+    h.call('a9clut_tramp_capture_cmd', cap_req, 0)
+    assert h.capture_style_seen[-1] == (cap_req, (0x10, 7))
+    assert not h.rpc_log, 'capture while unsynced must never run a restore worker'
+    assert h.call('a9clut_worker_step_once') == 1, 'capture enqueued a restore'
     h.call("a9clut_hook_power_resume")
     assert h.rpc_log == [], "power_resume must NOT execute blocking IPC synchronously!"
     assert h.call("a9clut_worker_step_once") == 0
@@ -469,14 +479,14 @@ def run_at_bias(secs, syms, relocs, bias, sd_files):
 
     # 6. Capture hook executes stock capture cleanly
     h.call("a9clut_tramp_capture_cmd", 0, 0)
-    assert h.capture_seen == 1
+    assert h.capture_seen == 2
 
-    # 7. Delete slot 0 -> transitions cleanly to OFF -> Leaf 0x402F passes stock 0x01 through!
+    # 7. The original FL3 object is preserved on OFF as well.
     h.call("a9clut_worker_submit", REQ_DELETE, 0, 1, 0, 0)
     assert h.call("a9clut_worker_step_once") == 0
     assert h.cp_active_marker == 0
     h.call("a9clut_tramp_leaf_402f", style_va, 0)
-    assert h.leaf_402f_seen[-1] == 0x01
+    assert h.leaf_402f_seen[-1] == (style_va, (0, 11))
 
     # 8. Native Sony Sequence Manager async job registration, single-flight coalescing, execute & delete!
     h.mock_manager = h.scratch + 0x3000

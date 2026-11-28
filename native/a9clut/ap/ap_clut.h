@@ -106,7 +106,7 @@ extern int       clut_fsys_read(uint64_t handle, void *buf, size_t n, size_t *go
 extern int       clut_fsys_close(uint64_t handle);
 extern void      clut_exec_infra_cmd(uint32_t mq_id, const void *req, size_t req_len,
                                      uint16_t api_id, void *reply, size_t reply_len);
-extern void      clut_orig_leaf_402f(uint32_t *style_ptr, void *out_status);
+extern void      clut_orig_leaf_402f(void *request, void *out_status);
 extern void      clut_orig_capture_cmd(void *a0, void *a1);
 
 /* Ports builder (ap_sd_ports.c) */
@@ -133,7 +133,7 @@ int32_t  a9clut_ap_get_candidates(uint32_t first, uint32_t count,
                                   p4l_candidate *out, uint32_t *total);
 
 /* Color & Lifecycle Hooks (ap_color_hooks.c) */
-void     a9clut_hook_leaf_402f(uint32_t *style_ptr, void *out_status);
+void     a9clut_hook_leaf_402f(void *request, void *out_status);
 void     a9clut_hook_capture_cmd(void *a0, void *a1);
 void     a9clut_hook_power_resume(void);
 void     a9clut_hook_power_quiesce(void);
