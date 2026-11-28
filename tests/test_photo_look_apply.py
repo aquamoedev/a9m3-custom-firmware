@@ -35,6 +35,10 @@ class APWithCP(ap.ApUnicornHarness):
             return super()._on_code(mu, addr, size, data)
         regs = ap.A64
         rd = mu.reg_read
+        if getattr(self,'observe_native_still_send',False):
+            assert rd(regs.UC_ARM64_REG_X3)==0 and rd(regs.UC_ARM64_REG_X2)==0xa50
+            mu.emu_stop()
+            return
         assert rd(regs.UC_ARM64_REG_X0) == 0x90030001
         assert rd(regs.UC_ARM64_REG_X3) == cp.A9CLUT_IPC_API_ID
         raw = bytes(mu.mem_read(rd(regs.UC_ARM64_REG_X1), rd(regs.UC_ARM64_REG_X2)))
@@ -62,7 +66,10 @@ class APWithCP(ap.ApUnicornHarness):
 
 
 def exercise_still_entry(host, effective):
-    """Observe the actual compiled wrapper during its borrowed native call."""
+    """Exercise the matching combined or legacy AP-only production route."""
+    if 'a9clut_still_batch_send' in host.syms:
+        from still_send_scope import check_scope
+        return check_scope(host,effective)
     pos = host.bias + 0x32c79ac
     host.mu.mem_map(pos & ~0xfff,0x1000)
     host.mu.mem_write(pos,bytes.fromhex('c0035fd6'))

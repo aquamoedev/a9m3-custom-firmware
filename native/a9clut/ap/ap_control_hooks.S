@@ -76,6 +76,28 @@ a9clut_tramp_leaf_402f:
 a9clut_tramp_capture_cmd:
     b       a9clut_hook_capture_cmd
 
+#if !defined(A9CLUT_LIBRARY_ONLY) && !defined(A9CLUT_NATIVE_SCALARS)
+    .global a9clut_still_batch_send
+    .type a9clut_still_batch_send, %function
+a9clut_still_batch_send:
+    /* The original six send arguments stay intact. X19 identifies the
+     * settings object in this batch builder. Tail-call the factory sender
+     * so it executes exactly once and its complete return value survives. */
+    stp     x0, x1, [sp, #-80]!
+    stp     x2, x3, [sp, #16]
+    stp     x4, x5, [sp, #32]
+    stp     x6, x7, [sp, #48]
+    str     x30, [sp, #64]
+    mov     x6, x19
+    bl      a9clut_apply_still_send
+    ldr     x30, [sp, #64]
+    ldp     x6, x7, [sp, #48]
+    ldp     x4, x5, [sp, #32]
+    ldp     x2, x3, [sp, #16]
+    ldp     x0, x1, [sp], #80
+    b       clut_exec_infra_cmd
+#endif
+
     .global a9clut_tramp_c6_dispatch
     .type a9clut_tramp_c6_dispatch, %function
 a9clut_tramp_c6_dispatch:

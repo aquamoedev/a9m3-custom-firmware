@@ -588,11 +588,14 @@ def patch_appfw_combined(
                 0x1F61B94, 0x1EC4598, 0x1EC4F34}
         text_hooks = [h for h in text_hooks if h[0] not in omit]
     if not library_only:
-        # Only ordinary still-mode entry owns this source object. Playback and
-        # movie also use the lower-level batch and must keep their original BL.
+        # Only ordinary still-mode entry registers its private source object.
         if stock[0x31C9590:0x31C9594] != bytes.fromhex("07 f9 03 94"):
             raise ValueError("unexpected factory still-mode settings call")
         text_hooks.append((0x31C9590, clut_syms["a9clut_enter_still_settings"], True))
+        if not native_scalars:
+            if stock[0x33276D8:0x33276DC]!=bytes.fromhex("7e f8 ff 97"):
+                raise ValueError("unexpected ILCE-9M3 4.00 settings batch sender")
+            text_hooks.append((0x33276D8,clut_syms["a9clut_still_batch_send"],True))
     for site, target, is_bl in text_hooks:
         out[site:site + 4] = encode_arm64_b(site, target, is_bl)
 
@@ -786,6 +789,8 @@ def patch_appfw_combined(
             "clut_c6_pres":        hex(clut_syms["a9clut_tramp_c6_pres"]),
             "clut_c7_pres":        hex(clut_syms["a9clut_tramp_c7_pres"]),
             **({} if library_only else {"clut_enter_still": hex(clut_syms["a9clut_enter_still_settings"])}),
+            **({} if library_only or native_scalars else
+               {"clut_still_send": hex(clut_syms["a9clut_still_batch_send"])}),
             "clut_power_on":       hex(clut_syms["a9clut_tramp_power_on"]),
             "clut_snd_init":       hex(clut_syms["a9clut_tramp_snd_init"]),
         },
