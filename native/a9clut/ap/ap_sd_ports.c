@@ -238,9 +238,31 @@ static int32_t port_dirsync(void *opaque) {
     return sync_rc < 0 || close_rc < 0 ? P4L_IO : P4L_OK;
 }
 
-static int32_t port_canceled(void *opaque) {
+static int32_t port_noop(void *opaque) {
     (void)opaque;
     return 0;
+}
+
+/* Recovery also does optional housekeeping. During selector bootstrap allow
+ * only internal read handles: no mkdir, GC, or compiled-cache replacement.
+ * Only the storage owner runs recovery; UI snapshots never use these ports. */
+static int32_t metadata_open(void *opaque, const char *path, uint32_t mode, uint64_t *fd) {
+    if (mode != P4L_READ || is_sd_path(path)) return P4L_IO;
+    return port_open(opaque, path, mode, fd);
+}
+static int32_t metadata_keep(void *opaque, const char *path) {
+    (void)opaque; (void)path;
+    return P4L_OK;
+}
+int32_t a9clut_ap_recover_metadata(p4l_context *ctx) {
+    ctx->io.prepare = port_noop; /* no directories needed for reads */
+    ctx->io.remove = metadata_keep;
+    ctx->io.open = metadata_open;
+    int32_t rc = p4_library_recover(ctx);
+    ctx->io.open = port_open;
+    ctx->io.remove = port_remove;
+    ctx->io.prepare = port_prepare;
+    return rc;
 }
 
 void a9clut_ap_fill_ports(p4l_ports *ports, uint32_t *card_index_ptr) {
@@ -255,5 +277,5 @@ void a9clut_ap_fill_ports(p4l_ports *ports, uint32_t *card_index_ptr) {
     ports->remove   = port_remove;
     ports->prepare  = port_prepare;
     ports->dirsync  = port_dirsync;
-    ports->canceled = port_canceled;
+    ports->canceled = port_noop;
 }

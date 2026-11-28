@@ -22,7 +22,8 @@ enum a9clut_req_kind {
     A9CLUT_REQ_IMPORT       = 6u,
     A9CLUT_REQ_DELETE       = 7u,
     A9CLUT_REQ_QUIESCE      = 8u,
-    A9CLUT_REQ_REVERT       = 9u    /* explicit MENU cancel: preview durable selection */
+    A9CLUT_REQ_REVERT       = 9u,   /* explicit MENU cancel: preview durable selection */
+    A9CLUT_REQ_METADATA     = 10u   /* publish durable selector metadata only */
 };
 
 enum a9clut_worker_state {
@@ -74,6 +75,8 @@ typedef struct {
     uint32_t     cp_session;  /* changes on standby even if CP bank IDs restart */
     uint32_t     active_session;
     uint64_t     active_generation;
+    uint32_t     metadata_valid;    /* a verified snapshot, including a genuinely empty one */
+    char         cached_names[P4L_SLOTS][sizeof(((p4l_identity *)0)->name)];
 } a9clut_ap_state;
 
 a9clut_ap_state *a9clut_ap_get_state(void);
@@ -103,6 +106,7 @@ extern void      clut_orig_capture_cmd(void *a0, void *a1);
 
 /* Ports builder (ap_sd_ports.c) */
 void    a9clut_ap_fill_ports(p4l_ports *ports, uint32_t *card_index_ptr);
+int32_t a9clut_ap_recover_metadata(p4l_context *ctx);
 
 /* IPC & Worker API (ap_ipc_worker.c) */
 int32_t a9clut_ap_backend_init(void);
@@ -177,7 +181,10 @@ enum a9clut_ui_mode {
     A9CLUT_UIM_SCR_SAVING   = 10u /* 0x298/0x29A import/delete wait */
 };
 
-enum a9clut_ui_transition { A9CLUT_UI_IDLE, A9CLUT_UI_NAVIGATING, A9CLUT_UI_CLOSING };
+enum a9clut_ui_transition {
+    A9CLUT_UI_IDLE, A9CLUT_UI_NAVIGATING, A9CLUT_UI_CLOSING, A9CLUT_UI_PRESENTING
+};
+enum a9clut_selector_status { A9CLUT_SEL_READY, A9CLUT_SEL_LOADING, A9CLUT_SEL_FAILED };
 
 typedef struct {
     uint32_t     mode;
@@ -200,10 +207,16 @@ typedef struct {
     uint32_t     cancel_count;
     uint32_t     blocked_right_cnt; /* counts blocked RIGHT on Off/empty in 0xC7 */
     uint32_t     native_row;        /* setter result during one native navigation event */
+    uint32_t     selector_status;
+    uint32_t     metadata_ticket;
+    uint32_t     entry_rpc_seq;     /* storage-only work does not disturb the runtime look */
+    char         focused_name[sizeof(((p4l_identity *)0)->name)];
 } a9clut_ui_state;
 
 a9clut_ui_state *a9clut_ui_get_state(void);
 void a9clut_ui_load_slot_settings(a9clut_ui_state *, uint32_t slot);
+int  a9clut_selector_read_cache(a9clut_ui_state *);
+void a9clut_selector_drop_ticket(uint32_t ticket);
 uint32_t         a9clut_ui_cl_is_active(void);
 uint32_t         a9clut_ui_scr7246_is_active(void);
 int32_t          a9clut_ui_open_selector(void);

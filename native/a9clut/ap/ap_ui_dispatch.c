@@ -196,7 +196,10 @@ static int ui_needs_saved_selection(const a9clut_ui_state *ui, const a9clut_ap_s
 
 static void ui_restore_saved(a9clut_ui_state *ui) {
     a9clut_ap_state *ap = a9clut_ap_get_state();
-    if (ui_needs_saved_selection(ui, ap)) {
+    /* Simply opening a cold page must not activate its saved look on exit. */
+    int untouched_idle = ap_is_already_off_idle(ap) && !ui->commit_count &&
+        ui->entry_rpc_seq == __atomic_load_n(&ap->rpc_seq, __ATOMIC_ACQUIRE);
+    if (!untouched_idle && ui_needs_saved_selection(ui, ap)) {
         /* The last OK may be pending, rejected or durably written even if
          * an error was reported. Resolve the saved selection on the worker. */
         (void)a9clut_worker_submit(A9CLUT_REQ_REVERT, P4L_OFF_SLOT, 0u, 0u, NULL);
@@ -206,38 +209,74 @@ static void ui_restore_saved(a9clut_ui_state *ui) {
 
 /* ---------- 1. Creative Look 0xC6 Selector & 0xC7 8+1 Detail Editor ---------- */
 
+static int selector_from_cache(a9clut_ui_state *ui) {
+#ifndef A9CLUT_LIBRARY_ONLY
+    if (a9clut_selector_read_cache(ui)) {
+        if (ui->focused_slot < P4L_SLOTS)
+            clamp_ui_settings(&ui->edit_settings, ui->slot_defaults);
+        ui->selector_status = A9CLUT_SEL_READY;
+        return 1;
+    }
+#else
+    (void)ui;
+#endif
+    return 0;
+}
+
+/* Only the UI consumes a ticket. A completion cannot open or navigate a page. */
+static void poll_selector(a9clut_ui_state *ui) {
+    int32_t rc;
+    if (ui->selector_status != A9CLUT_SEL_LOADING || !ui->metadata_ticket ||
+        a9clut_library_poll(ui->metadata_ticket, &rc)) return;
+    ui->metadata_ticket = 0;
+    if (rc != P4L_OK || !selector_from_cache(ui)) {
+        ui->selector_status = A9CLUT_SEL_FAILED;
+        return;
+    }
+    /* The native page may have initialized its option ID from the placeholder
+     * getter. Align only a cursor belonging to this list, before the next key. */
+    uint32_t *opt = clut_native_c6_opt_id();
+    if (opt && *opt >= A9CLUT_OPT_OFF && *opt < A9CLUT_OPT_OFF + A9CLUT_OPT_COUNT)
+        *opt = A9CLUT_OPT_OFF + (ui->focused_slot < P4L_SLOTS ? ui->focused_slot + 1u : 0u);
+}
+
+static void drop_selector_ticket(uint32_t ticket) {
+#ifndef A9CLUT_LIBRARY_ONLY
+    if (ticket) a9clut_selector_drop_ticket(ticket);
+#else
+    (void)ticket;
+#endif
+}
+static void forget_selector_ticket(a9clut_ui_state *ui) {
+    drop_selector_ticket(ui->metadata_ticket);
+    ui->metadata_ticket = 0;
+}
+
 int32_t a9clut_ui_open_selector(void) {
     a9clut_ui_state *ui = &g_a9clut_ui;
-    int32_t rc = a9clut_ap_backend_init();
-    if (rc != P4L_OK) return rc;
-
+    if (ui->mode == A9CLUT_UIM_CL_LIST && ui->selector_status == A9CLUT_SEL_LOADING)
+        return P4L_OK;
     memset(ui, 0, sizeof(*ui));
-    p6_settings_reset(&ui->edit_settings);
-    p6_settings_reset(&ui->saved_settings);
-
-    if (a9clut_ap_get_snapshot(&g_ui_snap_buf) == P4L_OK) {
-        ui->occupied_mask = g_ui_snap_buf.mask;
-        ui->saved_slot = g_ui_snap_buf.committed_slot;
-        ui->focused_slot = g_ui_snap_buf.committed_slot;
-        if (g_ui_snap_buf.committed_slot < P4L_SLOTS &&
-            ((g_ui_snap_buf.mask >> g_ui_snap_buf.committed_slot) & 1u) != 0u) {
-            ui->saved_settings = g_ui_snap_buf.settings[g_ui_snap_buf.committed_slot];
-            ui_load_slot_settings(ui, ui->focused_slot);
-        }
-    } else {
-        ui->saved_slot = P4L_OFF_SLOT;
-        ui->focused_slot = P4L_OFF_SLOT;
-    }
-
+    ui->focused_slot = ui->saved_slot = UINT32_MAX; /* unknown, not Off */
+    ui->selector_status = A9CLUT_SEL_LOADING;
     ui->scene = A9CLUT_SCENE_CL_LIST;
-    ui->detail_cell = 0u;
     __atomic_store_n(&ui->mode, A9CLUT_UIM_CL_LIST, __ATOMIC_RELEASE);
+    if (!selector_from_cache(ui)) {
+        uint32_t ticket = a9clut_worker_submit(A9CLUT_REQ_METADATA, 0, 0, 0, NULL);
+        if (ui->mode == A9CLUT_UIM_CL_LIST && ui->selector_status == A9CLUT_SEL_LOADING) {
+            ui->metadata_ticket = ticket;
+            if (!ticket) ui->selector_status = A9CLUT_SEL_FAILED;
+        } else if (ticket != ui->metadata_ticket) {
+            drop_selector_ticket(ticket); /* left while native registration was returning */
+        }
+    }
     return P4L_OK;
 }
 
 int32_t a9clut_ui_enter_detail(void) {
     a9clut_ui_state *ui = &g_a9clut_ui;
-    if (ui->mode != A9CLUT_UIM_CL_LIST) return P4L_ARGUMENT;
+    if (ui->mode != A9CLUT_UIM_CL_LIST || ui->selector_status != A9CLUT_SEL_READY)
+        return P4L_ARGUMENT;
     /* A7M4 parity: RIGHT key on Off or empty slot MUST NOT enter 0xC7 detail editor! */
     if (ui->focused_slot >= P4L_SLOTS ||
         ((ui->occupied_mask >> ui->focused_slot) & 1u) == 0u) {
@@ -254,7 +293,10 @@ void a9clut_ui_close_selector(int commit) {
     a9clut_ui_state *ui = &g_a9clut_ui;
     a9clut_ap_state *ap = a9clut_ap_get_state();
     if (!a9clut_ui_cl_is_active()) return;
-    if (commit) {
+    if (ui->selector_status != A9CLUT_SEL_READY) {
+        if (commit) return;
+        forget_selector_ticket(ui);
+    } else if (commit) {
         if (ui->focused_slot < P4L_SLOTS &&
             ((ui->occupied_mask >> ui->focused_slot) & 1u) != 0u) {
             (void)a9clut_worker_submit(A9CLUT_REQ_COMMIT, ui->focused_slot,
@@ -302,17 +344,30 @@ void a9clut_hook_c6_pres_update(void *presenter) {
     uint8_t *view;
     char label[129];
 
-    clut_orig_c6_pres_update(presenter);
-    if (__atomic_load_n(&ui->mode, __ATOMIC_ACQUIRE) != A9CLUT_UIM_CL_LIST || !presenter) {
+    if (__atomic_load_n(&ui->mode, __ATOMIC_ACQUIRE) != A9CLUT_UIM_CL_LIST) {
+        clut_orig_c6_pres_update(presenter);
         return;
     }
-    if (ui->focused_slot >= P4L_SLOTS) return;
-    if (a9clut_ap_get_snapshot(&g_ui_snap_buf) != P4L_OK) return;
-    if (((g_ui_snap_buf.mask >> ui->focused_slot) & 1u) == 0u) return;
-
+    /* A paint can echo the native getter through the setter. Rendering a
+     * restored selection must never preview the placeholder or the saved row. */
+    int painting = ui->transition == A9CLUT_UI_IDLE;
+    if (painting) ui->transition = A9CLUT_UI_PRESENTING;
+    poll_selector(ui);
+    clut_orig_c6_pres_update(presenter);
+    if (painting && ui->transition == A9CLUT_UI_PRESENTING) ui->transition = A9CLUT_UI_IDLE;
+    if (ui->mode != A9CLUT_UIM_CL_LIST || !presenter) return;
     view = *(uint8_t **)((uint8_t *)presenter + 0x20);
-    if (!view) return;
-    fmt_slot_label(label, ui->focused_slot, g_ui_snap_buf.slot[ui->focused_slot].id.name);
+    if (ui->selector_status != A9CLUT_SEL_READY) {
+        set_dialog_text(view, 0x108u, ui->selector_status == A9CLUT_SEL_LOADING ?
+                        "Loading looks..." : "Cannot load looks");
+        return;
+    }
+    if (ui->focused_slot == P4L_OFF_SLOT) {
+        set_dialog_text(view, 0x108u, "Off");
+        return;
+    }
+    if (!view || ui->focused_slot >= P4L_SLOTS || !(ui->occupied_mask & (1u << ui->focused_slot))) return;
+    fmt_slot_label(label, ui->focused_slot, ui->focused_name);
     set_dialog_text(view, 0x108u, label); /* [11] No2_Settingvaluename */
 }
 
@@ -323,6 +378,18 @@ int32_t a9clut_hook_c6_dispatch(void *ctrl, const void *msg, uint32_t event) {
         return clut_orig_c6_dispatch(ctrl, msg, event);
     }
     if (ui->transition) return 1;
+    if (ui->selector_status != A9CLUT_SEL_READY) {
+        if (event == A9CLUT_EVT_KEY_MENU || is_evt_left(event)) {
+            ui->transition = A9CLUT_UI_CLOSING;
+            a9clut_ui_close_selector(0);
+            (void)clut_orig_c6_dispatch(ctrl, msg, A9CLUT_EVT_KEY_MENU);
+            ui->transition = A9CLUT_UI_IDLE;
+        } else {
+            /* Do not replay input made while the selection was unknown. */
+            poll_selector(ui);
+        }
+        return 1;
+    }
 
     /* 1. Verified A7M4/A9M3 type-4 vertical list touch selection (0x020F0001 on 0xC6) */
     if (event == A9CLUT_EVT_TOUCH_LIST_SEL) {
@@ -603,6 +670,7 @@ uintptr_t a9clut_hook_menu_route(void *controller, const uint32_t *scene,
 }
 
 int32_t a9clut_hook_pcm_process_event(void *pcm, const void *evt) {
+    int closing_selector = 0;
     if ((uintptr_t)evt >= 0x10000u) {
         uint32_t code = *(const uint32_t *)evt;
         if (code == A9CLUT_EVT_PCM_POWER_OFF || code == A9CLUT_EVT_PCM_STANDBY) {
@@ -610,13 +678,18 @@ int32_t a9clut_hook_pcm_process_event(void *pcm, const void *evt) {
             /* Standby is not a MENU cancel: restoring a style here queues a
              * new transfer just as the other processor is going to sleep. */
             if (a9clut_ui_cl_is_active()) {
+                closing_selector = 1;
+                g_a9clut_ui.transition = A9CLUT_UI_CLOSING;
+                forget_selector_ticket(&g_a9clut_ui);
                 g_a9clut_ui.scene = 0;
                 __atomic_store_n(&g_a9clut_ui.mode, A9CLUT_UIM_INACTIVE, __ATOMIC_RELEASE);
             }
             a9clut_hook_power_quiesce();
         }
     }
-    return clut_orig_pcm_process_evt(pcm, evt);
+    int32_t rc = clut_orig_pcm_process_evt(pcm, evt);
+    if (closing_selector) g_a9clut_ui.transition = A9CLUT_UI_IDLE;
+    return rc;
 }
 
 /* --- Chained scr7246_0008 (16-Slot Manager) --- */

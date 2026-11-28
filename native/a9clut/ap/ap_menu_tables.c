@@ -120,7 +120,7 @@ uint32_t a9clut_menu_select_getter(void) {
     return 0;
 #endif
     a9clut_ap_state *st = a9clut_ap_get_state();
-    if (!__atomic_load_n(&st->initialized, __ATOMIC_ACQUIRE)) return 0u;
+    if (!__atomic_load_n(&st->metadata_valid, __ATOMIC_ACQUIRE)) return 0u;
     uint32_t mask  = __atomic_load_n(&st->cached_mask, __ATOMIC_ACQUIRE);
     uint32_t cslot = __atomic_load_n(&st->cached_committed_slot, __ATOMIC_ACQUIRE);
     if (cslot < P4L_SLOTS && ((mask >> cslot) & 1u) != 0u) {
@@ -135,7 +135,8 @@ void a9clut_menu_select_setter(uint32_t val) {
 #endif
     a9clut_ap_state *ap = a9clut_ap_get_state();
     a9clut_ui_state *ui = a9clut_ui_get_state();
-    if (ui->transition == A9CLUT_UI_CLOSING) return;
+    if (ui->transition == A9CLUT_UI_CLOSING || ui->transition == A9CLUT_UI_PRESENTING) return;
+    if (a9clut_ui_cl_is_active() && ui->selector_status != A9CLUT_SEL_READY) return;
     if (ui->transition == A9CLUT_UI_NAVIGATING) {
         ui->native_row = val <= P4L_SLOTS ? val : 0u;
         return;
@@ -179,7 +180,7 @@ void a9clut_menu_select_setter(uint32_t val) {
 /* Native enable_cb: 0 = selectable, 1 = grayed-out / empty (lock-free atomic read) */
 static uint32_t slot_prohibited(uint32_t slot) {
     a9clut_ap_state *st = a9clut_ap_get_state();
-    if (!__atomic_load_n(&st->initialized, __ATOMIC_ACQUIRE)) return 1u;
+    if (!__atomic_load_n(&st->metadata_valid, __ATOMIC_ACQUIRE)) return 1u;
     uint32_t mask = __atomic_load_n(&st->cached_mask, __ATOMIC_ACQUIRE);
     return ((mask >> slot) & 1u) ? 0u : 1u;
 }

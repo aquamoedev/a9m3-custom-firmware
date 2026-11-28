@@ -451,6 +451,293 @@ class ApUnicornHarness:
         return r - (1 << 64) if (r & (1 << 63)) else r
 
 
+class SelectorHarness(ApUnicornHarness):
+    """Trace storage and peer boundaries; replace native UI calls with small spies."""
+    def __init__(self, secs, syms, relocs, bias, sd_files):
+        super().__init__(secs, syms, relocs, bias, sd_files)
+        self.file_calls, self.sd_calls, self.labels, self.forwarded = [], [], [], []
+        self.pause_read = False
+        self.setter_echo = None
+        self.on_register = None
+        self.native_opt = self.scratch + 0x8100
+        self.mu.mem_write(self.native_opt, struct.pack('<I', 0x1425))  # placeholder Off option ID
+        for name in ('clut_orig_c6_pres_update', 'clut_orig_c6_dispatch', 'clut_orig_pcm_process_evt',
+                     'clut_native_c6_opt_id',
+                     'clut_native_dialog_widget', 'clut_native_init_text_slot', 'clut_native_assign_text'):
+            addr = bias + syms[name]
+            if not any(lo <= addr <= hi for lo, hi, _ in self.mu.mem_regions()):
+                self.mu.mem_map(addr & ~4095, 4096)
+            self.mu.mem_write(addr, bytes.fromhex('c0035fd6'))
+            self.stubs[addr] = name
+            self.mu.hook_add(uc.UC_HOOK_CODE, self._on_code, begin=addr, end=addr)
+        self.ui = self.call('a9clut_ui_get_state')
+        self.presenter = self.scratch + 0xa000
+        self.mu.mem_write(self.presenter + 0x20, struct.pack('<Q', self.presenter + 0x100))
+
+    def _on_svc(self, mu, num, data):
+        nr = mu.reg_read(A64.UC_ARM64_REG_X8)
+        if nr != 113:  # exclude monotonic clock used by ticket deadlines
+            path = self._read_cstr(mu.reg_read(A64.UC_ARM64_REG_X1)) if nr in (34, 35, 56) else None
+            flags = mu.reg_read(A64.UC_ARM64_REG_X2) if nr == 56 else None
+            self.file_calls.append((nr, path, flags))
+        super()._on_svc(mu, num, data)
+        if nr == 63 and self.pause_read:
+            self.pause_read = False
+            mu.emu_stop()
+
+    def _on_code(self, mu, addr, size, data):
+        name = self.stubs[addr]
+        if name.startswith(('find_', 'fsys_')) or name == 'media_get':
+            self.sd_calls.append(name)
+        if name == 'clut_orig_c6_dispatch':
+            event = mu.reg_read(A64.UC_ARM64_REG_X2)
+            self.forwarded.append(event)
+            if event == 0x02010003:
+                row_id, = struct.unpack('<I', mu.mem_read(self.native_opt, 4))
+                mu.mem_write(self.native_opt, struct.pack('<I', row_id + 1))
+        if name == 'clut_orig_c6_pres_update':
+            self.painted_opt, = struct.unpack('<I', mu.mem_read(self.native_opt, 4))
+        if name == 'native_register' and self.on_register:
+            super()._on_code(mu, addr, size, data)
+            if self.on_register == 'paint':
+                mu.reg_write(A64.UC_ARM64_REG_X0, self.presenter)
+                target = 'a9clut_hook_c6_pres_update'
+            else:
+                ev = self.scratch + 0x9000
+                mu.mem_write(ev, struct.pack('<I', 0x03000002))
+                mu.reg_write(A64.UC_ARM64_REG_X1, ev)
+                target = 'a9clut_hook_pcm_process_event'
+            mu.reg_write(A64.UC_ARM64_REG_PC, self.bias + self.syms[target])
+        elif name == self.setter_echo:
+            # A native callback echoing the placeholder Off row during paint/exit.
+            mu.reg_write(A64.UC_ARM64_REG_X0, 0)
+            mu.reg_write(A64.UC_ARM64_REG_PC, self.bias + self.syms['a9clut_menu_select_setter'])
+        elif name == 'clut_native_c6_opt_id':
+            mu.reg_write(A64.UC_ARM64_REG_X0, self.native_opt)
+        elif name == 'clut_native_dialog_widget':
+            mu.reg_write(A64.UC_ARM64_REG_X0, self.scratch + 0xb000)
+        elif name == 'clut_native_assign_text':
+            self.labels.append(self._read_cstr(mu.reg_read(A64.UC_ARM64_REG_X1), 129))
+        else:
+            super()._on_code(mu, addr, size, data)
+
+    def word(self, offset):
+        return struct.unpack('<I', self.mu.mem_read(self.ui + offset, 4))[0]
+
+    def paint(self):
+        self.call('a9clut_hook_c6_pres_update', self.presenter)
+
+    def key(self, event, message=0):
+        return self.call('a9clut_hook_c6_dispatch', 0, message, event)
+
+    def standby(self):
+        ev = self.scratch + 0x9000
+        self.mu.mem_write(ev, struct.pack('<I', 0x03000002))
+        self.call('a9clut_hook_pcm_process_event', 0, ev)
+
+    def assert_read_only(self, saved):
+        assert self.internal_fs == saved and not self.fds
+        assert not self.rpc_log and not self.sd_calls
+        assert all(nr in (56, 57, 63) and (nr != 56 or (flags == 0 and
+                   path.startswith('/setting/clut/looks/'))) for nr, path, flags in self.file_calls)
+
+
+def run_selector(secs, syms, relocs, bias, sd_files):
+    args = secs, syms, relocs, bias, sd_files
+    root = '/setting/clut/looks/'
+    slot, off, unknown = 4, 16, 0xffffffff
+    ok, menu, touch = 0x0201000c, 0x0201000f, 0x020f0001
+    ready, loading, failed = 0, 1, 2  # selector_status at UI +124, ticket +128
+    edits = struct.pack('<8hHH', 2, -1, 0, 0, 0, 0, 0, 0, 70, 0)
+    defaults = (2, -3, 4, 1, -2, 5, 3, 2)
+    seed = ApUnicornHarness(*args)
+    seed.mu.mem_write(seed.scratch, edits)
+    assert seed.request(REQ_SCAN) == seed.request(REQ_IMPORT, slot) == 0
+    assert seed.request(REQ_COMMIT, slot, settings=seed.scratch) == 0
+    saved = dict(seed.internal_fs)
+    assert all(root + name in saved for name in ('IDX0.BIN', 'IDX1.BIN', 'C00.BIN', 'L00.JSON'))
+    # Force JSON fallback; orphan records expose an accidental garbage collection.
+    del saved[root + 'C00.BIN']
+    saved[root + 'L63.JSON'] = b'orphan'
+    saved[root + 'C63.BIN'] = b'orphan'
+
+    def boot(files):
+        h = SelectorHarness(*args)
+        h.internal_fs = dict(files)
+        return h
+
+    def open_cold(h):
+        counts = len(h.file_calls), len(h.registered_jobs)
+        assert h.call('a9clut_ui_open_selector') == 0
+        assert h.call('a9clut_ui_open_selector') == 0  # duplicate route, same ticket
+        assert h.word(0) == 1 and h.word(124) == loading and h.word(128)
+        assert h.word(12) == h.word(16) == unknown
+        assert (len(h.file_calls), len(h.registered_jobs)) == (counts[0], counts[1] + 1)
+        assert not h.sd_calls and not h.rpc_log
+        return h.registered_jobs[-1][1]
+
+    def guard(h, status):
+        msg = h.scratch + 0x8800
+        h.mu.mem_write(msg, struct.pack('<7I', 4, 0, touch, 0, 9, 0xc6, 0))
+        before = len(h.registered_jobs), len(h.file_calls), len(h.forwarded)
+        for value in (0, slot + 1):
+            h.call('a9clut_menu_select_setter', value)
+        for event in (ok, touch, 0x02010000, 0x02010009, 0x0201004c):
+            assert h.key(event, msg) == 1
+        h.call('a9clut_ui_close_selector', 1)
+        assert h.call('a9clut_ui_enter_detail') != 0
+        assert h.word(0) == 1 and h.word(124) == status
+        assert h.word(12) == h.word(16) == unknown and h.word(108) == 0  # no commit
+        assert before == (len(h.registered_jobs), len(h.file_calls), len(h.forwarded))
+        assert not h.rpc_log and not h.sd_calls
+
+    def restored(h):
+        assert h.word(0) == 1 and h.word(124) == ready and not h.word(128)
+        assert h.word(12) == h.word(16) == slot and h.word(80) == 1 << slot
+        assert bytes(h.mu.mem_read(h.ui + 20, 40)) == edits * 2
+        assert struct.unpack('<8h', h.mu.mem_read(h.ui + 60, 16)) == defaults
+        assert h.call('a9clut_menu_select_getter') == slot + 1
+
+    h = boot(saved)
+    h.on_register = 'paint'  # UI reentry before submit has returned a ticket
+    job = open_cold(h)
+    assert h.labels == ['Loading looks...']
+    h.setter_echo = 'clut_orig_c6_pres_update'
+    h.paint()
+    assert h.labels[-1] == 'Loading looks...'
+    guard(h, loading)
+    h.callback(job, 2)
+    assert h.word(124) == loading  # worker publishes metadata, never UI state
+    assert any(p == root + 'L00.JSON' for _, p, _ in h.file_calls)
+    assert {p for _, p, _ in h.file_calls} >= {root + 'IDX0.BIN', root + 'IDX1.BIN'}
+    reads = len(h.file_calls)
+    h.assert_read_only(saved)
+    h.call('a9clut_menu_select_setter', 0)  # result available, still not presented
+    h.paint()
+    restored(h)
+    assert h.labels[-1] == 'LUT 05: AP_Unicorn_FL2'
+    assert h.painted_opt == 0x1425 + slot + 1
+    h.setter_echo = 'clut_orig_c6_dispatch'
+    assert h.key(menu) == 1 and h.word(0) == 0 and h.forwarded == [menu]
+    assert h.call('a9clut_ui_open_selector') == 0
+    restored(h)
+    assert len(h.file_calls) == reads and len(h.registered_jobs) == 1
+    h.assert_read_only(saved)
+    h.setter_echo = None
+    assert h.key(0x02010003) == 1 and h.word(12) == slot + 1  # real dispatch goes from saved row
+
+    # Corruption is different from a verified empty store. No save, and
+    # restoring readable files allows an explicit reopen to retry successfully.
+    damaged = {**saved, root + 'IDX0.BIN': b'x', root + 'IDX1.BIN': b'y'}
+    h = boot(damaged)
+    h.callback(open_cold(h), 2)
+    h.paint()
+    assert h.labels[-1] == 'Cannot load looks'
+    guard(h, failed)
+    h.setter_echo = 'clut_orig_c6_dispatch'
+    assert h.key(menu) == 1 and not h.word(0)
+    h.assert_read_only(damaged)
+    h.internal_fs = dict(saved)
+    h.callback(open_cold(h), 2)
+    assert h.key(ok) == 1  # input arriving before the ready page isn't replayed
+    restored(h)
+    assert len(h.registered_jobs) == 2
+    h.assert_read_only(saved)
+
+    # Native registration can fail, or the page may close during registration.
+    h = boot(saved)
+    h.mock_manager = 0
+    assert h.call('a9clut_ui_open_selector') == 0
+    h.paint()
+    guard(h, failed)
+    h.key(menu)
+    assert not h.registered_jobs and not h.file_calls
+    h = boot(saved)
+    h.on_register = 'standby'
+    assert h.call('a9clut_ui_open_selector') == 0 and not h.word(0) and not h.word(128)
+    h.callback(h.registered_jobs[0][1], 2)
+    assert not h.word(0) and not h.file_calls
+    h.assert_read_only(saved)
+
+    # A canceled/expired queue entry may execute or be destroyed AFTER a new
+    # open. It cannot make even the first openat on behalf of the replacement.
+    for exit_kind in ('menu', 'standby', 'deadline'):
+        h = boot(saved)
+        old = open_cold(h)
+        if exit_kind == 'standby':
+            h.setter_echo = 'clut_orig_pcm_process_evt'
+            h.standby()
+        else:
+            if exit_kind == 'deadline':
+                h.seconds += 15
+                h.paint()
+                guard(h, failed)
+            h.setter_echo = 'clut_orig_c6_dispatch'
+            h.key(menu)
+        assert not h.word(0) and len(h.registered_jobs) == 1
+        new = open_cold(h)
+        assert new != old
+        for method in (2, 3, 1):
+            h.callback(old, method)
+        assert not h.file_calls and h.word(124) == loading
+        h.callback(new, 2)
+        h.paint()
+        restored(h)
+        h.assert_read_only(saved)
+
+    # Stop after the first real index read and run the UI on a separate
+    # emulated stack. A running read can finish but cannot re-open a page or
+    # clear an already reported timeout, nor does it send/persist anything.
+    for exit_kind in ('menu', 'standby', 'deadline'):
+        h = boot(saved)
+        job = open_cold(h)
+        vt, = struct.unpack('<Q', h.mu.mem_read(job, 8))
+        execute, = struct.unpack('<Q', h.mu.mem_read(vt + 16, 8))
+        h.mu.reg_write(A64.UC_ARM64_REG_X0, job)
+        h.mu.reg_write(A64.UC_ARM64_REG_SP, h.stack_top - 0x400)
+        h.mu.reg_write(A64.UC_ARM64_REG_X30, h.ret_sentinel)
+        h.pause_read = True
+        h.mu.emu_start(execute, h.ret_sentinel, timeout=60_000_000)
+        assert not h.pause_read and h.mu.reg_read(A64.UC_ARM64_REG_PC) != h.ret_sentinel
+        suspended = h.mu.context_save()
+        h.stack_top -= 0x20000
+        if exit_kind == 'standby':
+            h.standby()
+        elif exit_kind == 'menu':
+            h.key(menu)
+        else:
+            h.seconds += 120
+            h.paint()
+            guard(h, failed)
+        h.stack_top += 0x20000
+        h.mu.context_restore(suspended)
+        h.mu.emu_start(h.mu.reg_read(A64.UC_ARM64_REG_PC), h.ret_sentinel, timeout=60_000_000)
+        assert h.mu.reg_read(A64.UC_ARM64_REG_PC) == h.ret_sentinel
+        h.paint()
+        if exit_kind == 'deadline':
+            guard(h, failed)
+            h.key(menu)
+        assert not h.word(0) and len(h.registered_jobs) == 1
+        h.assert_read_only(saved)
+
+    # Genuine Off is published only after both indices and originals were
+    # checked. A later explicit mutating operation can still prepare the store.
+    h = boot({})
+    h.callback(open_cold(h), 2)
+    ticket = h.word(128)
+    h.assert_read_only({})
+    assert (56, root + 'L63.JSON', 0) in h.file_calls
+    assert h.request(REQ_SCAN) == 0  # a different completion before UI poll
+    assert h.poll(ticket) == 0
+    h.paint()
+    assert h.word(124) == ready and h.word(12) == h.word(16) == off and not h.word(80)
+    assert h.labels[-1] == 'Off'
+    assert h.request(REQ_IMPORT, slot) == 0 and root + 'IDX0.BIN' in h.internal_fs
+    assert any(nr == 34 for nr, _, _ in h.file_calls) and not h.rpc_log
+    print(f'[PASS] Selector {bias:#x}: cold UI 0 file/SD/CP calls; worker {reads} read-only file calls '
+          '(JSON fallback); warm reopen 0 I/O/jobs; failure, queued/running MENU, standby and deadlines')
+
+
 def run_at_bias(secs, syms, relocs, bias, sd_files):
     h = ApUnicornHarness(secs, syms, relocs, bias, sd_files)
 
@@ -488,13 +775,7 @@ def run_at_bias(secs, syms, relocs, bias, sd_files):
 
     # Fresh AP, existing dual-index library: the UI must use the author's
     # defaults even before its first preview upload, including a positive range.
-    class RenderHarness(ApUnicornHarness):
-        def _on_svc(self, mu, intno, data):
-            nr = mu.reg_read(A64.UC_ARM64_REG_X8)
-            if nr in (34,35,56,57,63,64,82): self.file_calls.append(nr)
-            super()._on_svc(mu, intno, data)
-    reboot = RenderHarness(secs, syms, relocs, bias, sd_files)
-    reboot.file_calls = []
+    reboot = SelectorHarness(secs, syms, relocs, bias, sd_files)
     reboot.internal_fs = dict(h.internal_fs)
     # Reading the summary and availability of all 16 options may happen
     # without entering the selector; it must not start recovery or disk I/O.
@@ -502,12 +783,16 @@ def run_at_bias(secs, syms, relocs, bias, sd_files):
     assert [reboot.call(f'a9clut_slot_prohib_{i}') for i in range(16)] == [1]*16
     assert not reboot.file_calls and not reboot.registered_jobs and not reboot.rpc_log, 'menu paint performed storage I/O'
     assert reboot.call('a9clut_ui_open_selector') == 0
+    assert not reboot.file_calls and not reboot.rpc_log and len(reboot.registered_jobs) == 1
+    reboot.callback(reboot.registered_jobs[0][1], 2)
+    reboot.paint()
+    reboot.assert_read_only(h.internal_fs)
+    assert reboot.labels[-1] == 'LUT 01: AP_Unicorn_FL2'
     assert reboot.call('a9clut_menu_select_getter') == 1
     assert [reboot.call(f'a9clut_slot_prohib_{i}') for i in range(16)] == [0]+[1]*15
     # An actual model write on a cold AP must still apply the saved edits;
     # observe the request at the receiving end after the worker executes.
-    cold = RenderHarness(secs, syms, relocs, bias, sd_files)
-    cold.file_calls = []
+    cold = SelectorHarness(secs, syms, relocs, bias, sd_files)
     cold.internal_fs = dict(h.internal_fs)
     cold.call('a9clut_menu_select_setter', 1)
     assert len(cold.registered_jobs) == 1 and not cold.file_calls and not cold.rpc_log
@@ -710,8 +995,9 @@ def main():
         elf = build_ap_m3_elf(Path(td))
         secs, syms, relocs = parse_ap_elf(elf)
         run_scheduler(secs, syms, relocs, sd_files)
-        run_at_bias(secs, syms, relocs, 0x10000000, sd_files)
-        run_at_bias(secs, syms, relocs, 0x40000000, sd_files)
+        for bias in (0x10000000, 0x40000000):
+            run_at_bias(secs, syms, relocs, bias, sd_files)
+            run_selector(secs, syms, relocs, bias, sd_files)
         print("\n=== ALL M3 AP UNICORN AArch64 DUAL-BIAS TESTS PASSED 100% ===")
 
 

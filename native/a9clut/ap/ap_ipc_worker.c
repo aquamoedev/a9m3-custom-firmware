@@ -259,34 +259,60 @@ int32_t a9clut_ap_ipc_upload(const p4_json_result *res, const p6_settings *st,
 
 /* ---------- Backend Initialization & Worker State Machine ---------- */
 
-static void sync_meta_from(p4l_context *ctx) {
+static int32_t sync_meta_from(p4l_context *ctx) {
     int16_t defaults[P4L_SLOTS][8];
-    if (p4_library_snapshot_defaults(ctx, &g_ap_snap_buf, defaults) == P4L_OK) {
-        ap_lock();
+    int32_t rc = ctx->ready ? p4_library_snapshot_defaults(ctx, &g_ap_snap_buf, defaults) : P4L_UNCERTAIN;
+    ap_lock();
+    if (rc == P4L_OK) {
         for (uint32_t i = 0u; i < P4L_SLOTS; i++) {
             g_a9clut_ap.cached_settings[i] = g_ap_snap_buf.settings[i];
             cache_copy(g_a9clut_ap.cached_defaults[i], defaults[i], sizeof(defaults[i]));
+            cache_copy(g_a9clut_ap.cached_names[i], g_ap_snap_buf.slot[i].id.name,
+                       sizeof(g_a9clut_ap.cached_names[i]));
         }
         __atomic_store_n(&g_a9clut_ap.cached_committed_slot,
                          g_ap_snap_buf.committed_slot, __ATOMIC_RELEASE);
         __atomic_store_n(&g_a9clut_ap.cached_mask,
                          g_ap_snap_buf.mask, __ATOMIC_RELEASE);
-        ap_unlock();
     }
+    __atomic_store_n(&g_a9clut_ap.metadata_valid, rc == P4L_OK, __ATOMIC_RELEASE);
+    ap_unlock();
+    return rc;
 }
 
 /* Copy one published UI row together. No storage calls and no CP traffic. */
-void a9clut_ui_load_slot_settings(a9clut_ui_state *ui, uint32_t slot) {
-    ap_lock();
+static void copy_slot_locked(a9clut_ui_state *ui, uint32_t slot) {
     ui->occupied_mask = g_a9clut_ap.cached_mask;
     if (slot < P4L_SLOTS && (ui->occupied_mask & (1u << slot))) {
         ui->edit_settings = g_a9clut_ap.cached_settings[slot];
+        cache_copy(ui->focused_name, g_a9clut_ap.cached_names[slot], sizeof(ui->focused_name));
+        ui->focused_name[sizeof(ui->focused_name) - 1] = 0;
         cache_copy(ui->slot_defaults, g_a9clut_ap.cached_defaults[slot], sizeof(ui->slot_defaults));
     } else {
         p6_settings_reset(&ui->edit_settings);
+        ui->focused_name[0] = 0;
         ap_zero(ui->slot_defaults, sizeof(ui->slot_defaults));
     }
+}
+
+void a9clut_ui_load_slot_settings(a9clut_ui_state *ui, uint32_t slot) {
+    ap_lock();
+    copy_slot_locked(ui, slot);
     ap_unlock();
+}
+
+int a9clut_selector_read_cache(a9clut_ui_state *ui) {
+    ap_lock();
+    int ready = g_a9clut_ap.initialized &&
+        __atomic_load_n(&g_a9clut_ap.metadata_valid, __ATOMIC_ACQUIRE);
+    if (ready) {
+        ui->focused_slot = ui->saved_slot = g_a9clut_ap.cached_committed_slot;
+        copy_slot_locked(ui, ui->saved_slot);
+        ui->saved_settings = ui->edit_settings;
+        ui->entry_rpc_seq = __atomic_load_n(&g_a9clut_ap.rpc_seq, __ATOMIC_ACQUIRE);
+    }
+    ap_unlock();
+    return ready;
 }
 
 /* Native Sony sequence manager async job (exact layout verified in a9csnd) */
@@ -302,9 +328,10 @@ typedef struct {
 /* The callback owner identifies a native job; request generations identify
  * individual edits. An obsolete callback can never claim a newer job. */
 static uint32_t owner, executing, running_ticket, detached, initializing;
-static uint32_t completed_ticket, storage_ticket;
+static uint32_t completed_ticket, storage_ticket, metadata_ticket;
+static uint32_t needs_housekeeping;  /* normal worker recovery follows a read-only bootstrap */
 static uint32_t revert_if_save_fails;  /* pending save ticket, set only by explicit MENU */
-static int32_t completed_result, storage_result;
+static int32_t completed_result, storage_result, metadata_result;
 static uint64_t queued_at, started_at;
 static int is_storage(uint32_t k) { return k >= A9CLUT_REQ_SCAN && k <= A9CLUT_REQ_DELETE; }
 static int32_t run_request(a9clut_worker_req req);
@@ -312,6 +339,7 @@ static int32_t run_request(a9clut_worker_req req);
 static void record_result(const a9clut_worker_req *req, int32_t rc) {
     completed_ticket = req->gen; completed_result = rc;
     if (is_storage(req->kind)) { storage_ticket = req->gen; storage_result = rc; }
+    if (req->kind == A9CLUT_REQ_METADATA) { metadata_ticket = req->gen; metadata_result = rc; }
     g_a9clut_ap.last_error = rc;
 }
 static void release_job(void) {
@@ -326,6 +354,11 @@ static void cancel_waiting(uint32_t id, int32_t rc) {
         g_a9clut_ap.req_pending = 0; release_job();
     }
     ap_unlock();
+}
+void a9clut_selector_drop_ticket(uint32_t ticket) {
+    /* Metadata always owns a fresh native job. Running reads may warm the
+     * cache; no worker, including a late completion, ever writes UI state. */
+    cancel_waiting(ticket, P4L_CANCELED);
 }
 static void abandon(a9clut_seq_job *j) {
     if (j && j->magic == A9CLUT_JOB_MAGIC) cancel_waiting(j->owner, P4L_CANCELED);
@@ -393,7 +426,14 @@ static void schedule(uint32_t id) {
     clut_native_register(mgr, j, 0x1a6u, 0, 1);
 }
 
-int32_t a9clut_ap_backend_init(void) {
+static int32_t recover_library(p4l_context *ctx, int metadata_only) {
+    int32_t rc = metadata_only ? a9clut_ap_recover_metadata(ctx) : p4_library_recover(ctx);
+    if (rc == P4L_OK) needs_housekeeping = metadata_only;
+    else __atomic_store_n(&g_a9clut_ap.metadata_valid, 0u, __ATOMIC_RELEASE);
+    return rc;
+}
+
+static int32_t backend_init(int metadata_only) {
     ap_lock();
     if (g_a9clut_ap.initialized) {
         ap_unlock();
@@ -405,9 +445,9 @@ int32_t a9clut_ap_backend_init(void) {
     p4l_ports ports;
     a9clut_ap_fill_ports(&ports, &g_a9clut_ap.selected_card);
     int32_t rc = ctx ? p4_library_init(ctx, &ports) : P4L_IO;
-    if (rc == P4L_OK) rc = p4_library_recover(ctx);
-    if (rc == P4L_OK) sync_meta_from(ctx);
-    else if (ctx) clut_free(ctx);
+    if (rc == P4L_OK) rc = recover_library(ctx, metadata_only);
+    if (rc == P4L_OK) rc = sync_meta_from(ctx);
+    if (rc != P4L_OK && ctx) clut_free(ctx);
     ap_lock();
     if (rc == P4L_OK) {
         g_a9clut_ap.active_slot = P4L_OFF_SLOT;
@@ -417,6 +457,10 @@ int32_t a9clut_ap_backend_init(void) {
     }
     initializing = 0; ap_unlock();
     return rc;
+}
+
+int32_t a9clut_ap_backend_init(void) {
+    return backend_init(0);
 }
 
 static int32_t apply_slot_to_cp(uint32_t slot, const p6_settings *st, int is_commit, uint32_t session) {
@@ -478,7 +522,7 @@ static int32_t apply_slot_to_cp(uint32_t slot, const p6_settings *st, int is_com
 
 uint32_t a9clut_worker_submit(uint32_t kind, uint32_t slot, uint32_t cand_or_mask,
                               uint32_t card_idx, const p6_settings *st) {
-    if (kind < A9CLUT_REQ_PREVIEW || kind > A9CLUT_REQ_REVERT) return 0;
+    if (kind < A9CLUT_REQ_PREVIEW || kind > A9CLUT_REQ_METADATA) return 0;
     uint32_t session = power_session();
     uint64_t now = now_seconds();
     ap_lock();
@@ -489,6 +533,13 @@ uint32_t a9clut_worker_submit(uint32_t kind, uint32_t slot, uint32_t cand_or_mas
         record_result(&g_a9clut_ap.pending_req, P4L_CANCELED);
         g_a9clut_ap.req_pending = 0; release_job();
     }
+    if (kind == A9CLUT_REQ_METADATA && owner) {
+        /* Reopening during an in-flight read can follow the same ticket.
+         * Never replace a preview or attach a read to an imaging job. */
+        uint32_t ticket = !detached && session == g_a9clut_ap.pending_req.session &&
+            g_a9clut_ap.pending_req.kind == kind ? g_a9clut_ap.pending_req.gen : 0;
+        ap_unlock(); return ticket;
+    }
     if (kind == A9CLUT_REQ_REVERT && now && !detached && g_a9clut_ap.req_pending &&
         g_a9clut_ap.pending_req.session == session && session == power_session() &&
         (g_a9clut_ap.pending_req.kind == A9CLUT_REQ_COMMIT || g_a9clut_ap.pending_req.kind == A9CLUT_REQ_OFF)) {
@@ -497,7 +548,9 @@ uint32_t a9clut_worker_submit(uint32_t kind, uint32_t slot, uint32_t cand_or_mas
         revert_if_save_fails = save;
         ap_unlock(); return save;
     }
-    if (!now || session != power_session() || detached || (executing && (is_storage(kind) || is_storage(g_a9clut_ap.pending_req.kind))) ||
+    if (!now || session != power_session() || detached ||
+        (executing && (g_a9clut_ap.pending_req.kind == A9CLUT_REQ_METADATA ||
+                       is_storage(kind) || is_storage(g_a9clut_ap.pending_req.kind))) ||
         (g_a9clut_ap.req_pending && g_a9clut_ap.pending_req.kind != A9CLUT_REQ_PREVIEW)) {
         ap_unlock(); return 0;
     }
@@ -556,12 +609,14 @@ int32_t a9clut_library_poll(uint32_t ticket, int32_t *result) {
         *result = P4L_CANCELED; record_result(&g_a9clut_ap.pending_req, *result);
         g_a9clut_ap.req_pending = 0; if (!executing) release_job();
     } else if (ticket == storage_ticket) *result = storage_result;
+    else if (ticket == metadata_ticket) *result = metadata_result;
     else if (ticket == completed_ticket) *result = completed_result;
     else *result = P4L_CANCELED;
     ap_unlock(); return 0;
 }
 static int32_t run_request(a9clut_worker_req req) {
-    int32_t init_rc = a9clut_ap_backend_init();
+    int metadata_only = req.kind == A9CLUT_REQ_METADATA;
+    int32_t init_rc = backend_init(metadata_only);
     if (init_rc != P4L_OK) return init_rc;
     if (req.session != power_session()) return P4L_CANCELED;
 
@@ -572,13 +627,19 @@ static int32_t run_request(a9clut_worker_req req) {
 
     int32_t rc = P4L_OK;
     p4l_context *ctx = g_a9clut_ap.lib_ctx;
-    if (req.kind != A9CLUT_REQ_QUIESCE && !ctx->ready) {
-        rc = p4_library_recover(ctx);
+    if (req.kind != A9CLUT_REQ_QUIESCE && (!ctx->ready || (!metadata_only && needs_housekeeping))) {
+        rc = recover_library(ctx, metadata_only);
         if (rc != P4L_OK) return rc;
         if (req.session != power_session()) return P4L_CANCELED;
-        sync_meta_from(ctx);
+        rc = sync_meta_from(ctx);
+        if (rc != P4L_OK) return rc;
     }
     switch (req.kind) {
+    case A9CLUT_REQ_METADATA:
+        /* First init/recovery already published the snapshot. No preview,
+         * runtime restore, pin/selection write, SD scan or CP transport. */
+        return __atomic_load_n(&g_a9clut_ap.metadata_valid, __ATOMIC_ACQUIRE) ?
+            P4L_OK : sync_meta_from(ctx);
     case A9CLUT_REQ_REVERT: {
         uint32_t slot = ctx->current.committed_slot;
         if (slot == P4L_OFF_SLOT) {
