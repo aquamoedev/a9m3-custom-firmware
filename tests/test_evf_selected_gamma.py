@@ -4,11 +4,13 @@ The harness connects source lookup, rebuild/reuse, ready and publish boundaries.
 It supplies ordinary-mode eligibility and holds native input parameters fixed.
 No camera, display-frame timing, or other ISP blocks are emulated.
 """
+import argparse
 import hashlib
 import json
 import struct
 import tempfile
 from pathlib import Path
+from elftools.elf.elffile import ELFFile
 
 from factory_evf_rebuild import FactoryEvfRebuild, STOCK_RECORD, WORK
 from factory_evf_mode2 import FactoryEvfMode2
@@ -16,8 +18,33 @@ import test_evf_gamma_reuse as native
 from test_photo_look_apply import APWithCP, ap, cp
 
 
+def component_modules(directory):
+    """Load the exact linked instructions present in an already built pair."""
+    manifest=json.loads((directory/'build-manifest.json').read_text(encoding='utf-8'))
+    assert manifest['target']=='ILCE-9M3 4.00' and manifest['device_image'] is None
+    symbols=directory/'replay-symbols'
+    root=native.ROOT/'native/a9clut'
+    c=cp.inspect_elf((symbols if symbols.is_dir() else root/'cp')/'a9clut_cp.elf')
+    a=ap.parse_ap_elf((symbols if symbols.is_dir() else root/'ap')/'a9clut_ap.elf')
+    for relative,key,sections,names in (
+            ('cp/cpapp-b.bin','cpapp',c[0],('.slack','.text')),
+            ('lib/appFw.so','appFw',a[0],('.text','.rodata'))):
+        with (directory/relative).open('rb') as f:
+            assert hashlib.file_digest(f,'sha256').hexdigest()==manifest[key]['sha256_out']
+            f.seek(0)
+            elf=ELFFile(f) if key=='appFw' else None
+            for name in names:
+                if name=='.rodata' and name not in sections: continue
+                va,n,data=sections[name]
+                if elf is None: off=va-native.BASE
+                else: off,=elf.address_offsets(va,n)
+                f.seek(off)
+                assert n and f.read(n)==data, (relative,name)
+    return c,a
+
+
 class Scenario:
-    def __init__(self, tmp):
+    def __init__(self, tmp, directory=None):
         files = {}
         for name, digest in native.LOOKS:
             raw = (native.ROOT/'build/a7m4-public-looks'/f'filters_fuji_{name}.json').read_bytes()
@@ -25,8 +52,10 @@ class Scenario:
             files[name+'.json'] = raw
         self.records = [bytes(json.loads(r)['parameters']['live']['gamma']['records'][0]) +
                         struct.pack('<I', 2) for r in files.values()]
-        self.cp = cp.CpUnicornHarness(*cp.inspect_elf(cp.build_cp_elf(tmp)),synthetic_gamma=True)
-        self.ap = APWithCP(*ap.parse_ap_elf(ap.build_ap_m3_elf(tmp)),0x10000000,files)
+        c,a=(component_modules(directory) if directory else
+             (cp.inspect_elf(cp.build_cp_elf(tmp)),ap.parse_ap_elf(ap.build_ap_m3_elf(tmp))))
+        self.cp = cp.CpUnicornHarness(*c,synthetic_gamma=True)
+        self.ap = APWithCP(*a,0x10000000,files)
         self.ap.peer = self.cp
         self.cp.call(self.cp.syms['a9clut_cp_boot_init'])
         assert self.ap.request(ap.REQ_SCAN)==0
@@ -163,9 +192,9 @@ class Scenario:
         return self.independent_output(dst)
 
 
-def main():
+def main(directory=None):
     with tempfile.TemporaryDirectory() as td:
-        s=Scenario(Path(td))
+        s=Scenario(Path(td),directory)
         s.refresh(None,2)
         s.select(0)
         a=s.refresh(0,2)
@@ -242,4 +271,6 @@ def main():
 
 
 if __name__=='__main__':
-    main()
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--components',type=Path,help='verify/replay linked code from this research component build')
+    main(parser.parse_args().components)
