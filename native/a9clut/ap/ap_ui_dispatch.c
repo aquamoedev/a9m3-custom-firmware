@@ -149,30 +149,22 @@ static void clamp_ui_settings(p6_settings *st, const int16_t defaults[8]) {
     st->reserved = 0u;
 }
 
-static void ui_refresh_library_meta(a9clut_ui_state *ui, uint32_t slot_for_defaults) {
+static void ui_refresh_library_meta(a9clut_ui_state *ui) {
     if (a9clut_ap_backend_init() != P4L_OK || a9clut_ap_get_snapshot(&g_ui_snap_buf) != P4L_OK) {
         ui->occupied_mask = 0u;
         return;
     }
     ui->occupied_mask = g_ui_snap_buf.mask;
-    memset(ui->slot_defaults, 0, sizeof(ui->slot_defaults));
-    if (slot_for_defaults < P4L_SLOTS && ((g_ui_snap_buf.mask >> slot_for_defaults) & 1u) != 0u) {
-        ui->edit_settings = g_ui_snap_buf.settings[slot_for_defaults];
-        clamp_ui_settings(&ui->edit_settings, ui->slot_defaults);
-    }
 }
 
 static void ui_load_slot_settings(a9clut_ui_state *ui, uint32_t slot) {
-    a9clut_ap_state *ap = a9clut_ap_get_state();
-    p6_settings_reset(&ui->edit_settings);
-    memset(ui->slot_defaults, 0, sizeof(ui->slot_defaults));
-    if (slot >= P4L_SLOTS) return;
-    uint32_t mask = __atomic_load_n(&ap->cached_mask, __ATOMIC_ACQUIRE);
-    ui->occupied_mask = mask;
-    if (((mask >> slot) & 1u) != 0u) {
-        ui->edit_settings = ap->cached_settings[slot];
+#ifndef A9CLUT_LIBRARY_ONLY
+    a9clut_ui_load_slot_settings(ui, slot);
+    if (slot < P4L_SLOTS && (ui->occupied_mask & (1u << slot)))
         clamp_ui_settings(&ui->edit_settings, ui->slot_defaults);
-    }
+#else
+    (void)ui; (void)slot;
+#endif
 }
 
 static int ap_is_already_off_idle(const a9clut_ap_state *ap) {
@@ -226,7 +218,7 @@ int32_t a9clut_ui_open_selector(void) {
         if (g_ui_snap_buf.committed_slot < P4L_SLOTS &&
             ((g_ui_snap_buf.mask >> g_ui_snap_buf.committed_slot) & 1u) != 0u) {
             ui->saved_settings = g_ui_snap_buf.settings[g_ui_snap_buf.committed_slot];
-            ui->edit_settings  = g_ui_snap_buf.settings[g_ui_snap_buf.committed_slot];
+            ui_load_slot_settings(ui, ui->focused_slot);
         }
     } else {
         ui->saved_slot = P4L_OFF_SLOT;
@@ -596,7 +588,7 @@ uintptr_t a9clut_hook_menu_route(void *controller, const uint32_t *scene,
     }
     if (mid == A9CLUT_MENU_IMPORT_EDIT && *scene == A9CLUT_SCENE_SLOT_LIST) {
         (void)a9clut_ap_backend_init();
-        ui_refresh_library_meta(ui, P4L_OFF_SLOT);
+        ui_refresh_library_meta(ui);
         ui->scr_slot = 0u;
         ui->scr_action_delete = 0u;
         ui->scene = A9CLUT_SCENE_SLOT_LIST;
@@ -763,7 +755,7 @@ int a9clut_hook_slot_list_confirm(void *controller, const void *msg) {
     if (!a9clut_ui_scr7246_is_active()) return clut_chain_slot_list_confirm(controller, msg);
     cur = *clut_0008_selected_row();
     if (cur < P4L_SLOTS) ui->scr_slot = cur;
-    ui_refresh_library_meta(ui, P4L_OFF_SLOT);
+    ui_refresh_library_meta(ui);
     if (((ui->occupied_mask >> ui->scr_slot) & 1u) == 0u) {
         ui->scr_action_delete = 0u;
         ui->scene = A9CLUT_SCENE_CARD_SELECT;
@@ -1008,7 +1000,7 @@ int a9clut_hook_wait_tick(void *controller) {
             ui_route_pop_to(controller, A9CLUT_SCENE_SLOT_LIST);
         }
     } else {
-        ui_refresh_library_meta(ui, P4L_OFF_SLOT);
+        ui_refresh_library_meta(ui);
         ui->scene = A9CLUT_SCENE_SLOT_LIST;
         __atomic_store_n(&ui->mode, A9CLUT_UIM_SCR_SLOTS, __ATOMIC_RELEASE);
         set_clut_headers(1);

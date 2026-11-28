@@ -82,6 +82,7 @@ typedef struct {
     uint32_t     cached_mask;
     uint32_t     cached_committed_slot;
     p6_settings  cached_settings[P4L_SLOTS];
+    int16_t      cached_defaults[P4L_SLOTS][8];
 } a9clut_ap_state;
 
 a9clut_ap_state *a9clut_ap_get_state(void);
@@ -212,6 +213,7 @@ typedef struct {
 } a9clut_ui_state;
 
 a9clut_ui_state *a9clut_ui_get_state(void);
+void a9clut_ui_load_slot_settings(a9clut_ui_state *, uint32_t slot);
 uint32_t         a9clut_ui_cl_is_active(void);
 uint32_t         a9clut_ui_scr7246_is_active(void);
 int32_t          a9clut_ui_open_selector(void);

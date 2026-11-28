@@ -1,4 +1,5 @@
 #include "p4_library.h"
+#include "a9clut_proto.h"
 #include "cache_common.h"
 #include <stddef.h>
 #include <stdint.h>
@@ -366,10 +367,22 @@ int32_t p4_library_init(p4l_context *c, const p4l_ports *ports) {
     return P4L_OK;
 }
 
+static void remember_defaults(p4l_context *c, uint32_t record) {
+    const uint8_t *p = c->compiled.envelope + A9CLUT_P3_PHOTO_OFF + A9CLUT_BR_DEFAULTS_OFF;
+    for (unsigned i = 0; i < 8; ++i)
+        c->record_defaults[record][i] = (int16_t)(p[2*i] | ((uint16_t)p[2*i+1] << 8));
+}
+
 static int verify_snapshot_records(p4l_context *c, const p4l_snapshot *s) {
     for (uint32_t i = 0; i < P4L_SLOTS; i++) {
-        if ((s->mask & (1u << i)) && lut_read_cached(c, &s->slot[i]) != P4L_OK) return 0;
-        if ((s->pending_mask & (1u << i)) && lut_read_cached(c, &s->pending[i]) != P4L_OK) return 0;
+        if (s->mask & (1u << i)) {
+            if (lut_read_cached(c, &s->slot[i]) != P4L_OK) return 0;
+            remember_defaults(c, s->slot[i].record);
+        }
+        if (s->pending_mask & (1u << i)) {
+            if (lut_read_cached(c, &s->pending[i]) != P4L_OK) return 0;
+            remember_defaults(c, s->pending[i].record);
+        }
     }
     for (uint32_t i = 0; i < P4L_PINS; i++) {
         if ((s->pin_mask & (1u << i)) && lut_read_cached(c, &s->pin[i]) != P4L_OK) return 0;
@@ -548,6 +561,8 @@ int32_t p4_library_import(p4l_context *c, uint32_t candidate_idx, uint32_t targe
         return end_op(c, rc);
     }
 
+    remember_defaults(c, entry.record);
+
     /* 4. Prepare next dual-index snapshot off-stack (c->tx_next): if existing slot
      * identity is currently protected, stage into pending[slot]; else publish directly. */
     c->stage = P4L_INDEX;
@@ -590,12 +605,22 @@ int32_t p4_library_publish_pending(p4l_context *c, uint32_t slot) {
     return end_op(c, rc);
 }
 
-int32_t p4_library_snapshot(p4l_context *c, p4l_snapshot *out) {
+int32_t p4_library_snapshot_defaults(p4l_context *c, p4l_snapshot *out, int16_t defaults[P4L_SLOTS][8]) {
     if (!c || !out) return P4L_ARGUMENT;
     int32_t rc = begin_op(c, P4L_IDLE);
     if (rc) return rc;
     *out = c->current;
+    if (defaults) {
+        for (uint32_t i = 0; i < P4L_SLOTS; ++i) {
+            if (out->mask & (1u << i)) cache_copy(defaults[i], c->record_defaults[out->slot[i].record], sizeof(defaults[i]));
+            else l_zero(defaults[i], sizeof(defaults[i]));
+        }
+    }
     return end_op(c, P4L_OK);
+}
+
+int32_t p4_library_snapshot(p4l_context *c, p4l_snapshot *out) {
+    return p4_library_snapshot_defaults(c, out, NULL);
 }
 
 int32_t p4_library_candidates(p4l_context *c, uint32_t first, uint32_t count,

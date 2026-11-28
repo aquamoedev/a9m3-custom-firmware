@@ -145,6 +145,7 @@ void a9clut_menu_select_setter(uint32_t val) {
         a9clut_ui_state *ui = a9clut_ui_get_state();
         if (val == 0u || val > P4L_SLOTS) {
             ui->focused_slot = P4L_OFF_SLOT;
+            a9clut_ui_load_slot_settings(ui, P4L_OFF_SLOT);
             if (__atomic_load_n(&ap->active_slot, __ATOMIC_ACQUIRE) != P4L_OFF_SLOT ||
                 __atomic_load_n(&ap->active_marker, __ATOMIC_ACQUIRE) != 0u ||
                 __atomic_load_n(&ap->req_pending, __ATOMIC_ACQUIRE) != 0u ||
@@ -154,9 +155,8 @@ void a9clut_menu_select_setter(uint32_t val) {
         } else {
             uint32_t slot = val - 1u;
             ui->focused_slot = slot;
-            p6_settings_reset(&ui->edit_settings);
-            if (((mask >> slot) & 1u) != 0u) {
-                ui->edit_settings = ap->cached_settings[slot];
+            a9clut_ui_load_slot_settings(ui, slot);
+            if (((ui->occupied_mask >> slot) & 1u) != 0u) {
                 (void)a9clut_worker_submit(A9CLUT_REQ_PREVIEW, slot, 0u, 0u, &ui->edit_settings);
             } else if (__atomic_load_n(&ap->active_slot, __ATOMIC_ACQUIRE) != P4L_OFF_SLOT ||
                        __atomic_load_n(&ap->active_marker, __ATOMIC_ACQUIRE) != 0u ||

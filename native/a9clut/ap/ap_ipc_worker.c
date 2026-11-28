@@ -216,15 +216,33 @@ int32_t a9clut_ap_ipc_upload(const p4_json_result *res, const p6_settings *st,
 
 static void sync_cached_meta(void) {
     if (!g_a9clut_ap.lib_ctx) return;
-    if (p4_library_snapshot(g_a9clut_ap.lib_ctx, &g_ap_snap_buf) == P4L_OK) {
+    int16_t defaults[P4L_SLOTS][8];
+    if (p4_library_snapshot_defaults(g_a9clut_ap.lib_ctx, &g_ap_snap_buf, defaults) == P4L_OK) {
+        ap_lock();
         for (uint32_t i = 0u; i < P4L_SLOTS; i++) {
             g_a9clut_ap.cached_settings[i] = g_ap_snap_buf.settings[i];
+            cache_copy(g_a9clut_ap.cached_defaults[i], defaults[i], sizeof(defaults[i]));
         }
         __atomic_store_n(&g_a9clut_ap.cached_committed_slot,
                          g_ap_snap_buf.committed_slot, __ATOMIC_RELEASE);
         __atomic_store_n(&g_a9clut_ap.cached_mask,
                          g_ap_snap_buf.mask, __ATOMIC_RELEASE);
+        ap_unlock();
     }
+}
+
+/* Copy one published UI row together. No storage calls and no CP traffic. */
+void a9clut_ui_load_slot_settings(a9clut_ui_state *ui, uint32_t slot) {
+    ap_lock();
+    ui->occupied_mask = g_a9clut_ap.cached_mask;
+    if (slot < P4L_SLOTS && (ui->occupied_mask & (1u << slot))) {
+        ui->edit_settings = g_a9clut_ap.cached_settings[slot];
+        cache_copy(ui->slot_defaults, g_a9clut_ap.cached_defaults[slot], sizeof(ui->slot_defaults));
+    } else {
+        p6_settings_reset(&ui->edit_settings);
+        ap_zero(ui->slot_defaults, sizeof(ui->slot_defaults));
+    }
+    ap_unlock();
 }
 
 /* Native Sony sequence manager async job (exact layout verified in a9csnd) */

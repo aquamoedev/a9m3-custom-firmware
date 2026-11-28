@@ -67,6 +67,8 @@ typedef struct {
     p4l_candidate candidates[P4L_CANDIDATES];
     uint8_t json[P4_JSON_MAX_BYTES], parser[P4_JSON_WORKSPACE_BYTES];
     p4_json_result compiled; uint8_t wire[6144], scratch[4096];
+    /* Derived from verified records, never serialized in the dual index. */
+    int16_t record_defaults[P4L_RECORDS][8];
 } p4l_context;
 
 uint32_t p4_library_context_bytes(void);
@@ -76,6 +78,7 @@ int32_t p4_library_scan(p4l_context *);
 int32_t p4_library_import(p4l_context *, uint32_t candidate, uint32_t target_slot);
 int32_t p4_library_publish_pending(p4l_context *, uint32_t slot);
 int32_t p4_library_snapshot(p4l_context *, p4l_snapshot *);
+int32_t p4_library_snapshot_defaults(p4l_context *, p4l_snapshot *, int16_t [P4L_SLOTS][8]);
 int32_t p4_library_candidates(p4l_context *, uint32_t first, uint32_t count,
                               p4l_candidate *output, uint32_t *total);
 int32_t p4_library_commit_selection(p4l_context *, uint32_t slot,

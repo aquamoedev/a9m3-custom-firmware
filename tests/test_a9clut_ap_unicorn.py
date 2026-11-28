@@ -465,6 +465,29 @@ def run_at_bias(secs, syms, relocs, bias, sd_files):
     assert h.call("a9clut_worker_step_once") == 0
     assert h.rpc_log == [OP_SELECT], f"Expected fast OP_SELECT cache hit, got {h.rpc_log}"
 
+    # Fresh AP, existing dual-index library: the UI must use the author's
+    # defaults even before its first preview upload, including a positive range.
+    reboot = ApUnicornHarness(secs, syms, relocs, bias, sd_files)
+    reboot.internal_fs = dict(h.internal_fs)
+    assert reboot.call('a9clut_ui_open_selector') == 0
+    ui = reboot.call('a9clut_ui_get_state')
+    defaults = (2, -3, 4, 1, -2, 5, 3, 2)
+    assert struct.unpack('<8h', reboot.mu.mem_read(ui + 60, 16)) == defaults, 'editor lost author defaults'
+    assert struct.unpack('<8h', reboot.mu.mem_read(ui + 20, 16)) == (2,-1,0,0,0,0,0,0)
+    # The native setter may be called without a list-key event.
+    reboot.call('a9clut_menu_select_setter', 0)
+    reboot.call('a9clut_menu_select_setter', 1)
+    assert struct.unpack('<8h', reboot.mu.mem_read(ui + 60, 16)) == defaults
+    assert not reboot.rpc_log
+    assert reboot.call('a9clut_ui_enter_detail') == 0
+    assert reboot.call('a9clut_hook_c7_dispatch', 0, 0, 0x02010009) == 1  # contrast +1
+    assert struct.unpack('<8h', reboot.mu.mem_read(ui + 20, 16)) == (3,-1,0,0,0,0,0,0)
+    for _ in range(6):
+        reboot.call('a9clut_hook_c7_dispatch', 0, 0, 0x02010003)
+    for _ in range(4):
+        reboot.call('a9clut_hook_c7_dispatch', 0, 0, 0x02010006)
+    assert struct.unpack('<8h', reboot.mu.mem_read(ui + 20, 16)) == (3,-1,0,0,0,0,-2,0)
+
     # 5. Standby and capture leave private transport idle even with a saved look.
     h.call("a9clut_hook_power_quiesce")
     h.rpc_log.clear()
