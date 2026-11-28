@@ -1,5 +1,6 @@
 /* AP library-only profile. No CP transport, power hooks or active color state. */
 #include "ap_clut.h"
+#include "ap_worker_clock.h"
 extern void *memset(void *, int, size_t);
 
 static a9clut_ap_state ap;
@@ -10,14 +11,7 @@ static uint32_t ui_detached;
 /* State transitions are short; never hold this lock over storage or Sony calls. */
 static void lock(void) { while (__atomic_exchange_n(&ap.lock, 1u, __ATOMIC_ACQUIRE)) {} }
 static void unlock(void) { __atomic_store_n(&ap.lock, 0u, __ATOMIC_RELEASE); }
-static uint64_t now_seconds(void) {
-    long ts[2] = {0, 0};
-    register long x8 __asm__("x8") = 113; /* Linux AArch64 clock_gettime */
-    register long x0 __asm__("x0") = 1; /* CLOCK_MONOTONIC */
-    register long x1 __asm__("x1") = (long)ts;
-    __asm__ volatile("svc #0" : "+r"(x0) : "r"(x8), "r"(x1) : "memory");
-    return x0 == 0 ? (uint64_t)ts[0] : 0;
-}
+
 
 a9clut_ap_state *a9clut_ap_get_state(void) { return &ap; }
 

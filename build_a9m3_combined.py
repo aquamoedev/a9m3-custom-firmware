@@ -153,6 +153,8 @@ UXC_STRINGS_CLUT = [
     (0x1E00AB6E, "相机正忙，请稍后再试。",            "Camera is busy. Please try again."),
     (0x1E00AB6F, "存储卡或读写错误。",               "Media card or storage I/O error."),
     *[(0x1E00AB70 + i, f"色彩 {i + 1:02d}", f"LUT {i + 1:02d}") for i in range(16)],
+    (0x1E00AB80, "未确认操作结果，请检查色彩库。", "Result unconfirmed. Check the look library."),
+    (0x1E00AB81, "操作已取消。", "Operation canceled."),
 ]
 
 UXC_STRINGS_ALL = UXC_STRINGS_CSND + UXC_STRINGS_CLUT
@@ -270,8 +272,6 @@ def compile_a9clut_ap(chain_ld: Path | None = None, *, library_only: bool = Fals
         text = script.read_text(encoding="utf-8")
         for name in ("ipc_ping", "ipc_upload", "ipc_select", "ipc_off"):
             text = text.replace(f"    a9clut_ap_{name}\n", "")
-        for name in ("kick_async", "step_once"):
-            text = text.replace(f"    a9clut_worker_{name}\n", "")
         script = HERE / "build" / "ap-library" / "layout.ld"
         script.parent.mkdir(parents=True, exist_ok=True)
         script.write_text(text, encoding="utf-8")
@@ -901,6 +901,18 @@ def patch_cpapp_combined(
     }
 
 
+# Shorter English fallback for banks whose 16-bit word offsets are almost full.
+# Normal banks use the original translations. Keep every button and help ID.
+UXC_SHORT_EN = {
+    0xAB45: "Select sound or Off.", 0xAB47: "Manage shutter sounds.",
+    0xAB4D: "Manage sounds on card.", 0xAB4F: "Delete imported sounds.",
+    0xAB54: "Delete all sounds?", 0xAB57: "Delete this sound?", 0xAB59: "Set sound volume.",
+    0xAB5F: "Manage photo looks.", 0xAB61: "Adjust look and strength.",
+    0xAB63: "Manage looks on card.", 0xAB65: "Delete imported looks.",
+    0xAB67: "Delete all looks?", 0xAB69: "Delete this look?", 0xAB6E: "Camera busy.",
+    0xAB6F: "Storage error.", 0xAB80: "Result unknown. Check library.",
+}
+
 def patch_uxc_bank(raw: bytes, is_zh: bool) -> bytes:
     if len(raw) < 16 or raw[:4] != b"uxc\x07":
         raise ValueError("Not an indexed uxc\\x07 bank")
@@ -920,18 +932,41 @@ def patch_uxc_bank(raw: bytes, is_zh: bool) -> bytes:
     if new_cnt & 1:
         new_cnt += 1
     offs = old_offs + [0xFFFF] * (new_cnt - cnt)
-    for stored_id, zh_txt, en_txt in UXC_STRINGS_ALL:
-        idx = stored_id - first_id
-        txt = zh_txt if is_zh else en_txt
-        rec = struct.pack("<I", stored_id) + txt.encode("utf-8") + b"\x00"
-        while len(rec) & 3:
-            rec += b"\x00"
-        word_off = len(body) // 4
-        if word_off < 0xFFFF:
-            offs[idx] = word_off
-            body.extend(rec)
-        else:
-            offs[idx] = 0xFFFF
+    def records(compact):
+        items = []
+        for sid, zh, en in UXC_STRINGS_ALL:
+            idx = sid - first_id
+            if offs[idx] != 0xffff:
+                raise ValueError(f"UXC ID {sid:#x} already in use")
+            txt = zh if is_zh else UXC_SHORT_EN.get(sid & 0xffff, en) if compact else en
+            data = struct.pack("<I", sid) + txt.encode("utf-8") + bytes(1)
+            items.append((idx, data + bytes(-len(data) % 4)))
+        return items
+
+    items = records(False)
+    tail = b""
+    relocated = []
+    if len(body) + sum(len(data) for _, data in items[:-1]) >= 4 * 0xffff:
+        # Only record STARTS must fit. Move the longest original record to the
+        # very end, preserving its complete bytes and every original reference.
+        items = records(True)
+        starts = sorted({4*w for w in old_offs if w != 0xffff})
+        if not starts or starts[-1] >= len(body):
+            raise ValueError("Invalid UXC record offsets")
+        left, right = max(zip(starts, starts[1:] + [len(body)]), key=lambda ab: ab[1]-ab[0])
+        tail = body[left:right]
+        del body[left:right]
+        for i, w in enumerate(old_offs):
+            if w * 4 == left: relocated.append(i)
+            elif w != 0xffff and w * 4 >= right: offs[i] -= len(tail) // 4
+    for idx, data in items:
+        offs[idx] = len(body) // 4
+        if offs[idx] >= 0xffff: raise ValueError("UXC custom record offset overflow")
+        body.extend(data)
+    if tail:
+        if len(body) // 4 >= 0xffff: raise ValueError("UXC stock record offset overflow")
+        for i in relocated: offs[i] = len(body) // 4
+        body.extend(tail)
 
     new_base = 16 + 2 * new_cnt
     assert new_base == 16 + (((new_cnt * 0x1001) >> 11) & 0x7FFC)

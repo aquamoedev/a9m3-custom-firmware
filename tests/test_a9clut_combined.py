@@ -378,7 +378,9 @@ def run_m4_ui_unicorn(load_bias: int) -> None:
         x2 = uc.reg_read(UC_ARM64_REG_X2)
         x3 = uc.reg_read(UC_ARM64_REG_X3)
         ret = -38
-        if nr == 34:  # mkdirat
+        if nr == 113:  # monotonic clock
+            uc.mem_write(x1, struct.pack("<qq", 100, 0)); ret = 0
+        elif nr == 34:  # mkdirat
             host_path(read_cstr(x1)).mkdir(parents=True, exist_ok=True)
             ret = 0
         elif nr == 35:  # unlinkat
@@ -467,7 +469,8 @@ def run_m4_ui_unicorn(load_bias: int) -> None:
         calls["ipc_ops"].append(op)
         # Respond OK with bank=0, marker=0xC0 (or 0 for OP_OFF=6), gen=1
         marker = 0 if op == 6 else 0xC0
-        rep = struct.pack("<BBHIIiIIII", 1, op, 0x41F0, 0x41394C54, seq, 0, 0, marker, 1, 0)
+        rep = struct.pack("<BBHIIiIIII", 1, op, 0x41F0, 0x41394C54, seq, 0,
+                          0xffffffff if op == 6 else 0, marker, 0 if op == 6 else 1, 0)
         uc.mem_write(rep_ptr, rep)
 
     def st_find_first(uc):
@@ -526,12 +529,13 @@ def run_m4_ui_unicorn(load_bias: int) -> None:
     reg_stub(0x017bb250, st_malloc)
     reg_stub(0x017bd4b0, st_free)
     reg_stub(0x017bc900, lambda uc: None)
-    reg_stub(0x02fd18f4, lambda uc: uc.reg_write(UC_ARM64_REG_X0, 0))
+    registered_jobs = []
+    reg_stub(0x02fd18f4, lambda uc: uc.reg_write(UC_ARM64_REG_X0, SCRATCH))
     reg_stub(0x02f01250, lambda uc: None)
     reg_stub(0x02effd20, lambda uc: None)
     reg_stub(0x02effa18, lambda uc: None)
     reg_stub(0x02effa1c, lambda uc: None)
-    reg_stub(0x0307e230, lambda uc: None)
+    reg_stub(0x0307e230, lambda uc: registered_jobs.append(uc.reg_read(UC_ARM64_REG_X1)))
     reg_stub(0x033258d0, st_exec_infra)
     reg_stub(0x02848fe4, lambda uc: uc.reg_write(UC_ARM64_REG_X0, mock_media_va))
     reg_stub(0x034559f4, st_find_first)
@@ -583,6 +587,14 @@ def run_m4_ui_unicorn(load_bias: int) -> None:
         mu.emu_start(load_bias + syms[name], SENTINEL, timeout=60_000_000)
         assert mu.reg_read(UC_ARM64_REG_PC) == SENTINEL, f"{name} did not return cleanly"
         return mu.reg_read(UC_ARM64_REG_X0)
+
+    def drain_job():
+        assert len(registered_jobs) == 1
+        job = registered_jobs.pop(); vt, = struct.unpack('<Q', mu.mem_read(job, 8))
+        for offset in (16, 8):  # execute, then dispose
+            ptr, = struct.unpack('<Q', mu.mem_read(vt + offset, 8))
+            syms['__callback'] = ptr - load_bias
+            call_fn('__callback', job)
 
     def read_ui_state() -> dict:
         ptr = call_fn("a9clut_ui_get_state")
@@ -639,6 +651,7 @@ def run_m4_ui_unicorn(load_bias: int) -> None:
     call_fn("a9clut_hook_slot_list_confirm", SCRATCH + 0x1000, 0)
     mock_ctrl_state[0] = 8
     call_fn("a9clut_hook_card_confirm", SCRATCH + 0x1000, 0)
+    drain_job()
     call_fn("a9clut_hook_wait_tick", SCRATCH + 0x1000)
     assert read_ui_state()["scr_cand_count"] == 1
     # Confirm file 0 -> Confirm OK (state 7) -> wait_tick (import JSON + C00.BIN)
@@ -646,6 +659,7 @@ def run_m4_ui_unicorn(load_bias: int) -> None:
     call_fn("a9clut_hook_file_confirm", SCRATCH + 0x1000, 0)
     mock_ctrl_state[0] = 7
     call_fn("a9clut_hook_confirm_ok", SCRATCH + 0x1000, 0)
+    drain_job()
     call_fn("a9clut_hook_wait_tick", SCRATCH + 0x1000)
     assert (read_ui_state()["occupied_mask"] & 1) == 1
     # Exit scr7246 -> headers restored to stock 0x02008c7b!
@@ -672,7 +686,7 @@ def run_m4_ui_unicorn(load_bias: int) -> None:
     ipc_before = len(calls["ipc_ops"])
     call_fn("a9clut_hook_c6_dispatch", SCRATCH + 0x1000, 0, EVT_KEY_MENU)
     assert call_fn("a9clut_ui_cl_is_active") == 0
-    assert call_fn("a9clut_worker_step_once") != 0  # P4L_NOOP (nothing queued!)
+    assert not registered_jobs
     assert len(calls["ipc_ops"]) == ipc_before
     # Re-open 0xC6 for remaining tests
     mu.mem_write(mock_menu_mid_va, struct.pack("<I", 0x5A4))
@@ -689,7 +703,7 @@ def run_m4_ui_unicorn(load_bias: int) -> None:
     # 4c. Valid 0x020F0001 type-4 touch on row 1 -> focuses slot 0 & queues coalesced preview!
     mu.mem_write(msg_va, struct.pack("<7I", 4, 0, EVT_TOUCH_LIST_SEL, 0, 9, 0xC6, 1))
     assert call_fn("a9clut_hook_c6_dispatch", SCRATCH + 0x1000, msg_va, EVT_TOUCH_LIST_SEL) == 1
-    call_fn("a9clut_worker_step_once")
+    drain_job()
     st = read_ui_state()
     assert st["focused_slot"] == 0 and st["preview_count"] == 1 and st["commit_count"] == 0
 
@@ -721,7 +735,7 @@ def run_m4_ui_unicorn(load_bias: int) -> None:
     assert read_ui_state()["edit_delta"][0] == 2
     # Commit detail edits (OK) -> returns to 0xC6 cleanly (async commit drained by worker!)
     call_fn("a9clut_hook_c7_dispatch", SCRATCH + 0x1000, 0, EVT_KEY_OK)
-    assert call_fn("a9clut_worker_step_once") == 0
+    drain_job()
     st = read_ui_state()
     assert st["mode"] == 1 and st["scene"] == 0xC6 and st["commit_count"] == 1 and st["edit_strength"] == 70
 
@@ -730,7 +744,7 @@ def run_m4_ui_unicorn(load_bias: int) -> None:
     call_fn("a9clut_hook_c6_dispatch", SCRATCH + 0x1000, msg_va, EVT_TOUCH_LIST_SEL)
     assert read_ui_state()["focused_slot"] == 16
     call_fn("a9clut_hook_c6_dispatch", SCRATCH + 0x1000, 0, EVT_KEY_MENU)
-    assert call_fn("a9clut_worker_step_once") == 0
+    drain_job()
     assert call_fn("a9clut_ui_cl_is_active") == 0
     ap_ptr = call_fn("a9clut_ap_get_state")
     active_marker, active_slot, cp_synced = struct.unpack_from("<III", bytes(mu.mem_read(ap_ptr + 12, 12)), 0)
@@ -750,6 +764,7 @@ def run_m4_ui_unicorn(load_bias: int) -> None:
     call_fn("a9clut_hook_menu_route", SCRATCH + 0x1000, scn_va, 0, 0)
     mock_ctrl_state[0] = 6  # OK in 0009_ctrl
     call_fn("a9clut_hook_delall_ok", SCRATCH + 0x1000, 0)
+    drain_job()
     call_fn("a9clut_hook_delall_wait_tick", SCRATCH + 0x1000)
     assert call_fn("a9clut_ui_scr7246_is_active") == 0
     assert not (host_root / "setting" / "clut" / "looks" / "L00.JSON").exists()

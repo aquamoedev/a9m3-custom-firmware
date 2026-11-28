@@ -523,17 +523,15 @@ int32_t a9clut_hook_c7_dispatch(void *ctrl, const void *msg, uint32_t event) {
 
 /* ---------- 2. Shared scr7246 Header Swap & Coordinator (Chained before a9csnd) ---------- */
 
-#ifdef A9CLUT_LIBRARY_ONLY
 static uint32_t wait_ticket, library_message;
 #define submit_library(...) (wait_ticket = a9clut_worker_submit(__VA_ARGS__))
 static uint32_t library_error(int32_t rc) {
-    if (rc == P4L_BUSY || rc == P4L_CANCELED) return A9CLUT_TXT_ERR_BUSY;
+    if (rc == P4L_UNCERTAIN) return A9CLUT_TXT_UNCERTAIN;
+    if (rc == P4L_CANCELED) return A9CLUT_TXT_CANCELED;
+    if (rc == P4L_BUSY) return A9CLUT_TXT_ERR_BUSY;
     if (rc == P4L_FORMAT) return A9CLUT_TXT_ERR_FORMAT;
     return rc < 0 ? A9CLUT_TXT_ERR_IO : 0;
 }
-#else
-#define submit_library(...) a9clut_worker_submit(__VA_ARGS__)
-#endif
 static void set_clut_headers(int enable) {
     uintptr_t base = a9clut_get_aslr_base();
     uint32_t lut_id = enable ? A9CLUT_TXT_HEADER_SLOT    : 0x02008c7bu;
@@ -551,9 +549,7 @@ static void set_clut_headers(int enable) {
     volatile uint32_t *c2 = (volatile uint32_t *)(base + 0x057001d0u);
     volatile uint32_t *d1 = (volatile uint32_t *)(base + 0x05701418u);
     volatile uint32_t *d2 = (volatile uint32_t *)(base + 0x05701730u);
-#ifdef A9CLUT_LIBRARY_ONLY
     if (enable && library_message) { lut_id = library_message; da_id = library_message; }
-#endif
     *p1 = lut_id; *q1 = lut_id;
     *p2 = ae_id;  *q2 = ae_id;
     *p3 = in_id;  *q3 = in_id;
@@ -577,8 +573,8 @@ uintptr_t a9clut_hook_menu_route(void *controller, const uint32_t *scene,
 
     if (!controller || !scene) return 0u;
 
-#ifdef A9CLUT_LIBRARY_ONLY
     library_message = 0;
+#ifdef A9CLUT_LIBRARY_ONLY
     if (mid == A9CLUT_MENU_SELECT_LOOK) return 0;
 #endif
     if (mid == A9CLUT_MENU_SELECT_LOOK && *scene == A9CLUT_SCENE_CL_LIST) {
@@ -962,7 +958,6 @@ int a9clut_hook_confirm_cancel(void *controller, const void *msg) {
 int a9clut_hook_wait_tick(void *controller) {
     a9clut_ui_state *ui = &g_a9clut_ui;
     if (!a9clut_ui_scr7246_is_active()) return clut_chain_wait_tick(controller);
-#ifdef A9CLUT_LIBRARY_ONLY
     int32_t result;
     if (a9clut_library_poll(wait_ticket, &result)) return 1;
     library_message = library_error(result);
@@ -972,17 +967,6 @@ int a9clut_hook_wait_tick(void *controller) {
         set_clut_headers(1); ui_route_pop_to(controller, A9CLUT_SCENE_SLOT_LIST);
         return 1;
     }
-#else
-    a9clut_ap_state *ap = a9clut_ap_get_state();
-    if (clut_native_manager_get() != NULL) {
-        if (__atomic_load_n(&ap->req_pending, __ATOMIC_ACQUIRE) ||
-            __atomic_load_n(&ap->worker_state, __ATOMIC_ACQUIRE) == A9CLUT_WST_RUNNING) {
-            return 1; /* Keep wait spinner active until async worker finishes */
-        }
-    } else if (__atomic_load_n(&ap->req_pending, __ATOMIC_ACQUIRE)) {
-        (void)a9clut_worker_step_once();
-    }
-#endif
     if (ui->mode == A9CLUT_UIM_SCR_SCAN) {
         uint32_t total = 0u;
         (void)a9clut_ap_get_candidates(0u, 0u, NULL, &total);
@@ -1000,7 +984,7 @@ int a9clut_hook_wait_tick(void *controller) {
             ui_route_pop_to(controller, A9CLUT_SCENE_SLOT_LIST);
         }
     } else {
-        ui_refresh_library_meta(ui);
+        if (a9clut_ap_get_snapshot(&g_ui_snap_buf) == P4L_OK) ui->occupied_mask = g_ui_snap_buf.mask;
         ui->scene = A9CLUT_SCENE_SLOT_LIST;
         __atomic_store_n(&ui->mode, A9CLUT_UIM_SCR_SLOTS, __ATOMIC_RELEASE);
         set_clut_headers(1);
@@ -1023,11 +1007,9 @@ int a9clut_hook_delall_ok(void *controller, const void *msg) {
     uint32_t st;
     if (!a9clut_ui_scr7246_is_active()) return clut_chain_delall_ok(controller, msg);
     st = clut_native_controller_state((uint8_t *)controller + 0x190);
-#ifdef A9CLUT_LIBRARY_ONLY
     if (library_message) {
         library_message = 0; close_scr7246_flow(); ui_route_back(controller); return 1;
     }
-#endif
     if (st == 6u) {
         ui->scene = A9CLUT_SCENE_DELALL_WAIT;
         __atomic_store_n(&ui->mode, A9CLUT_UIM_SCR_SAVING, __ATOMIC_RELEASE);
@@ -1042,7 +1024,6 @@ int a9clut_hook_delall_ok(void *controller, const void *msg) {
 
 int a9clut_hook_delall_wait_tick(void *controller) {
     if (!a9clut_ui_scr7246_is_active()) return clut_chain_delall_wait_tick(controller);
-#ifdef A9CLUT_LIBRARY_ONLY
     int32_t result;
     if (a9clut_library_poll(wait_ticket, &result)) return 1;
     library_message = library_error(result);
@@ -1051,17 +1032,6 @@ int a9clut_hook_delall_wait_tick(void *controller) {
         __atomic_store_n(&g_a9clut_ui.mode, A9CLUT_UIM_SCR_DELALL, __ATOMIC_RELEASE);
         set_clut_headers(1); ui_route_back(controller); return 1;
     }
-#else
-    a9clut_ap_state *ap = a9clut_ap_get_state();
-    if (clut_native_manager_get() != NULL) {
-        if (__atomic_load_n(&ap->req_pending, __ATOMIC_ACQUIRE) ||
-            __atomic_load_n(&ap->worker_state, __ATOMIC_ACQUIRE) == A9CLUT_WST_RUNNING) {
-            return 1;
-        }
-    } else if (__atomic_load_n(&ap->req_pending, __ATOMIC_ACQUIRE)) {
-        (void)a9clut_worker_step_once();
-    }
-#endif
     close_scr7246_flow();
     ui_route_back(controller);
     return 1;

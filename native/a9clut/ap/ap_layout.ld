@@ -13,8 +13,7 @@ EXTERN(
     a9clut_ap_ipc_select
     a9clut_ap_ipc_off
     a9clut_worker_submit
-    a9clut_worker_kick_async
-    a9clut_worker_step_once
+    a9clut_library_poll
     a9clut_ap_get_snapshot
     a9clut_ap_get_candidates
     a9clut_hook_leaf_402f

@@ -132,7 +132,9 @@ class ApUnicornHarness:
         self.leaf_402f_seen = []
         self.capture_style_seen = []
         self.capture_seen = 0
-        self.mock_manager = 0
+        self.mock_manager = bias + 0x0C003000
+        self.seconds = 100
+        self.fail_alloc = False
         self.registered_jobs = []
         self.base_construct_cnt = 0
         self.base_destroy_cnt = 0
@@ -213,7 +215,11 @@ class ApUnicornHarness:
         x0 = mu.reg_read(A64.UC_ARM64_REG_X0)
         x1 = mu.reg_read(A64.UC_ARM64_REG_X1)
         x2 = mu.reg_read(A64.UC_ARM64_REG_X2)
-        if nr == 34:  # mkdirat
+        if nr == 113:  # clock_gettime(CLOCK_MONOTONIC)
+            assert x0 == 1
+            mu.mem_write(x1, struct.pack("<qq", self.seconds, 0))
+            mu.reg_write(A64.UC_ARM64_REG_X0, 0)
+        elif nr == 34:  # mkdirat
             mu.reg_write(A64.UC_ARM64_REG_X0, 0)
         elif nr == 35:  # unlinkat
             path = self._read_cstr(x1)
@@ -282,7 +288,9 @@ class ApUnicornHarness:
         if addr not in self.stubs:
             return
         nm = self.stubs[addr]
-        if nm == "malloc":
+        if nm == "malloc" and self.fail_alloc:
+            mu.reg_write(A64.UC_ARM64_REG_X0, 0)
+        elif nm == "malloc":
             sz = (mu.reg_read(A64.UC_ARM64_REG_X0) + 15) & ~15
             p = self.heap_ptr
             self.heap_ptr += sz
@@ -411,6 +419,23 @@ class ApUnicornHarness:
             if p:
                 self.capture_style_seen.append((p, struct.unpack('<II', mu.mem_read(p + 0xf0, 8))))
 
+    def callback(self, job, index):
+        vt, = struct.unpack('<Q', self.mu.mem_read(job, 8))
+        addr, = struct.unpack('<Q', self.mu.mem_read(vt + index * 8, 8))
+        self.syms['__job_method'] = addr - self.bias
+        self.call('__job_method', job)
+
+    def poll(self, ticket):
+        result = self.scratch + 0x8000
+        if self.call('a9clut_library_poll', ticket, result): return 'waiting'
+        return struct.unpack('<i', self.mu.mem_read(result, 4))[0]
+
+    def request(self, kind, slot=0, arg=0, settings=0):
+        ticket = self.call('a9clut_worker_submit', kind, slot, arg, 0, settings)
+        assert ticket and self.poll(ticket) == 'waiting'
+        self.callback(self.registered_jobs[-1][1], 2)
+        return self.poll(ticket)
+
     def call(self, sym_name, x0=0, x1=0, x2=0, x3=0, x4=0):
         self.mu.reg_write(A64.UC_ARM64_REG_SP, self.stack_top - 0x400)
         self.mu.reg_write(A64.UC_ARM64_REG_X0, x0)
@@ -434,13 +459,10 @@ def run_at_bias(secs, syms, relocs, bias, sd_files):
 
     # 2. Init + recover + SD scan + Import slot 0
     h.call('a9clut_hook_power_resume')
-    assert h.call('a9clut_worker_step_once') == 1
     assert not h.rpc_log and not h.internal_fs and not h.registered_jobs
     assert h.call("a9clut_ap_backend_init") == 0
-    h.call("a9clut_worker_submit", REQ_SCAN, 0, 0, 0, 0)
-    assert h.call("a9clut_worker_step_once") == 0
-    h.call("a9clut_worker_submit", REQ_IMPORT, 0xFFFFFFFF, 0, 0, 0)
-    assert h.call("a9clut_worker_step_once") == 0
+    assert h.request(REQ_SCAN, 0, 0, 0) == 0
+    assert h.request(REQ_IMPORT, 0xFFFFFFFF, 0, 0) == 0
     assert "/setting/clut/looks/L00.JSON" in h.internal_fs
     assert "/setting/clut/looks/C00.BIN" in h.internal_fs
     assert "/setting/clut/looks/IDX0.BIN" in h.internal_fs
@@ -449,8 +471,7 @@ def run_at_bias(secs, syms, relocs, bias, sd_files):
     st_va = h.scratch + 0x2000
     h.mu.mem_write(st_va, struct.pack("<8hHH", 2, -1, 0, 0, 0, 0, 0, 0, 100, 0))
     h.rpc_log.clear()
-    h.call("a9clut_worker_submit", REQ_PREVIEW, 0, 0, 0, st_va)
-    assert h.call("a9clut_worker_step_once") == 0
+    assert h.request(REQ_PREVIEW, 0, 0, st_va) == 0
     assert OP_BEGIN in h.rpc_log and OP_WRITE in h.rpc_log and OP_COMMIT in h.rpc_log
     assert h.cp_active_marker == 0xC0
 
@@ -461,8 +482,7 @@ def run_at_bias(secs, syms, relocs, bias, sd_files):
 
     # 4. Commit same (slot 0, settings) -> CP bank cache HIT (uses fast OP_SELECT, ZERO OP_WRITE!)
     h.rpc_log.clear()
-    h.call("a9clut_worker_submit", REQ_COMMIT, 0, 0, 0, st_va)
-    assert h.call("a9clut_worker_step_once") == 0
+    assert h.request(REQ_COMMIT, 0, 0, st_va) == 0
     assert h.rpc_log == [OP_SELECT], f"Expected fast OP_SELECT cache hit, got {h.rpc_log}"
 
     # Fresh AP, existing dual-index library: the UI must use the author's
@@ -489,6 +509,7 @@ def run_at_bias(secs, syms, relocs, bias, sd_files):
     assert struct.unpack('<8h', reboot.mu.mem_read(ui + 20, 16)) == (3,-1,0,0,0,0,-2,0)
 
     # 5. Standby and capture leave private transport idle even with a saved look.
+    registered = len(h.registered_jobs)
     h.call("a9clut_hook_power_quiesce")
     h.rpc_log.clear()
     cap_req = h.scratch + 0x2800
@@ -496,10 +517,10 @@ def run_at_bias(secs, syms, relocs, bias, sd_files):
     h.call('a9clut_tramp_capture_cmd', cap_req, 0)
     assert h.capture_style_seen[-1] == (cap_req, (0x10, 7))
     assert not h.rpc_log, 'capture while unsynced must never run a restore worker'
-    assert h.call('a9clut_worker_step_once') == 1, 'capture enqueued a restore'
+    assert len(h.registered_jobs) == registered, 'capture enqueued a restore'
     h.call("a9clut_hook_power_resume")
     assert h.rpc_log == [], "power_resume must NOT execute blocking IPC synchronously!"
-    assert h.call("a9clut_worker_step_once") == 1
+    assert len(h.registered_jobs) == registered
     assert not h.rpc_log
 
     # 6. Capture hook executes stock capture cleanly
@@ -507,14 +528,13 @@ def run_at_bias(secs, syms, relocs, bias, sd_files):
     assert h.capture_seen == 2
 
     # 7. The original FL3 object is preserved on OFF as well.
-    h.call("a9clut_worker_submit", REQ_DELETE, 0, 1, 0, 0)
-    assert h.call("a9clut_worker_step_once") == 0
+    assert h.request(REQ_DELETE, 0, 1, 0) == 0
     assert h.cp_active_marker == 0
     h.call("a9clut_tramp_leaf_402f", style_va, 0)
     assert h.leaf_402f_seen[-1] == (style_va, (0, 11))
 
     # 8. Native Sony Sequence Manager async job registration, single-flight coalescing, execute & delete!
-    h.mock_manager = h.scratch + 0x3000
+    h.registered_jobs.clear()
     h.rpc_log.clear()
     h.call("a9clut_worker_submit", REQ_SCAN, 0, 0, 0, 0)
     assert h.call("a9clut_worker_submit", REQ_BOOT_RESTORE, 0, 0, 0, 0) == 0
@@ -550,12 +570,118 @@ def run_at_bias(secs, syms, relocs, bias, sd_files):
     print(f"[PASS] Unicorn AArch64 AP replay at bias={bias:#x} passed (ASLR/SVC/Fsys/RPC/CacheHit/PowerResume/AsyncSeqMgr/Delete)")
 
 
+
+def run_scheduler(secs, syms, relocs, sd_files):
+    class SchedulerHarness(ApUnicornHarness):
+        pause_fsync = False
+        card_patterns = None
+        ctrl_state = 7
+
+        def _on_svc(self, mu, num, data):
+            nr = mu.reg_read(A64.UC_ARM64_REG_X8)
+            super()._on_svc(mu, num, data)
+            if nr == 82 and self.pause_fsync:
+                self.pause_fsync = False
+                mu.emu_stop()  # first file fsync returned, transaction has not finished
+
+        def _on_code(self, mu, addr, size, data):
+            if self.stubs.get(addr) == 'controller_state':
+                mu.reg_write(A64.UC_ARM64_REG_X0, self.ctrl_state)
+                return
+            if self.stubs.get(addr) == 'find_first':
+                self.card_patterns.append(self._read_cstr(mu.reg_read(A64.UC_ARM64_REG_X0)))
+            super()._on_code(mu, addr, size, data)
+
+    h = SchedulerHarness(secs, syms, relocs, 0x10000000, sd_files)
+    h.card_patterns = []
+    h.mu.mem_map(h.bias + 0x056f0000, 0x20000)
+    state_fn = h.bias + syms['clut_native_controller_state']
+    h.mu.mem_map(state_fn & ~4095, 4096)
+    h.mu.mem_write(state_fn, bytes.fromhex('c0035fd6'))
+    h.stubs[state_fn] = 'controller_state'
+    ui = h.call('a9clut_ui_get_state')
+    mode = lambda: struct.unpack('<I', h.mu.mem_read(ui, 4))[0]
+    header = lambda off: struct.unpack('<I', h.mu.mem_read(h.bias + off, 4))[0]
+    submit = lambda kind, arg=0: h.call('a9clut_worker_submit', kind, 0, arg, 0, 0)
+    latest = lambda: h.registered_jobs[-1][1]
+
+    # Select and scan card 2 on the first request (no eager backend init).
+    row = bytearray(h.mu.mem_read(h.media_va, 112)); row[0x19] = ord('F')
+    h.mu.mem_write(h.media_va + 112, bytes(row))
+    t = h.call('a9clut_worker_submit', REQ_SCAN, 0, 0, 1, 0)
+    assert h.poll(t) == 'waiting' and submit(REQ_PREVIEW) == 0
+    h.callback(latest(), 2)
+    assert h.poll(t) == 0 and all(p.startswith('F:') for p in h.card_patterns) and h.card_patterns
+
+    # Invoke the actual confirm and spinner callbacks with no manager. Neither
+    # reads the card nor deletes anything; both exit the wait screen with an error.
+    h.mock_manager = 0
+    for initial, confirmation, tick, result_mode, offset in (
+        (8, 'a9clut_hook_confirm_ok', 'a9clut_hook_wait_tick', 3, 0x5700f08),
+        (9, 'a9clut_hook_delall_ok', 'a9clut_hook_delall_wait_tick', 9, 0x5701418),
+    ):
+        h.mu.mem_write(ui, struct.pack('<I', initial))
+        # Start each case with a fresh menu session (normal menu-route behavior).
+        h.mu.mem_write(h.bias + syms['library_message'], bytes(4))
+        h.ctrl_state = 7 if initial == 8 else 6
+        h.call(confirmation, 0, 0); assert mode() == 10
+        saved = dict(h.internal_fs)
+        h.call(tick, 0); assert mode() == result_mode and header(offset) == 0x0200ab6f
+        assert not h.rpc_log and h.internal_fs == saved
+    h.mock_manager = h.scratch + 0x3000
+    h.fail_alloc = True
+    assert h.poll(submit(REQ_SCAN)) == -1403
+    h.fail_alloc = False
+    for method in (3, 4, 0):
+        t = submit(REQ_DELETE, 0xffff); obj = latest(); h.callback(obj, method)
+        assert h.poll(t) == -1410
+        h.callback(obj, 2); assert h.poll(t) == -1410
+    # An expired owner cannot cancel or execute a new request, even if the UI
+    # never polled the original preview. An old storage result survives previews.
+    t = submit(REQ_PREVIEW); old = latest(); h.seconds += 16
+    fresh = submit(REQ_SCAN); obj = latest(); assert fresh != t and obj != old
+    for method in (2, 3, 1): h.callback(old, method)
+    assert h.poll(fresh) == 'waiting'
+    h.callback(obj, 2); assert h.poll(fresh) == 0
+    p1 = submit(REQ_PREVIEW); obj = latest(); p2 = submit(REQ_PREVIEW)
+    assert obj == latest() and h.poll(p1) == -1410 and h.poll(p2) == 'waiting'
+    h.callback(obj, 3); assert h.poll(fresh) == 0
+    t = submit(REQ_DELETE, 0xffff); obj = latest(); h.seconds += 15
+    assert h.poll(t) == -1410; h.callback(obj, 2); assert h.poll(t) == -1410
+
+    # Pause a real import half-way, run the UI on a separate emulated stack,
+    # then let the original transaction finish. No second write may start.
+    h.mu.mem_write(ui, struct.pack('<I', 8)); h.ctrl_state = 7
+    h.call('a9clut_hook_confirm_ok', 0, 0); assert mode() == 10
+    t, = struct.unpack('<I', h.mu.mem_read(h.bias + syms['wait_ticket'], 4))
+    obj = latest(); vt, = struct.unpack('<Q', h.mu.mem_read(obj,8))
+    execute, = struct.unpack('<Q', h.mu.mem_read(vt+16,8))
+    h.mu.reg_write(A64.UC_ARM64_REG_SP, h.stack_top - 0x400)
+    h.mu.reg_write(A64.UC_ARM64_REG_X0, obj)
+    h.mu.reg_write(A64.UC_ARM64_REG_X30, h.ret_sentinel)
+    h.pause_fsync = True; h.mu.emu_start(execute, h.ret_sentinel, timeout=60_000_000)
+    assert not h.pause_fsync and h.mu.reg_read(A64.UC_ARM64_REG_PC) != h.ret_sentinel
+    ctx = h.mu.context_save(); h.stack_top -= 0x20000
+    h.seconds += 119; assert h.poll(t) == 'waiting'
+    h.seconds += 1; h.call('a9clut_hook_wait_tick', 0)
+    assert mode() == 3 and header(0x5700f08) == 0x0200ab80 and h.poll(t) == -1412
+    count = len(h.registered_jobs)
+    assert submit(REQ_DELETE, 0xffff) == submit(REQ_PREVIEW) == 0
+    h.callback(obj, 3); assert len(h.registered_jobs) == count and h.poll(t) == -1412
+    h.stack_top += 0x20000; h.mu.context_restore(ctx)
+    h.mu.emu_start(h.mu.reg_read(A64.UC_ARM64_REG_PC), h.ret_sentinel, timeout=60_000_000)
+    assert h.mu.reg_read(A64.UC_ARM64_REG_PC) == h.ret_sentinel and h.poll(t) == 0
+    assert h.internal_fs['/setting/clut/looks/L00.JSON'] == next(iter(sd_files.values()))
+    assert h.request(REQ_DELETE, arg=0xffff) == 0 and not h.rpc_log
+    print('[PASS] Menu wait callbacks, late and canceled jobs, card 2 lazy init and running import timeout')
+
 def main():
     raw0 = m1.look_v2.encode(m1.make_valid_look(with_grid=True, name="AP_Unicorn_FL2"))
     sd_files = {"01_fl2.json": raw0}
     with tempfile.TemporaryDirectory() as td:
         elf = build_ap_m3_elf(Path(td))
         secs, syms, relocs = parse_ap_elf(elf)
+        run_scheduler(secs, syms, relocs, sd_files)
         run_at_bias(secs, syms, relocs, 0x10000000, sd_files)
         run_at_bias(secs, syms, relocs, 0x40000000, sd_files)
         print("\n=== ALL M3 AP UNICORN AArch64 DUAL-BIAS TESTS PASSED 100% ===")

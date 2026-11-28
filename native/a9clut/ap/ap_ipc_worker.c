@@ -1,4 +1,5 @@
 #include "ap_clut.h"
+#include "ap_worker_clock.h"
 #include "p6_blend.h"
 #include "cache_common.h"
 #include "photo_look_packet.h"
@@ -246,10 +247,9 @@ int32_t a9clut_ap_ipc_upload(const p4_json_result *res, const p6_settings *st,
 
 /* ---------- Backend Initialization & Worker State Machine ---------- */
 
-static void sync_cached_meta(void) {
-    if (!g_a9clut_ap.lib_ctx) return;
+static void sync_meta_from(p4l_context *ctx) {
     int16_t defaults[P4L_SLOTS][8];
-    if (p4_library_snapshot_defaults(g_a9clut_ap.lib_ctx, &g_ap_snap_buf, defaults) == P4L_OK) {
+    if (p4_library_snapshot_defaults(ctx, &g_ap_snap_buf, defaults) == P4L_OK) {
         ap_lock();
         for (uint32_t i = 0u; i < P4L_SLOTS; i++) {
             g_a9clut_ap.cached_settings[i] = g_ap_snap_buf.settings[i];
@@ -284,66 +284,74 @@ typedef struct {
     uintptr_t *vtable;
     uint32_t   base_pad[4];
     uintptr_t  private_vtable[7];
-    uint32_t   magic;
+    uint32_t   magic, owner;
 } a9clut_seq_job;
 
+/* The callback owner identifies a native job; request generations identify
+ * individual edits. An obsolete callback can never claim a newer job. */
+static uint32_t owner, executing, running_ticket, detached, initializing;
+static uint32_t completed_ticket, storage_ticket;
+static int32_t completed_result, storage_result;
+static uint64_t queued_at, started_at;
+static int is_storage(uint32_t k) { return k >= A9CLUT_REQ_SCAN && k <= A9CLUT_REQ_DELETE; }
+static int32_t run_request(a9clut_worker_req req);
+
+static void record_result(const a9clut_worker_req *req, int32_t rc) {
+    completed_ticket = req->gen; completed_result = rc;
+    if (is_storage(req->kind)) { storage_ticket = req->gen; storage_result = rc; }
+    g_a9clut_ap.last_error = rc;
+}
+static void release_job(void) {
+    owner = executing = running_ticket = detached = g_a9clut_ap.worker_queued = 0;
+    g_a9clut_ap.worker_state = g_a9clut_ap.last_error < 0 ? A9CLUT_WST_ERROR : A9CLUT_WST_DONE;
+}
+static void cancel_waiting(uint32_t id, int32_t rc) {
+    ap_lock();
+    if (id && owner == id && !executing) {
+        record_result(&g_a9clut_ap.pending_req, rc);
+        g_a9clut_ap.req_pending = 0; release_job();
+    }
+    ap_unlock();
+}
+static void abandon(a9clut_seq_job *j) {
+    if (j && j->magic == A9CLUT_JOB_MAGIC) cancel_waiting(j->owner, P4L_CANCELED);
+}
 static void clut_job_destroy(a9clut_seq_job *j) {
     if (j && j->magic == A9CLUT_JOB_MAGIC) {
-        j->magic = 0u;
-        clut_native_base_destroy(j);
+        abandon(j); j->magic = 0; clut_native_base_destroy(j);
     }
 }
-
 static void clut_job_delete(a9clut_seq_job *j) {
     if (!j) return;
-    clut_job_destroy(j);
-    clut_native_sized_delete(j, sizeof(*j));
+    clut_job_destroy(j); clut_native_sized_delete(j, sizeof(*j));
 }
-
 static void clut_job_execute(a9clut_seq_job *j) {
     if (!j || j->magic != A9CLUT_JOB_MAGIC) return;
+    uint32_t id = j->owner;
+    uint64_t now = now_seconds();
+    ap_lock();
+    if (owner != id || executing) { ap_unlock(); return; }
+    executing = 1;
     for (;;) {
-        while (__atomic_load_n(&g_a9clut_ap.req_pending, __ATOMIC_ACQUIRE)) {
-            (void)a9clut_worker_step_once();
+        a9clut_worker_req req = g_a9clut_ap.pending_req;
+        g_a9clut_ap.req_pending = 0;
+        if (!now || (now >= queued_at && now - queued_at >= 15u)) {
+            record_result(&req, P4L_CANCELED); release_job(); ap_unlock(); return;
         }
-        __atomic_store_n(&g_a9clut_ap.worker_queued, 0u, __ATOMIC_RELEASE);
-        /* Double-check to eliminate lost-wakeup window */
-        if (!__atomic_load_n(&g_a9clut_ap.req_pending, __ATOMIC_ACQUIRE)) {
-            break;
-        }
-        uint32_t exp = 0u;
-        if (!__atomic_compare_exchange_n(&g_a9clut_ap.worker_queued, &exp, 1u, 0,
-                                         __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
-            break;
-        }
+        running_ticket = req.gen; started_at = now;
+        g_a9clut_ap.selected_card = req.card_index;
+        ap_unlock();
+        int32_t rc = run_request(req);
+        now = now_seconds();
+        ap_lock();
+        record_result(&req, rc);
+        if (!g_a9clut_ap.req_pending) { release_job(); ap_unlock(); return; }
     }
 }
-
-static void clut_job_cancel(a9clut_seq_job *j) {
-    (void)j;
-    clut_native_empty_cancel();
-}
-
-static void clut_job_abandon(a9clut_seq_job *j) {
-    (void)j;
-    clut_native_empty_finish();
-}
-
-void a9clut_worker_kick_async(void) {
+static void schedule(uint32_t id) {
     void *mgr = clut_native_manager_get();
-    if (!mgr) return; /* Offline Unicorn harness steps manually */
-
-    uint32_t exp = 0u;
-    if (!__atomic_compare_exchange_n(&g_a9clut_ap.worker_queued, &exp, 1u, 0,
-                                     __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
-        return; /* Single-flight worker job already queued/running */
-    }
-
-    a9clut_seq_job *j = (a9clut_seq_job *)clut_malloc(sizeof(*j));
-    if (!j) {
-        __atomic_store_n(&g_a9clut_ap.worker_queued, 0u, __ATOMIC_RELEASE);
-        return;
-    }
+    a9clut_seq_job *j = mgr ? clut_malloc(sizeof(*j)) : NULL;
+    if (!j) { cancel_waiting(id, P4L_IO); return; }
     ap_zero(j, sizeof(*j));
     clut_native_base_construct(j);
     j->private_vtable[0] = 0u;
@@ -351,10 +359,10 @@ void a9clut_worker_kick_async(void) {
     j->private_vtable[2] = (uintptr_t)clut_job_destroy;
     j->private_vtable[3] = (uintptr_t)clut_job_delete;
     j->private_vtable[4] = (uintptr_t)clut_job_execute;
-    j->private_vtable[5] = (uintptr_t)clut_job_cancel;
-    j->private_vtable[6] = (uintptr_t)clut_job_abandon;
+    j->private_vtable[5] = (uintptr_t)abandon;
+    j->private_vtable[6] = (uintptr_t)abandon;
     j->vtable = &j->private_vtable[2];
-    j->magic = A9CLUT_JOB_MAGIC;
+    j->magic = A9CLUT_JOB_MAGIC; j->owner = id;
     clut_native_register(mgr, j, 0x1a6u, 0, 1);
 }
 
@@ -364,46 +372,23 @@ int32_t a9clut_ap_backend_init(void) {
         ap_unlock();
         return P4L_OK;
     }
-    /* Clear all fields EXCEPT lock (keep spinlock held!) */
-    g_a9clut_ap.rpc_seq = 0u;
-    g_a9clut_ap.active_marker = 0u;
-    g_a9clut_ap.active_slot = P4L_OFF_SLOT;
-    g_a9clut_ap.cp_synced = 0u;
-    ap_zero(g_a9clut_ap.active_adj, sizeof(g_a9clut_ap.active_adj));
-    p6_settings_reset(&g_a9clut_ap.active_settings);
-    g_a9clut_ap.req_pending = 0u;
-    g_a9clut_ap.req_gen_counter = 0u;
-    g_a9clut_ap.worker_state = A9CLUT_WST_IDLE;
-    g_a9clut_ap.last_error = 0;
-    ap_zero(&g_a9clut_ap.pending_req, sizeof(g_a9clut_ap.pending_req));
-    g_a9clut_ap.lib_ctx = NULL;
-    g_a9clut_ap.selected_card = 0u;
-    g_a9clut_ap.worker_queued = 0u;
-    g_a9clut_ap.cached_mask = 0u;
-    g_a9clut_ap.cached_committed_slot = P4L_OFF_SLOT;
-    for (uint32_t i = 0u; i < P4L_SLOTS; i++) {
-        p6_settings_reset(&g_a9clut_ap.cached_settings[i]);
-    }
-    invalidate_cp_cache();
-
-    p4l_context *ctx = (p4l_context *)clut_malloc(p4_library_context_bytes());
-    if (!ctx) {
-        ap_unlock();
-        return P4L_IO;
-    }
+    if (initializing) { ap_unlock(); return P4L_BUSY; }
+    initializing = 1; ap_unlock();
+    p4l_context *ctx = clut_malloc(p4_library_context_bytes());
     p4l_ports ports;
     a9clut_ap_fill_ports(&ports, &g_a9clut_ap.selected_card);
-    if (p4_library_init(ctx, &ports) != P4L_OK) {
-        clut_free(ctx);
-        ap_unlock();
-        return P4L_IO;
+    int32_t rc = ctx ? p4_library_init(ctx, &ports) : P4L_IO;
+    if (rc == P4L_OK) rc = p4_library_recover(ctx);
+    if (rc == P4L_OK) sync_meta_from(ctx);
+    else if (ctx) clut_free(ctx);
+    ap_lock();
+    if (rc == P4L_OK) {
+        g_a9clut_ap.active_slot = P4L_OFF_SLOT;
+        p6_settings_reset(&g_a9clut_ap.active_settings);
+        g_a9clut_ap.lib_ctx = ctx;
+        __atomic_store_n(&g_a9clut_ap.initialized, 1u, __ATOMIC_RELEASE);
     }
-    g_a9clut_ap.lib_ctx = ctx;
-    g_a9clut_ap.initialized = 1u;
-    ap_unlock();
-
-    int32_t rc = p4_library_recover(ctx);
-    sync_cached_meta();
+    initializing = 0; ap_unlock();
     return rc;
 }
 
@@ -466,11 +451,25 @@ static int32_t apply_slot_to_cp(uint32_t slot, const p6_settings *st, int is_com
 
 uint32_t a9clut_worker_submit(uint32_t kind, uint32_t slot, uint32_t cand_or_mask,
                               uint32_t card_idx, const p6_settings *st) {
-    /* Legacy lifecycle callers must not displace a genuine pending menu job. */
-    if (kind == A9CLUT_REQ_BOOT_RESTORE) return 0u;
+    if (kind < A9CLUT_REQ_PREVIEW || kind > A9CLUT_REQ_QUIESCE) return 0;
+    uint64_t now = now_seconds();
     ap_lock();
+    /* Only a pending preview may be replaced. Do not queue storage behind
+     * an operation whose native I/O may never return, or queue edits during storage. */
+    /* Preview has no UI waiter. A lost callback must not strand later work. */
+    if (owner && !executing && now && now >= queued_at && now - queued_at >= 15u) {
+        record_result(&g_a9clut_ap.pending_req, P4L_CANCELED);
+        g_a9clut_ap.req_pending = 0; release_job();
+    }
+    if (!now || detached || (executing && (is_storage(kind) || is_storage(g_a9clut_ap.pending_req.kind))) ||
+        (g_a9clut_ap.req_pending && g_a9clut_ap.pending_req.kind != A9CLUT_REQ_PREVIEW)) {
+        ap_unlock(); return 0;
+    }
     uint32_t gen = ++g_a9clut_ap.req_gen_counter;
     if (!gen) gen = ++g_a9clut_ap.req_gen_counter;
+    uint32_t must_schedule = !owner;
+    if (must_schedule) owner = gen;
+    if (must_schedule || executing || is_storage(kind)) queued_at = now;
     g_a9clut_ap.pending_req.kind          = kind;
     g_a9clut_ap.pending_req.gen           = gen;
     g_a9clut_ap.pending_req.slot          = slot;
@@ -479,10 +478,10 @@ uint32_t a9clut_worker_submit(uint32_t kind, uint32_t slot, uint32_t cand_or_mas
     g_a9clut_ap.pending_req.card_index    = card_idx;
     if (st) g_a9clut_ap.pending_req.settings = *st;
     else    p6_settings_reset(&g_a9clut_ap.pending_req.settings);
-    g_a9clut_ap.req_pending = 1u;
+    g_a9clut_ap.req_pending = g_a9clut_ap.worker_queued = 1u;
     g_a9clut_ap.worker_state = A9CLUT_WST_RUNNING;
     ap_unlock();
-    a9clut_worker_kick_async();
+    if (must_schedule) schedule(gen);
     return gen;
 }
 
@@ -501,26 +500,30 @@ static int32_t stop_runtime(void) {
     return P4L_OK;
 }
 
-int32_t a9clut_worker_step_once(void) {
-    a9clut_worker_req req;
+/* A running write retains ownership if the UI times out. No retry or
+ * second worker may race it. The actual result is available on completion. */
+int32_t a9clut_library_poll(uint32_t ticket, int32_t *result) {
+    uint64_t now = now_seconds();
     ap_lock();
-    if (!g_a9clut_ap.req_pending) {
-        ap_unlock();
-        return P4L_NOOP;
-    }
-    req = g_a9clut_ap.pending_req;
-    g_a9clut_ap.req_pending = 0u;
-    g_a9clut_ap.selected_card = req.card_index;
-    ap_unlock();
-
-    if (!g_a9clut_ap.initialized) {
-        int32_t irc = a9clut_ap_backend_init();
-        if (irc != P4L_OK) {
-            g_a9clut_ap.last_error = irc;
-            g_a9clut_ap.worker_state = A9CLUT_WST_ERROR;
-            return irc;
+    if (!ticket) *result = P4L_BUSY;
+    else if (executing && ticket == running_ticket) {
+        if (!detached && now && (now < started_at || now - started_at < 120u)) { ap_unlock(); return 1; }
+        detached = 1; *result = P4L_UNCERTAIN;
+        if (g_a9clut_ap.req_pending) {
+            record_result(&g_a9clut_ap.pending_req, P4L_CANCELED); g_a9clut_ap.req_pending = 0;
         }
-    }
+    } else if (g_a9clut_ap.req_pending && ticket == g_a9clut_ap.pending_req.gen) {
+        if (now && (now < queued_at || now - queued_at < 15u)) { ap_unlock(); return 1; }
+        *result = P4L_CANCELED; record_result(&g_a9clut_ap.pending_req, *result);
+        g_a9clut_ap.req_pending = 0; if (!executing) release_job();
+    } else if (ticket == storage_ticket) *result = storage_result;
+    else if (ticket == completed_ticket) *result = completed_result;
+    else *result = P4L_CANCELED;
+    ap_unlock(); return 0;
+}
+static int32_t run_request(a9clut_worker_req req) {
+    int32_t init_rc = a9clut_ap_backend_init();
+    if (init_rc != P4L_OK) return init_rc;
 
     if (req.kind != A9CLUT_REQ_QUIESCE && g_a9clut_ap.lib_ctx && g_a9clut_ap.lib_ctx->cancel) {
         (void)p4_library_resume(g_a9clut_ap.lib_ctx);
@@ -550,14 +553,14 @@ int32_t a9clut_worker_step_once(void) {
         } else {
             rc = apply_slot_to_cp(req.slot, &req.settings, 1);
         }
-        sync_cached_meta();
+        sync_meta_from(g_a9clut_ap.lib_ctx);
         break;
     }
 
     case A9CLUT_REQ_OFF: {
         rc = stop_runtime();
         if (rc == P4L_OK) rc = p6_library_commit(g_a9clut_ap.lib_ctx, P4L_OFF_SLOT, NULL, NULL);
-        sync_cached_meta();
+        sync_meta_from(g_a9clut_ap.lib_ctx);
         break;
     }
 
@@ -567,7 +570,7 @@ int32_t a9clut_worker_step_once(void) {
 
     case A9CLUT_REQ_IMPORT:
         rc = p4_library_import(g_a9clut_ap.lib_ctx, req.candidate_idx, req.slot);
-        sync_cached_meta();
+        sync_meta_from(g_a9clut_ap.lib_ctx);
         break;
 
     case A9CLUT_REQ_DELETE: {
@@ -575,7 +578,7 @@ int32_t a9clut_worker_step_once(void) {
         uint32_t active = g_a9clut_ap.active_slot;
         if (active < P4L_SLOTS && (req.delete_mask & (1u << active))) rc = stop_runtime();
         if (rc == P4L_OK) rc = p6_library_delete_inactive(g_a9clut_ap.lib_ctx, req.delete_mask);
-        sync_cached_meta();
+        sync_meta_from(g_a9clut_ap.lib_ctx);
         break;
     }
 
@@ -590,10 +593,6 @@ int32_t a9clut_worker_step_once(void) {
         break;
     }
 
-    ap_lock();
-    g_a9clut_ap.last_error = rc;
-    g_a9clut_ap.worker_state = (rc == P4L_OK || rc == P4L_NOOP) ? A9CLUT_WST_DONE : A9CLUT_WST_ERROR;
-    ap_unlock();
     return rc;
 }
 

@@ -53,6 +53,8 @@
 #define A9CLUT_TXT_ERR_FORMAT       0x0200AB6Du /* Invalid LUT JSON */
 #define A9CLUT_TXT_ERR_BUSY         0x0200AB6Eu /* Camera busy, try again */
 #define A9CLUT_TXT_ERR_IO           0x0200AB6Fu /* Card / storage error */
+#define A9CLUT_TXT_UNCERTAIN        0x0200AB80u
+#define A9CLUT_TXT_CANCELED         0x0200AB81u
 #define A9CLUT_TXT_SLOT_01          0x0200AB70u /* LUT 01..16 (0x0200AB70..0x0200AB7F) */
 #define A9CLUT_TXT_COUNT            34u         /* Even count required by UXC bank */
 #define A9CLUT_TXT_OPT_OFF          0x0200A00Fu /* Off / 关 (stock UXC ID) */

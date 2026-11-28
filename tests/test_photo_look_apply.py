@@ -65,9 +65,7 @@ def main():
         def request(kind, slot, strength=100, arg=0, delta=(0,)*8):
             settings = host.scratch + 0x2100
             host.mu.mem_write(settings, struct.pack('<8hHH', *delta, strength, 0))
-            host.call('a9clut_worker_submit', kind, slot, arg, 0, settings)
-            rc = host.call('a9clut_worker_step_once') & 0xffffffff
-            return rc if rc < 2**31 else rc - 2**32
+            return host.request(kind, slot, arg, settings)
 
         assert request(ap.REQ_SCAN, 0) == request(ap.REQ_IMPORT, 0xffffffff) == 0
         assert not host.rpc_log, 'SD import should not send color data'
@@ -107,7 +105,7 @@ def main():
             offs = tuple(range(0,108,12)) if live else (0x1c0,0x1cc,0x6dc,0x6e8,0x6f4,0x1d8,0x1e4,0x700,0x70c)
             buf = bytearray([0x69])*n
             for off, cmd, val in zip(offs, cmds, (style,250,0,0,1,0,5,3,2)):
-                buf[off:off+12] = struct.pack('<BBHII', 5, 0, cmd, 0, val)
+                buf[off:off+12] = struct.pack('<BBHII', 5, 0, cmd, 0x938517ca if live else off, val)
             return buf, offs
         def apply(buf, layout, n=None, s=look, policy=1):
             return project((ctypes.c_ubyte*len(buf)).from_buffer(buf), len(buf) if n is None else n, layout,s,policy)
@@ -123,6 +121,13 @@ def main():
                 bad[pos] ^= 1
                 old = bytes(bad)
                 assert apply(bad, is_live) == 0 and bytes(bad) == old
+            if is_live:
+                for at in offs:
+                    for j in range(4, 8):
+                        mixed = buf.copy()
+                        mixed[at+j] ^= 0x80
+                        before = bytes(mixed)
+                        assert not apply(mixed, 1) and mixed == before
             old = bytes(buf)
             wrong = list(expected_adj); wrong[6] = 0
             for args in [dict(s=bytes(32)),dict(s=struct.pack('<QII8h',gen,bank+1,marker,*expected_adj)),

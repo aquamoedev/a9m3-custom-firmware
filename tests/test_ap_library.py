@@ -66,6 +66,7 @@ def run(bias):
     secs, syms, relocs = base.parse_ap_elf(b.CLUT_DIR/'ap/a9clut_library.elf')
     sample = base.m1.look_v2.encode(base.m1.make_valid_look(with_grid=True, name='Local'))
     h = Harness(secs, syms, relocs, bias, {'01.json':sample})
+    h.mock_manager = 0
     h.call('a9clut_hook_power_resume')
     assert not h.registered_jobs and not h.internal_fs
     assert h.call('a9clut_ap_backend_init') == 0

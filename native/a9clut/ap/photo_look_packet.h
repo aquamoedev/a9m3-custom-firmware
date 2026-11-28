@@ -13,7 +13,7 @@ _Static_assert(sizeof(a9clut_frame_look) == 32, "look snapshot layout");
 /* Both layouts are offline fixtures. Capture is one stock 0xA50 object;
  * live is a transcript of nine discrete sends, NOT a 108-byte wire packet.
  * Caller owns all records and a current-session look. A complete transcript
- * is required: never infer a missing live adjustment from an earlier frame. */
+ * must carry one native sequence ID. This does not imply atomic ISP use. */
 enum a9clut_record_layout { A9CLUT_STILL_BATCH, A9CLUT_LIVE_TRANSCRIPT };
 enum a9clut_contrast_policy { A9CLUT_CONTRAST_UNKNOWN, A9CLUT_CONTRAST_DIRECT, A9CLUT_CONTRAST_TABLE };
 static inline int a9clut_project_look(uint8_t *packet, size_t bytes, unsigned layout,
@@ -30,6 +30,8 @@ static inline int a9clut_project_look(uint8_t *packet, size_t bytes, unsigned la
     for (unsigned i = 0; i < 9; i++) {
         uint8_t *r = packet + (layout == A9CLUT_STILL_BATCH ? still[i] : i*12u);
         if (r[0] != 5 || r[2] != (ids[i] & 255) || r[3] != (ids[i] >> 8) || r[9] || r[10] || r[11]) return 0;
+        if (layout == A9CLUT_LIVE_TRANSCRIPT)
+            for (unsigned j = 4; j < 8; j++) if (r[j] != packet[j]) return 0;
         if (i && (look->values[i-1] < lo[i-1] || look->values[i-1] > hi[i-1])) return 0;
         value[i] = r + 8;
     }
