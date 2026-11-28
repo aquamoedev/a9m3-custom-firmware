@@ -196,7 +196,11 @@ enum a9clut_ui_mode {
 enum a9clut_ui_transition {
     A9CLUT_UI_IDLE, A9CLUT_UI_NAVIGATING, A9CLUT_UI_CLOSING, A9CLUT_UI_PRESENTING
 };
-enum a9clut_selector_status { A9CLUT_SEL_READY, A9CLUT_SEL_LOADING, A9CLUT_SEL_FAILED, A9CLUT_SEL_SAVING, A9CLUT_SEL_SAVED, A9CLUT_SEL_SAVE_FAILED };
+enum a9clut_selector_status {
+    A9CLUT_SEL_READY, A9CLUT_SEL_LOADING, A9CLUT_SEL_FAILED,
+    A9CLUT_SEL_SAVING, A9CLUT_SEL_SAVED, A9CLUT_SEL_SAVE_FAILED,
+    A9CLUT_SEL_WAIT_WRITE, A9CLUT_SEL_REFUSED
+};
 
 typedef struct {
     uint32_t     mode;
@@ -230,7 +234,7 @@ typedef struct {
 
 a9clut_ui_state *a9clut_ui_get_state(void);
 void a9clut_ui_load_slot_settings(a9clut_ui_state *, uint32_t slot);
-int  a9clut_selector_read_cache(a9clut_ui_state *);
+int32_t a9clut_selector_read_cache(a9clut_ui_state *); /* OK, BUSY (slot writer), or UNCERTAIN */
 void a9clut_metadata_drop_ticket(uint32_t ticket);
 uint32_t         a9clut_ui_cl_is_active(void);
 uint32_t         a9clut_ui_scr7246_is_active(void);

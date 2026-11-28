@@ -190,18 +190,19 @@ static void ui_restore_saved(a9clut_ui_state *ui) {
 
 /* ---------- 1. Creative Look 0xC6 Selector & 0xC7 8+1 Detail Editor ---------- */
 
-static int selector_from_cache(a9clut_ui_state *ui) {
+static int32_t selector_from_cache(a9clut_ui_state *ui) {
 #ifndef A9CLUT_LIBRARY_ONLY
-    if (a9clut_selector_read_cache(ui)) {
+    int32_t rc = a9clut_selector_read_cache(ui);
+    if (rc == P4L_OK) {
         if (ui->focused_slot < P4L_SLOTS)
             clamp_ui_settings(&ui->edit_settings, ui->slot_defaults);
         ui->selector_status = A9CLUT_SEL_READY;
-        return 1;
     }
+    return rc;
 #else
     (void)ui;
+    return P4L_UNCERTAIN;
 #endif
-    return 0;
 }
 
 #ifdef A9CLUT_NATIVE_SCALARS
@@ -224,17 +225,30 @@ static void poll_selector(a9clut_ui_state *ui) {
     if (ui->selector_status == A9CLUT_SEL_SAVING) {
         if (ui->save_ticket && !a9clut_library_poll(ui->save_ticket, &rc)) {
             ui->save_ticket = 0;
-            ui->selector_status = (rc == P4L_OK || rc == P4L_NOOP) && selector_from_cache(ui) ?
+            ui->selector_status = (rc == P4L_OK || rc == P4L_NOOP) && selector_from_cache(ui) == P4L_OK ?
                 A9CLUT_SEL_SAVED : A9CLUT_SEL_SAVE_FAILED;
         }
         return;
     }
 #endif
-    if (ui->selector_status != A9CLUT_SEL_LOADING || !ui->metadata_ticket ||
-        a9clut_library_poll(ui->metadata_ticket, &rc)) return;
-    ui->metadata_ticket = 0;
-    if (rc != P4L_OK || !selector_from_cache(ui)) {
-        ui->selector_status = A9CLUT_SEL_FAILED;
+    if (ui->selector_status == A9CLUT_SEL_LOADING) {
+        if (!ui->metadata_ticket ||
+            a9clut_library_poll(ui->metadata_ticket, &rc)) return;
+        ui->metadata_ticket = 0;
+        if (rc != P4L_OK) {
+            ui->selector_status = A9CLUT_SEL_FAILED;
+            return;
+        }
+    } else if (ui->selector_status != A9CLUT_SEL_WAIT_WRITE &&
+               ui->selector_status != A9CLUT_SEL_REFUSED) {
+        return;
+    }
+    /* A writer or a refused metadata request can leave us without a
+     * ticket. Read the published rows without scheduling more work. */
+    rc = selector_from_cache(ui);
+    if (rc != P4L_OK) {
+        if (rc == P4L_BUSY) ui->selector_status = A9CLUT_SEL_WAIT_WRITE;
+        else if (ui->selector_status != A9CLUT_SEL_REFUSED) ui->selector_status = A9CLUT_SEL_FAILED;
         return;
     }
     /* The native page may have initialized its option ID from the placeholder
@@ -251,9 +265,10 @@ static void forget_selector_ticket(a9clut_ui_state *ui) {
 
 int32_t a9clut_ui_open_selector(void) {
     a9clut_ui_state *ui = &g_a9clut_ui;
-    if (ui->mode == A9CLUT_UIM_CL_LIST && (ui->selector_status == A9CLUT_SEL_LOADING
+    if (ui->mode == A9CLUT_UIM_CL_LIST && (ui->selector_status == A9CLUT_SEL_LOADING ||
+        ui->selector_status == A9CLUT_SEL_WAIT_WRITE
 #ifdef A9CLUT_NATIVE_SCALARS
-        || ui->selector_status >= A9CLUT_SEL_SAVING
+        || (ui->selector_status >= A9CLUT_SEL_SAVING && ui->selector_status <= A9CLUT_SEL_SAVE_FAILED)
 #endif
         )) return P4L_OK;
     memset(ui, 0, sizeof(*ui));
@@ -261,11 +276,14 @@ int32_t a9clut_ui_open_selector(void) {
     ui->selector_status = A9CLUT_SEL_LOADING;
     ui->scene = A9CLUT_SCENE_CL_LIST;
     __atomic_store_n(&ui->mode, A9CLUT_UIM_CL_LIST, __ATOMIC_RELEASE);
-    if (!selector_from_cache(ui)) {
+    int32_t rc = selector_from_cache(ui);
+    if (rc == P4L_BUSY) {
+        ui->selector_status = A9CLUT_SEL_WAIT_WRITE;
+    } else if (rc != P4L_OK) {
         uint32_t ticket = a9clut_worker_submit(A9CLUT_REQ_METADATA, 0, 0, 0, NULL);
         if (ui->mode == A9CLUT_UIM_CL_LIST && ui->selector_status == A9CLUT_SEL_LOADING) {
             ui->metadata_ticket = ticket;
-            if (!ticket) ui->selector_status = A9CLUT_SEL_FAILED;
+            if (!ticket) ui->selector_status = A9CLUT_SEL_REFUSED;
         } else if (ticket != ui->metadata_ticket) {
             a9clut_metadata_drop_ticket(ticket); /* left while native registration was returning */
         }
@@ -363,15 +381,16 @@ void a9clut_hook_c6_pres_update(void *presenter) {
     view = *(uint8_t **)((uint8_t *)presenter + 0x20);
     if (ui->selector_status != A9CLUT_SEL_READY) {
 #ifdef A9CLUT_NATIVE_SCALARS
-        if (ui->selector_status >= A9CLUT_SEL_SAVING) {
+        if (ui->selector_status >= A9CLUT_SEL_SAVING && ui->selector_status <= A9CLUT_SEL_SAVE_FAILED) {
             const char *text = ui->selector_status == A9CLUT_SEL_SAVING ? "Saving..." :
                 ui->selector_status == A9CLUT_SEL_SAVED ? "Saved. MENU: back" : "Save unconfirmed. Reopen.";
             set_dialog_text(view, 0x108u, text);
             return;
         }
 #endif
-        set_dialog_text(view, 0x108u, ui->selector_status == A9CLUT_SEL_LOADING ?
-                        "Loading looks..." : "Cannot load looks");
+        const char *text = ui->selector_status == A9CLUT_SEL_WAIT_WRITE ? "Storage busy. MENU: back" :
+            ui->selector_status == A9CLUT_SEL_LOADING ? "Loading looks..." : "Cannot load looks";
+        set_dialog_text(view, 0x108u, text);
         return;
     }
     if (ui->focused_slot == P4L_OFF_SLOT) {

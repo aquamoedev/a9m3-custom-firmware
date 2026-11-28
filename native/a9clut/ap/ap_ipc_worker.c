@@ -329,20 +329,6 @@ void a9clut_ui_load_slot_settings(a9clut_ui_state *ui, uint32_t slot) {
     ap_unlock();
 }
 
-int a9clut_selector_read_cache(a9clut_ui_state *ui) {
-    ap_lock();
-    int ready = g_a9clut_ap.initialized &&
-        __atomic_load_n(&g_a9clut_ap.metadata_valid, __ATOMIC_ACQUIRE);
-    if (ready) {
-        ui->focused_slot = ui->saved_slot = g_a9clut_ap.cached_committed_slot;
-        copy_slot_locked(ui, ui->saved_slot);
-        ui->saved_settings = ui->edit_settings;
-        ui->entry_rpc_seq = __atomic_load_n(&g_a9clut_ap.rpc_seq, __ATOMIC_ACQUIRE);
-    }
-    ap_unlock();
-    return ready;
-}
-
 /* Native Sony sequence manager async job (exact layout verified in a9csnd) */
 #define A9CLUT_JOB_MAGIC 0x434C5554u
 
@@ -364,6 +350,28 @@ static uint64_t queued_at, started_at;
 static int is_storage(uint32_t k) {
     return (k >= A9CLUT_REQ_SCAN && k <= A9CLUT_REQ_DELETE) || k == A9CLUT_REQ_IMPORT_EMPTY;
 }
+
+int32_t a9clut_selector_read_cache(a9clut_ui_state *ui) {
+    ap_lock();
+    /* Storage requests cannot be replaced while queued or executing.
+     * Detaching the wait screen does not release the write owner. */
+    uint32_t kind = g_a9clut_ap.pending_req.kind;
+    int32_t rc = P4L_UNCERTAIN;
+    if (owner && (kind == A9CLUT_REQ_IMPORT || kind == A9CLUT_REQ_IMPORT_EMPTY ||
+                  kind == A9CLUT_REQ_DELETE)) {
+        rc = P4L_BUSY;
+    } else if (g_a9clut_ap.initialized &&
+               __atomic_load_n(&g_a9clut_ap.metadata_valid, __ATOMIC_ACQUIRE)) {
+        ui->focused_slot = ui->saved_slot = g_a9clut_ap.cached_committed_slot;
+        copy_slot_locked(ui, ui->saved_slot);
+        ui->saved_settings = ui->edit_settings;
+        ui->entry_rpc_seq = __atomic_load_n(&g_a9clut_ap.rpc_seq, __ATOMIC_ACQUIRE);
+        rc = P4L_OK;
+    }
+    ap_unlock();
+    return rc;
+}
+
 static int32_t run_request(a9clut_worker_req req);
 
 static void record_result(const a9clut_worker_req *req, int32_t rc) {

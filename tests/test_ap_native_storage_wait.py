@@ -8,11 +8,13 @@ import test_a9clut_ap_unicorn as ap
 from test_a9clut_slot_manager import ACTION, CARD, CHAIN, CONFIRM, Manager, ROOT, SAVING, SLOTS
 
 DELALL = 9
+DOWN, OK, MENU = 0x02010003, 0x0201000c, 0x0201000f
 
 
 class Faults(Manager):
     clock_error = sd_read_error = False
     short_write = None
+    pause_index_sync = False
     injected = 0
 
     def __init__(self, args, files):
@@ -57,6 +59,9 @@ class Faults(Manager):
                 mu.reg_write(a.UC_ARM64_REG_X2, 0 if self.injected else n - 1)
                 self.injected += 1
         super()._on_svc(mu, num, data)
+        if nr == 82 and self.pause_index_sync and self.fds[fd]['path'].endswith(('IDX0.BIN', 'IDX1.BIN')):
+            self.pause_index_sync = False
+            mu.emu_stop()
 
     def open_delete_all(self):
         scene = self.scratch + 0xe100
@@ -67,6 +72,31 @@ class Faults(Manager):
 
     def result_header(self, offset):
         return struct.unpack('<I', self.mu.mem_read(self.bias + offset, 4))[0]
+
+    def open_selector(self):
+        self.mu.mem_write(self.cells['clut_native_menu_mid'], struct.pack('<I', 0x5a4))
+        scene = self.scratch + 0xe100
+        self.mu.mem_write(scene, struct.pack('<I', 0xc6))
+        assert self.call('a9clut_hook_menu_route', self.ctrl, scene) == 0x616
+
+    def pause_worker(self):
+        mu, a = self.mu, ap.A64
+        job = self.registered_jobs[-1][1]
+        vt, = struct.unpack('<Q', mu.mem_read(job, 8))
+        execute, = struct.unpack('<Q', mu.mem_read(vt + 16, 8))
+        mu.reg_write(a.UC_ARM64_REG_X0, job)
+        mu.reg_write(a.UC_ARM64_REG_SP, self.stack_top - 0x400)
+        mu.reg_write(a.UC_ARM64_REG_X30, self.ret_sentinel)
+        mu.emu_start(execute, self.ret_sentinel, timeout=60_000_000)
+        assert mu.reg_read(a.UC_ARM64_REG_PC) != self.ret_sentinel
+        self.stack_top -= 0x20000
+        return mu.context_save()
+
+    def resume_worker(self, worker):
+        self.stack_top += 0x20000
+        self.mu.context_restore(worker)
+        self.mu.emu_start(self.mu.reg_read(ap.A64.UC_ARM64_REG_PC), self.ret_sentinel, timeout=60_000_000)
+        assert self.mu.reg_read(ap.A64.UC_ARM64_REG_PC) == self.ret_sentinel
 
 
 def refused_metadata(args, saved):
@@ -145,21 +175,120 @@ def waits_finish(args, saved):
         assert reopened.rows()[0] == 'Look A'
 
 
+def selector_after_slow_delete(args, saved):
+    h = Faults(args, saved)
+    h.open_delete_all()
+    assert h.hook('delall_ok', 6) == 1 and h.word(0) == SAVING
+
+    # Pause the cold delete worker on its first internal read, before it can
+    # publish metadata. The UI times out, but the live job keeps ownership.
+    h.pause_read = True
+    worker = h.pause_worker()
+    assert not h.pause_read
+    h.seconds += 120
+    assert h.hook('delall_wait_tick') == 1 and h.word(0) == DELALL
+    assert h.result_header(0x5701418) == 0x0200ab80  # result unconfirmed
+    assert h.hook('delall_ok', 6) == 1 and h.word(0) == 0  # dismiss result
+
+    h.open_selector()
+    assert h.word(0) == 1 and h.word(12) == 0xffffffff and h.word(128) == 0
+    h.paint()
+    assert h.labels[-1] == 'Storage busy. MENU: back'
+    assert h.word(12) == 0xffffffff and len(h.registered_jobs) == 1
+
+    h.resume_worker(worker)
+    assert ROOT + 'L00.JSON' not in h.internal_fs
+
+    reads = len(h.file_calls)
+    h.paint()
+    assert h.labels[-1] == 'Off', f'completed delete left selector showing {h.labels[-1]!r}'
+    assert h.word(124) == 0 and h.word(12) == 16
+    assert h.key(DOWN) == 1 and h.word(12) == 0
+    assert len(h.file_calls) == reads and len(h.registered_jobs) == 1 and not h.sd_calls
+
+
+def selector_during_warm_write(args, saved, operations=(True, False)):
+    for delete in operations:
+        h = Faults(args, saved)
+        h.open_selector()
+        h.paint()
+        assert h.labels[-1] == 'Loading looks...'
+        h.finish()
+        h.paint()
+        assert h.labels[-1] == 'Off'
+        assert h.key(DOWN) == 1 and h.key(OK) == 1
+        h.finish()
+        h.paint()
+        assert h.labels[-1] == 'Saved. MENU: back'
+        assert h.key(MENU) == 1
+
+        if delete:
+            h.open_delete_all()
+            assert h.hook('delall_ok', 6) == 1 and h.word(0) == SAVING
+        else:
+            h.route()
+            h.choose(1, CARD)
+            h.pick_file(1)
+            assert h.hook('confirm_ok', 7) == 1 and h.word(0) == SAVING
+
+        h.pause_index_sync = True
+        worker = h.pause_worker()
+        assert not h.pause_index_sync
+        h.seconds += 120
+        if delete:
+            assert h.hook('delall_wait_tick') == 1 and h.word(0) == DELALL
+            assert h.hook('delall_ok', 6) == 1 and h.word(0) == 0
+        else:
+            assert h.hook('wait_tick') == 1 and h.word(0) == SLOTS
+            assert h.hook('slot_list_cancel') == 0x616 and h.word(0) == 0
+
+        def activity():
+            return len(h.file_calls), len(h.sd_calls), len(h.registered_jobs)
+
+        before = activity()
+        for cancel in (True, False):  # MENU can leave and reopen while the write owns storage.
+            h.open_selector()
+            h.paint()
+            assert h.word(12) == 0xffffffff, f'{"delete" if delete else "import"} adopted {h.labels[-1]!r}'
+            assert h.labels[-1] == 'Storage busy. MENU: back'
+            assert h.key(DOWN) == h.key(OK) == 1 and h.word(12) == 0xffffffff
+            assert activity() == before
+            if cancel:
+                assert h.key(MENU) == 1 and h.word(0) == 0
+        h.resume_worker(worker)
+
+        before = activity()
+        h.paint()
+        assert h.word(124) == 0
+        assert (h.word(12), h.word(80), h.labels[-1]) == (
+            (16, 0, 'Off') if delete else (0, 3, 'LUT 01: Look A'))
+        assert h.key(DOWN) == 1
+        assert h.word(12) == (0 if delete else 1)
+        h.paint()
+        if not delete:
+            assert h.labels[-1] == 'LUT 02: Look B'
+        assert h.key(MENU) == 1 and h.word(0) == 0 and activity() == before
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--elf', type=Path, help='replay the exact linked AP ELF from the partition build')
     options = parser.parse_args()
     sample = ap.m1.look_v2.encode(ap.m1.make_valid_look(name='Look A'))
+    other = ap.m1.look_v2.encode(ap.m1.make_valid_look(
+        name='Look B', uid='22345678-1234-4234-8234-123456789abc'))
     with tempfile.TemporaryDirectory() as tmp:
         path = options.elf or ap.build_ap_m3_elf(Path(tmp), native_scalars=True, chain_stubs=CHAIN)
         elf = ap.parse_ap_elf(path)
         for bias in (0x10000000, 0x40000000):
-            args = (*elf, bias, {'01.json': sample})
+            args = (*elf, bias, {'01.json': sample, '02.json': other})
             seed = ap.ApUnicornHarness(*args)
             assert seed.request(ap.REQ_SCAN) == seed.request(ap.REQ_IMPORT, 0) == 0
             waits_finish(args, seed.internal_fs)
             refused_metadata(args, seed.internal_fs)
-            print(f'PASS native AP storage waits and refused metadata recovery at {bias:#x}')
+            selector_during_warm_write(args, seed.internal_fs)
+            selector_after_slow_delete(args, seed.internal_fs)
+            print(f'PASS native AP storage waits and selector recovery at {bias:#x}')
 
 
 if __name__ == '__main__':

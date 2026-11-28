@@ -1,7 +1,8 @@
 """Drive one ordinary EVF refresh with the SD/AP/CP look and real native Gamma.
 
 The harness connects source lookup, rebuild/reuse, ready and publish boundaries.
-It supplies ordinary-mode eligibility and holds native input parameters fixed.
+It supplies ordinary-mode eligibility. The cache tests hold native inputs
+fixed; row-switch tests use the two replayed native producer snapshots.
 No camera, display-frame timing, or other ISP blocks are emulated.
 """
 import argparse
