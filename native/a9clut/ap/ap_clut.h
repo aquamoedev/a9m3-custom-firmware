@@ -125,6 +125,9 @@ uint32_t a9clut_worker_submit(uint32_t kind, uint32_t slot, uint32_t cand_or_mas
                               uint32_t card_idx, const p6_settings *st);
 void     a9clut_worker_kick_async(void);
 int32_t  a9clut_worker_step_once(void);
+#ifdef A9CLUT_LIBRARY_ONLY
+int32_t a9clut_library_poll(uint32_t ticket, int32_t *result);
+#endif
 int32_t  a9clut_ap_get_snapshot(p4l_snapshot *out);
 int32_t  a9clut_ap_get_candidates(uint32_t first, uint32_t count,
                                   p4l_candidate *out, uint32_t *total);

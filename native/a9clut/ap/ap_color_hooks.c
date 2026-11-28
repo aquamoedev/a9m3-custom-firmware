@@ -20,6 +20,9 @@ void a9clut_hook_leaf_402f(uint32_t *style_ptr, void *out_status) {
 }
 
 void a9clut_hook_capture_cmd(void *a0, void *a1) {
+#ifdef A9CLUT_LIBRARY_ONLY
+    clut_orig_capture_cmd(a0, a1); return;
+#endif
     a9clut_ap_state *st = a9clut_ap_get_state();
     uint32_t marker = __atomic_load_n(&st->active_marker, __ATOMIC_ACQUIRE);
     if (a9clut_is_custom_marker(marker) && !__atomic_load_n(&st->cp_synced, __ATOMIC_ACQUIRE)) {
@@ -32,6 +35,9 @@ void a9clut_hook_capture_cmd(void *a0, void *a1) {
 }
 
 void a9clut_hook_power_resume(void) {
+#ifdef A9CLUT_LIBRARY_ONLY
+    return;
+#endif
     a9clut_ap_state *st = a9clut_ap_get_state();
     if (!st->initialized) {
         if (a9clut_ap_backend_init() != P4L_OK) return;

@@ -250,21 +250,32 @@ def write_chain_ld(csnd_syms: dict[str, int], chain_ld: Path) -> None:
     chain_ld.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
-def compile_a9clut_ap(chain_ld: Path | None = None) -> tuple[Path, dict[str, int]]:
+def compile_a9clut_ap(chain_ld: Path | None = None, *, library_only: bool = False) -> tuple[Path, dict[str, int]]:
     srcs = [
         CLUT_DIR / "common" / "p4_json.c",
         CLUT_DIR / "common" / "p4_library.c",
         CLUT_DIR / "common" / "lut_cache.c",
         CLUT_DIR / "common" / "p6_blend.c",
         CLUT_DIR / "ap" / "ap_sd_ports.c",
-        CLUT_DIR / "ap" / "ap_ipc_worker.c",
+        CLUT_DIR / "ap" / ("ap_library_worker.c" if library_only else "ap_ipc_worker.c"),
         CLUT_DIR / "ap" / "ap_color_hooks.c",
         CLUT_DIR / "ap" / "ap_menu_tables.c",
         CLUT_DIR / "ap" / "ap_ui_dispatch.c",
         CLUT_DIR / "ap" / "ap_control_hooks.S",
     ]
-    out_elf = CLUT_DIR / "ap" / "a9clut_ap.elf"
-    ld_args = [f"-Wl,-T,{CLUT_DIR / 'ap' / 'ap_layout.ld'}"]
+    out_elf = CLUT_DIR / "ap" / ("a9clut_library.elf" if library_only else "a9clut_ap.elf")
+    script = CLUT_DIR / "ap" / "ap_layout.ld"
+    if library_only:
+        # EXTERN roots for the full transport must not introduce undefined symbols.
+        text = script.read_text(encoding="utf-8")
+        for name in ("ipc_ping", "ipc_upload", "ipc_select", "ipc_off"):
+            text = text.replace(f"    a9clut_ap_{name}\n", "")
+        for name in ("kick_async", "step_once"):
+            text = text.replace(f"    a9clut_worker_{name}\n", "")
+        script = HERE / "build" / "ap-library" / "layout.ld"
+        script.parent.mkdir(parents=True, exist_ok=True)
+        script.write_text(text, encoding="utf-8")
+    ld_args = [f"-Wl,-T,{script}"]
     if chain_ld is not None:
         ld_args.append(str(chain_ld))
 
@@ -277,6 +288,7 @@ def compile_a9clut_ap(chain_ld: Path | None = None) -> tuple[Path, dict[str, int
         "-Wall", "-Wextra", "-Werror",
         f"-I{CLUT_DIR / 'common'}",
         f"-I{CLUT_DIR / 'ap'}",
+        *(["-DA9CLUT_LIBRARY_ONLY=1", "-Wl,--no-undefined"] if library_only else []),
         *ld_args,
         "-Wl,-z,max-page-size=0x1000",
         "-Wl,--gc-sections", "-Wl,-Bsymbolic",
@@ -471,7 +483,7 @@ def extract_module_blobs(
 def patch_appfw_combined(
     csnd_elf: Path, csnd_syms: dict[str, int],
     clut_elf: Path, clut_syms: dict[str, int],
-    out_so: Path,
+    out_so: Path, *, library_only: bool = False,
 ) -> dict:
     stock = STOCK_APPFW.read_bytes()
     sha_in = hashlib.sha256(stock).hexdigest()
@@ -565,6 +577,11 @@ def patch_appfw_combined(
         (0x1EC4598, clut_syms["a9clut_tramp_c6_pres"],              True),
         (0x1EC4F34, clut_syms["a9clut_tramp_c7_pres"],              True),
     ]
+    if library_only:
+        # Preserve the stock color, capture, PCM and Creative Look paths.
+        omit = {0x32C9994, 0x32C79D4, 0x1903C84, 0x1F60FBC, 0x1F61A4C,
+                0x1F61B94, 0x1EC4598, 0x1EC4F34}
+        text_hooks = [h for h in text_hooks if h[0] not in omit]
     for site, target, is_bl in text_hooks:
         out[site:site + 4] = encode_arm64_b(site, target, is_bl)
 
@@ -648,6 +665,10 @@ def patch_appfw_combined(
         0x52741E0: csnd_syms["a9_aux_act_aux1"],
     }
 
+    if library_only:
+        rela_updates[0x5494AA8] = csnd_syms["a9_hook_snd_init_worker"]
+        rela_updates[0x5459268] = csnd_syms["a9_hook_sequence_power_on"]
+        del rela_updates[0x5435C60], rela_updates[0x5435CC8]
     updated_seen = set()
     rel_count = STOCK_RELA_SZ // 24
     rel_tail_off = STOCK_RELA_OFF + STOCK_RELACOUNT * 24

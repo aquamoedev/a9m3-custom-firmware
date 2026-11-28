@@ -116,6 +116,9 @@ uint32_t a9clut_menu_not_blocked(void)  { return 0u; }
 /* Getter for 0x5A4 (0 = Off, 1..16 = Slot 0..15). Reads lock-free atomic cache so
  * GUI never hits P4L_BUSY while background worker executes IPC/SD I/O! */
 uint32_t a9clut_menu_select_getter(void) {
+#ifdef A9CLUT_LIBRARY_ONLY
+    return 0;
+#endif
     a9clut_ap_state *st = a9clut_ap_get_state();
     if (!__atomic_load_n(&st->initialized, __ATOMIC_ACQUIRE)) {
         (void)a9clut_ap_backend_init();
@@ -129,6 +132,9 @@ uint32_t a9clut_menu_select_getter(void) {
 }
 
 void a9clut_menu_select_setter(uint32_t val) {
+#ifdef A9CLUT_LIBRARY_ONLY
+    (void)val; return;
+#endif
     a9clut_ap_state *ap = a9clut_ap_get_state();
     if (a9clut_ap_backend_init() != P4L_OK) return;
     uint32_t mask = __atomic_load_n(&ap->cached_mask, __ATOMIC_ACQUIRE);
@@ -328,6 +334,12 @@ a9clut_subpage_rec_t a9clut_manage_subpage = {
     .flags38     = { 0x0001000100010000ULL, 0x0001000100000000ULL,
                      0x0001000000010001ULL, 0x0001000000000001ULL },
     .one58       = 1u,
+#ifdef A9CLUT_LIBRARY_ONLY
+    .row_count = 2u,
+    .flags60 = 0x2000000120000001ULL,
+    .row0_key = A9CLUT_MENU_IMPORT_EDIT, .row0_desc = (uintptr_t)&a9clut_import_edit_leaf,
+    .row1_key = A9CLUT_MENU_DELETE_ALL, .row1_desc = (uintptr_t)&a9clut_delete_all_leaf,
+#else
     .row_count   = 3u,
     .flags60     = 0x2000000120000001ULL,
     .row0_key    = A9CLUT_MENU_SELECT_LOOK,
@@ -336,6 +348,7 @@ a9clut_subpage_rec_t a9clut_manage_subpage = {
     .row1_desc   = (uintptr_t)&a9clut_import_edit_leaf,
     .row2_key    = A9CLUT_MENU_DELETE_ALL,
     .row2_desc   = (uintptr_t)&a9clut_delete_all_leaf,
+#endif
 };
 
 #define CLUT_PROF_ENTRY(mid) \
