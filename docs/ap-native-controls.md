@@ -2,16 +2,19 @@
 
 此分区恢复「照片原生微调 → 选择/微调色彩」，保留自定义快门声。100% 使用 A7M4 JSON 的八项默认值加本槽微调，并限制在原生范围内。降低强度会把这八项值拉向 A9M3 的出厂 ST 值。它不把配方的曲线、系数、矩阵或网格送进主 JPEG 或普通 EVF。
 
-当前候选适用于 **ILCE-9M3 4.00 的 `nflasha15` 分区**，未刷入真机。构建源码提交为 `ce21f9b92b075dfa6e4ea7cbc1e8996171a32cc8`。
+当前候选适用于 **ILCE-9M3 4.00 的 `nflasha15` 分区**，未刷入真机。构建源码提交为 `f654e91b9832a437ddf0bfc374264fda84e120e4`。
 
 | 本地文件 | 字节数 | SHA-256（Windows 独立复算，与打包清单一致） |
 | --- | ---: | --- |
-| [当前原生微调分区镜像（十档强度）](../output/native-still-controls/ce21f9b/nflasha15_native_controls.bin) | 847249408 | `2aeb617a48acecbed5fe046fbda7c57fdcdc0fe7a24f65fb471d6810ec0f72c4` |
+| [当前：导入槽位 Busy 恢复、十档原生微调](../output/native-still-controls/f654e91/nflasha15_native_controls.bin) | 847249408 | `069f6c736e9cd8ae11d7e84fd05d2dbcaa958a9a7e87d5780a833b39bdd254b5` |
+| [上一版：十档原生微调](../output/native-still-controls/ce21f9b/nflasha15_native_controls.bin) | 847249408 | `2aeb617a48acecbed5fe046fbda7c57fdcdc0fe7a24f65fb471d6810ec0f72c4` |
 | [上一版：八项微调，强度仅保存](../output/native-still-controls/ddb965b/nflasha15_native_controls.bin) | 847249408 | `60895230a9fbc5e9da68c0f17e494c3bb0dc7511a50bb98355372e41daa75b14` |
 | [先前的八项候选，未经真机验证](../output/native-still-controls/d1102e6c6/nflasha15_native_controls.bin) | 847249408 | `716faaf9e345ca73c060b55c39eb7e11d72b4d818548fa858466abd24f47a2ad` |
 | [此前已验证正常的基线副本](../output/a9m3-ap-library/nflasha15_ap_library.bin) | 847249408 | `e422f4ba456285a5a9de74b0190af6b98876e2ae80b3821c23bedf8b18b6423b` |
 
-成品通过只读文件系统检查（`e2fsck -fn` 返回 0）。从成品重新提取的 AP 程序及全部 68 个菜单资源均匹配；见[分区清单](../output/native-still-controls/ce21f9b/partition.json)和[验证记录](../output/native-still-controls/ce21f9b/verification.json)。独立复算分区 SHA-256 一致。生产用 AP 在两个加载地址运行菜单回放；从原 ACROS 文件开始，逐档保存调整，用原厂指令实写并核对全部八个字节。
+成品通过只读文件系统检查（`e2fsck -fn` 返回 0）。从成品重新提取的 AP 程序及全部 68 个菜单资源均匹配；见[分区清单](../output/native-still-controls/f654e91/partition.json)和[验证记录](../output/native-still-controls/f654e91/verification.json)。Windows 独立复算分区 SHA-256 一致。归档的测试 ELF 与分区内 AP 的代码、常量、菜单数据、初始内存和 82 项数据重定位一致。该 ELF 在两个加载地址运行菜单回放；从原 ACROS 文件开始，逐档保存调整，用原厂指令实写并核对全部八个字节。
+
+旧版成品能复现：打开 SD 槽位管理页时已有后台任务占用工作器，读槽位被拒；原任务成功结束后仍显示 `(Busy)`。新版刷新时重新读取已有内存快照；尚无快照时，可以按 OK 重新申请读取。刷新本身不排队，不将未经确认的槽当成空槽。模拟 SD 读错、写入无进展、后台管理器缺失、删除任务未调度均可退出各自的等待页，重新打开后原记录符合预期。没有在这些测试中复现用户报告的机内“删除全部”卡住，不能把它标成已修复。
 
 **新增行为**：10% 至 100% 逐档影响八项原生微调，以 (0,0,0,0,0,4,3,1) 为固定出厂端，先限制作者值加用户微调后的强端，再插值取整。编辑页显示强端，保存的微调不会被低强度覆盖。现有 32 个公开配方的八项默认值均为出厂 ST，如未编辑，它们在本版的八项输出完全相同。A7M4 自定义 P6 的具体取整函数不在现有工程，未声称逐位等价。
 
