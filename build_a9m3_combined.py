@@ -990,7 +990,7 @@ def patch_uxc_bank(raw: bytes, is_zh: bool) -> bytes:
     return bytes(hdr) + idx_bytes + bytes(body)
 
 
-def patch_all_uxc(out_app_dir: Path) -> int:
+def patch_all_uxc(out_app_dir: Path, *, expected_hashes: dict[str, str] | None = None) -> int:
     out_app_dir.mkdir(parents=True, exist_ok=True)
     count = 0
     for src in sorted(STOCK_APP_DIR.glob("string_*_*.uxc")):
@@ -998,9 +998,32 @@ def patch_all_uxc(out_app_dir: Path) -> int:
         if not (name.endswith("_horizontal.uxc") or name.endswith("_vertical.uxc")):
             continue
         is_zh = ("simplifiedchinese" in name) or ("traditionalchinese" in name)
-        (out_app_dir / name).write_bytes(patch_uxc_bank(src.read_bytes(), is_zh))
+        payload = patch_uxc_bank(src.read_bytes(), is_zh)
+        if expected_hashes is not None:
+            expected_hashes[name] = hashlib.sha256(payload).hexdigest()
+        (out_app_dir / name).write_bytes(payload)
         count += 1
     return count
+
+
+def verify_component_files(out_dir: Path, manifest: dict) -> None:
+    # Compare disk content with hashes computed from the in-memory build.
+    for field, rel in (("appFw", "lib/appFw.so"), ("cpapp", "cp/cpapp-b.bin")):
+        path = out_dir / rel
+        info = manifest[field]
+        with path.open("rb") as src:
+            if path.stat().st_size != info["bytes_out"] or hashlib.file_digest(src, "sha256").hexdigest() != info["sha256_out"]:
+                raise ValueError(f"component readback differs: {rel}")
+    resources = manifest["uxc_sha256"]
+    directory = out_dir / "share/app"
+    actual = {p.name for p in directory.glob("*.uxc")}
+    horizontal = {n.removesuffix("_horizontal.uxc") for n in actual if n.endswith("_horizontal.uxc")}
+    vertical = {n.removesuffix("_vertical.uxc") for n in actual if n.endswith("_vertical.uxc")}
+    if actual != set(resources) or len(actual) != 68 or horizontal != vertical or len(horizontal) != 34:
+        raise ValueError("expected a horizontal and vertical resource for each of 34 languages")
+    for name, expected in resources.items():
+        if hashlib.sha256((directory / name).read_bytes()).hexdigest() != expected:
+            raise ValueError(f"language resource readback differs: {name}")
 
 
 def build_all(out_dir: Path | None = None) -> dict:
@@ -1024,12 +1047,9 @@ def build_all(out_dir: Path | None = None) -> dict:
         clut_cp_elf, clut_cp_syms,
         out_dir / "cp" / "cpapp-b.bin",
     )
-    uxc_count = patch_all_uxc(out_dir / "share" / "app")
+    resources: dict[str, str] = {}
+    uxc_count = patch_all_uxc(out_dir / "share" / "app", expected_hashes=resources)
 
-    if uxc_count != 68:
-        raise ValueError(f"expected 68 language resources, got {uxc_count}")
-    resources = {p.name: hashlib.sha256(p.read_bytes()).hexdigest()
-                 for p in sorted((out_dir / "share/app").glob("*.uxc"))}
     manifest = {
         "target": "ILCE-9M3 4.00",
         "profile": "research-components: photo looks and shutter sounds",
@@ -1047,6 +1067,7 @@ def build_all(out_dir: Path | None = None) -> dict:
             for sid, zh, en in UXC_STRINGS_CLUT
         ],
     }
+    verify_component_files(out_dir, manifest)
     (out_dir / "build-manifest.json").write_text(
         json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8"
     )
