@@ -1,0 +1,41 @@
+/* Sony A9M3 (4.00) CP Custom LUT Linker Script (ARMv7-A / Thumb-2)
+ * Zero overlap with a9csnd CP hooks (0x00D006A4..0x00D02724).
+ */
+MEMORY {
+    SLACK   (rx)  : ORIGIN = 0x00CCB840, LENGTH = 0x000007C0 /* 1,984 B stock RX slack */
+    CLUT_RW (rwx) : ORIGIN = 0x0010A000, LENGTH = 0x00006000 /* 24 KiB RW mapped at boot */
+    CLUT_RX (rx)  : ORIGIN = 0x00110000, LENGTH = 0x00018000 /* 96 KiB RX mapped at boot */
+}
+
+SECTIONS {
+    .slack : {
+        KEEP(*(.slack*))
+    } > SLACK
+
+    .text : {
+        KEEP(*(.text.gates))
+        KEEP(*(.text.a9clut_cp_cap_pin))
+        KEEP(*(.text.a9clut_cp_cap_unpin))
+        *(.text*)
+        *(.rodata*)
+    } > CLUT_RX
+
+    .data : {
+        *(.data*)
+    } > CLUT_RW
+
+    .bss (NOLOAD) : {
+        __a9clut_bss_start = .;
+        *(.bss*)
+        *(COMMON)
+        __a9clut_bss_end = .;
+    } > CLUT_RW
+
+    /DISCARD/ : {
+        *(.ARM.exidx*)
+        *(.ARM.extab*)
+        *(.comment)
+        *(.note*)
+        *(.eh_frame*)
+    }
+}

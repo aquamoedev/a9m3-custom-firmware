@@ -1,0 +1,526 @@
+"""M3 Offline AArch64 Unicorn Replay Test Suite for a9clut AP Backend & IPC Worker:
+  1. Compiles & links a9clut_ap_m3.elf as AArch64 PIC (-shared -nostdlib -Wl,-Bsymbolic),
+     verifies ZERO relocations in RX, ZERO non-empty .got, fits strictly inside
+     0x095B0000..0x095E0000 RX & 0x095E0000..0x095F0000 RW.
+  2. Replays the EXACT linked binary at TWO DISTINCT ELF load biases (ASLR PIC proof!):
+       bias_A = 0x10000000, bias_B = 0x40000000
+     with full Linux AArch64 SVC #0 filesystem emulation (/setting/clut/looks/)
+     AND Sony Fsys_* SD emulation AND live CP RPC emulation (0x90030001 / 0x41F0)!
+  3. Verifies end-to-end AP flow in real AArch64 machine code:
+     - a9clut_get_aslr_base() returns exact load bias at both biases;
+     - Boot init + empty recovery -> SD scan (2 valid JSONs) -> Import slot 0
+       (creates L00.JSON + C00.BIN + IDX0.BIN via SVC #0!);
+     - Preview slot 0 (uploads chunks -> CP ACK -> sets marker 0xC0) ->
+       Leaf 0x402F hook injects 0xC0;
+     - Re-preview identical slot 0 + settings -> CP bank cache HIT (uses fast
+       A9CLUT_OP_SELECT with ZERO chunk re-upload!);
+     - Commit slot 0 (strength=70%, delta[0]=+2) -> Power quiesce -> Power resume
+       -> automatically restores & re-uploads committed slot 0 from C00.BIN cache!
+     - Delete slot 0 -> transitions cleanly to OFF -> Leaf 0x402F passes stock through!
+"""
+import struct
+import subprocess
+import sys
+import tempfile
+import zlib
+from pathlib import Path
+
+from elftools.elf.elffile import ELFFile
+import unicorn as uc
+from unicorn import arm64_const as A64
+
+ROOT = Path(__file__).resolve().parent.parent
+AP_DIR = ROOT / "native" / "a9clut" / "ap"
+COMMON = ROOT / "native" / "a9clut" / "common"
+
+sys.path.insert(0, str(ROOT / "tests"))
+import test_a9clut_host as m1
+
+R_AARCH64_RELATIVE = 0x403
+A9CLUT_IPC_API_ID = 0x41F0
+A9CLUT_RPC_MAGIC = 0x41394C54
+OP_PING, OP_BEGIN, OP_WRITE, OP_COMMIT, OP_SELECT, OP_OFF, OP_ABORT, OP_STATUS = 1, 2, 3, 4, 5, 6, 7, 9
+REQ_BOOT_RESTORE, REQ_PREVIEW, REQ_COMMIT, REQ_OFF, REQ_SCAN, REQ_IMPORT, REQ_DELETE, REQ_QUIESCE = 1, 2, 3, 4, 5, 6, 7, 8
+
+
+def build_ap_m3_elf(tmpdir: Path) -> Path:
+    srcs = [
+        AP_DIR / "ap_control_hooks.S",
+        AP_DIR / "ap_sd_ports.c",
+        AP_DIR / "ap_ipc_worker.c",
+        AP_DIR / "ap_color_hooks.c",
+        AP_DIR / "ap_menu_tables.c",
+        AP_DIR / "ap_ui_dispatch.c",
+        COMMON / "p4_json.c",
+        COMMON / "p4_library.c",
+        COMMON / "lut_cache.c",
+        COMMON / "p6_blend.c",
+    ]
+    out_elf = tmpdir / "a9clut_ap_m3.elf"
+    cmd = [
+        sys.executable, "-m", "ziglang", "cc",
+        "-target", "aarch64-linux-musl",
+        "-fPIC", "-fvisibility=hidden", "-O2",
+        "-ffreestanding", "-fno-builtin", "-fno-stack-protector",
+        "-Wall", "-Wextra", "-Werror", "-std=c11",
+        f"-I{COMMON}", f"-I{AP_DIR}",
+        f"-Wl,-T,{AP_DIR / 'ap_layout.ld'}",
+        "-Wl,-z,max-page-size=0x1000",
+        "-Wl,-Bsymbolic", "-shared", "-nostdlib",
+        "-o", str(out_elf),
+        *[str(s) for s in srcs],
+    ]
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    if r.returncode != 0:
+        raise RuntimeError(f"AP zig cc failed:\n{r.stderr}\n{r.stdout}")
+    return out_elf
+
+
+def parse_ap_elf(elf_path: Path):
+    syms = {}
+    secs = {}
+    relocs = []
+    with open(elf_path, "rb") as f:
+        ef = ELFFile(f)
+        got = ef.get_section_by_name(".got")
+        if got and got["sh_size"] > 0:
+            rela_dbg = ef.get_section_by_name(".rela.dyn")
+            print("DEBUG .got:", hex(got["sh_addr"]), got["sh_size"], got.data().hex())
+            if rela_dbg:
+                for r in rela_dbg.iter_relocations():
+                    print("  RELA:", hex(r["r_offset"]), r["r_info_type"], hex(r["r_addend"]))
+            raise AssertionError(f"Unexpected non-empty .got: {got['sh_size']}")
+        rela = ef.get_section_by_name(".rela.dyn")
+        if rela:
+            for r in rela.iter_relocations():
+                assert r["r_info_type"] == R_AARCH64_RELATIVE, f"Bad reloc type: {r['r_info_type']}"
+                assert r["r_offset"] >= 0x095E0000, f"RX relocation forbidden: {r['r_offset']:#x}"
+                relocs.append((r["r_offset"], r["r_addend"]))
+        for nm in (".text", ".rodata", ".clut_rw", ".data.rel.ro", ".data", ".bss"):
+            s = ef.get_section_by_name(nm)
+            if s:
+                secs[nm] = (s["sh_addr"], s["sh_size"], s.data() if nm != ".bss" else b"")
+        for sym in ef.get_section_by_name(".symtab").iter_symbols():
+            if sym.name:
+                syms[sym.name] = sym["st_value"]
+    rx_sz = sum(secs[n][1] for n in (".text", ".rodata") if n in secs)
+    rw_sz = sum(secs[n][1] for n in (".clut_rw", ".data.rel.ro", ".data", ".bss") if n in secs)
+    assert rx_sz <= 0x30000 and rw_sz <= 0x10000
+    print(f"[PASS] Linked a9clut_ap_m3.elf (PIC, 0 .got, 0 RX relocs, {len(relocs)} RW relocs): RX={rx_sz} B, RW={rw_sz} B")
+    return secs, syms, relocs
+
+
+class ApUnicornHarness:
+    def __init__(self, secs, syms, relocs, bias, sd_files):
+        self.bias = bias
+        self.syms = syms
+        self.sd_files = dict(sd_files)
+        self.internal_fs = {}
+        self.fds = {}
+        self.next_fd = 10
+        self.fsys_handles = {}
+        self.next_fsys = 1
+        self.find_list = []
+        self.find_idx = 0
+
+        # Simulated CP RPC state
+        self.rpc_log = []
+        self.cp_stage = bytearray()
+        self.cp_total = 0
+        self.cp_bank_gen = {}
+        self.cp_next_bank = 0
+        self.cp_active_marker = 0
+        self.leaf_402f_seen = []
+        self.capture_seen = 0
+        self.mock_manager = 0
+        self.registered_jobs = []
+        self.base_construct_cnt = 0
+        self.base_destroy_cnt = 0
+        self.sized_delete_cnt = 0
+
+        self.mu = uc.Uc(uc.UC_ARCH_ARM64, uc.UC_MODE_ARM)
+        # Map stub pages, AP RX/RW at load bias, stack, heap, scratch
+        self.mu.mem_map(bias + 0x017B0000, 0x00020000)  # PLT stubs
+        self.mu.mem_map(bias + 0x02840000, 0x00020000)  # media_get stub
+        self.mu.mem_map(bias + 0x02EF0000, 0x00020000)  # sequence base ctor/dtor/empty
+        self.mu.mem_map(bias + 0x02FD0000, 0x00010000)  # sequence manager_get
+        self.mu.mem_map(bias + 0x03070000, 0x00010000)  # sequence register
+        self.mu.mem_map(bias + 0x03320000, 0x00020000)  # infra_cmd / leaf_402f / capture
+        self.mu.mem_map(bias + 0x03450000, 0x00010000)  # Fsys_* stubs
+        self.mu.mem_map(bias + 0x095B0000, 0x00040000)  # CLUT RX + CLUT RW
+        self.stack_top = bias + 0x0A000000
+        self.mu.mem_map(self.stack_top - 0x40000, 0x40000)
+        self.heap_ptr = bias + 0x0B000000
+        self.mu.mem_map(self.heap_ptr, 0x00800000)  # 8 MiB heap
+        self.scratch = bias + 0x0C000000
+        self.mu.mem_map(self.scratch, 0x00040000)
+        self.ret_sentinel = bias + 0x0D000000
+        self.mu.mem_map(self.ret_sentinel, 0x10000)
+
+        # Load sections at bias + vaddr
+        for nm in (".text", ".rodata", ".clut_rw", ".data.rel.ro", ".data"):
+            if nm in secs:
+                va, _sz, data = secs[nm]
+                if data:
+                    self.mu.mem_write(bias + va, data)
+        # Apply R_AARCH64_RELATIVE relocations at bias!
+        for r_off, r_add in relocs:
+            self.mu.mem_write(bias + r_off, struct.pack("<Q", bias + r_add))
+
+        # Media row buffer (card 0 ready at E:)
+        self.media_va = self.scratch + 0x1000
+        row = bytearray(224)
+        row[0x19] = ord("E")
+        struct.pack_into("<I", row, 0x1C, 3)
+        self.mu.mem_write(self.media_va, bytes(row))
+
+        # Place `ret` (c0 03 5f d6) at every stock stub VA + hook them
+        ret_insn = bytes.fromhex("c0035fd6")
+        self.stubs = {
+            bias + 0x017BB250: "malloc",
+            bias + 0x017BD4B0: "free",
+            bias + 0x017BC730: "usleep",
+            bias + 0x017BC900: "sized_delete",
+            bias + 0x02848FE4: "media_get",
+            bias + 0x02FD18F4: "manager_get",
+            bias + 0x02F01250: "base_construct",
+            bias + 0x02EFFD20: "base_destroy",
+            bias + 0x02EFFA18: "empty_cancel",
+            bias + 0x02EFFA1C: "empty_finish",
+            bias + 0x0307E230: "native_register",
+            bias + 0x034559F4: "find_first",
+            bias + 0x03455A24: "find_next",
+            bias + 0x0345594C: "fsys_open",
+            bias + 0x03455980: "fsys_read",
+            bias + 0x0345596C: "fsys_close",
+            bias + 0x033258D0: "exec_infra_cmd",
+            bias + 0x03332244: "orig_leaf_402f",
+            bias + 0x03325BF0: "orig_capture_cmd",
+        }
+        for va in self.stubs:
+            self.mu.mem_write(va, ret_insn)
+
+        self.mu.hook_add(uc.UC_HOOK_CODE, self._on_code)
+        self.mu.hook_add(uc.UC_HOOK_INTR, self._on_svc)
+
+    def _read_cstr(self, addr, maxlen=256):
+        data = bytes(self.mu.mem_read(addr, maxlen))
+        nul = data.find(b"\x00")
+        return data[:nul].decode("utf-8", "replace") if nul >= 0 else data.decode("utf-8", "replace")
+
+    def _on_svc(self, mu, _intno, _ud):
+        nr = mu.reg_read(A64.UC_ARM64_REG_X8)
+        x0 = mu.reg_read(A64.UC_ARM64_REG_X0)
+        x1 = mu.reg_read(A64.UC_ARM64_REG_X1)
+        x2 = mu.reg_read(A64.UC_ARM64_REG_X2)
+        if nr == 34:  # mkdirat
+            mu.reg_write(A64.UC_ARM64_REG_X0, 0)
+        elif nr == 35:  # unlinkat
+            path = self._read_cstr(x1)
+            self.internal_fs.pop(path, None)
+            mu.reg_write(A64.UC_ARM64_REG_X0, 0)
+        elif nr == 56:  # openat
+            path = self._read_cstr(x1)
+            flags = x2
+            if flags & 0o40000:  # O_DIRECTORY
+                fd = self.next_fd; self.next_fd += 1
+                self.fds[fd] = {"path": path, "dir": True, "buf": bytearray(), "pos": 0, "write": False}
+                mu.reg_write(A64.UC_ARM64_REG_X0, fd)
+            elif (flags & 3) == 0:  # O_RDONLY
+                if path not in self.internal_fs:
+                    mu.reg_write(A64.UC_ARM64_REG_X0, (-2) & 0xFFFFFFFFFFFFFFFF)
+                else:
+                    fd = self.next_fd; self.next_fd += 1
+                    self.fds[fd] = {"path": path, "dir": False, "buf": bytearray(self.internal_fs[path]), "pos": 0, "write": False}
+                    mu.reg_write(A64.UC_ARM64_REG_X0, fd)
+            else:
+                if (flags & 0o200) and path in self.internal_fs:  # O_EXCL
+                    mu.reg_write(A64.UC_ARM64_REG_X0, (-17) & 0xFFFFFFFFFFFFFFFF)
+                else:
+                    fd = self.next_fd; self.next_fd += 1
+                    self.fds[fd] = {"path": path, "dir": False, "buf": bytearray(), "pos": 0, "write": True}
+                    mu.reg_write(A64.UC_ARM64_REG_X0, fd)
+        elif nr == 57:  # close
+            st = self.fds.pop(x0, None)
+            if st and st["write"]:
+                self.internal_fs[st["path"]] = bytes(st["buf"])
+            mu.reg_write(A64.UC_ARM64_REG_X0, 0)
+        elif nr == 63:  # read
+            st = self.fds.get(x0)
+            if not st:
+                mu.reg_write(A64.UC_ARM64_REG_X0, (-9) & 0xFFFFFFFFFFFFFFFF)
+            else:
+                rem = len(st["buf"]) - st["pos"]
+                take = min(x2, rem)
+                if take:
+                    mu.mem_write(x1, bytes(st["buf"][st["pos"]:st["pos"] + take]))
+                    st["pos"] += take
+                mu.reg_write(A64.UC_ARM64_REG_X0, take)
+        elif nr == 64:  # write
+            st = self.fds.get(x0)
+            if not st or not st["write"]:
+                mu.reg_write(A64.UC_ARM64_REG_X0, (-9) & 0xFFFFFFFFFFFFFFFF)
+            else:
+                st["buf"].extend(mu.mem_read(x1, x2))
+                mu.reg_write(A64.UC_ARM64_REG_X0, x2)
+        elif nr == 82:  # fsync
+            st = self.fds.get(x0)
+            if st and st["write"]:
+                self.internal_fs[st["path"]] = bytes(st["buf"])
+            mu.reg_write(A64.UC_ARM64_REG_X0, 0)
+        else:
+            raise RuntimeError(f"Unhandled AArch64 syscall nr={nr}")
+
+    def _fill_fileinfo(self, fi_va, fname):
+        name_va = fi_va + 0x100
+        nb = fname.encode("utf-8") + b"\x00"
+        self.mu.mem_write(name_va, nb)
+        self.mu.mem_write(fi_va, struct.pack("<QQ", name_va, len(self.sd_files[fname])))
+        self.mu.mem_write(fi_va + 0x26, bytes([0]))  # regular file
+
+    def _on_code(self, mu, addr, _sz, _ud):
+        if addr not in self.stubs:
+            return
+        nm = self.stubs[addr]
+        if nm == "malloc":
+            sz = (mu.reg_read(A64.UC_ARM64_REG_X0) + 15) & ~15
+            p = self.heap_ptr
+            self.heap_ptr += sz
+            mu.reg_write(A64.UC_ARM64_REG_X0, p)
+        elif nm in ("free", "usleep", "empty_cancel", "empty_finish"):
+            mu.reg_write(A64.UC_ARM64_REG_X0, 0)
+        elif nm == "manager_get":
+            mu.reg_write(A64.UC_ARM64_REG_X0, self.mock_manager)
+        elif nm == "base_construct":
+            self.base_construct_cnt += 1
+        elif nm == "base_destroy":
+            self.base_destroy_cnt += 1
+        elif nm == "sized_delete":
+            self.sized_delete_cnt += 1
+        elif nm == "native_register":
+            self.registered_jobs.append((
+                mu.reg_read(A64.UC_ARM64_REG_X0),
+                mu.reg_read(A64.UC_ARM64_REG_X1),
+                mu.reg_read(A64.UC_ARM64_REG_X2) & 0xFFFFFFFF,
+                mu.reg_read(A64.UC_ARM64_REG_X3) & 0xFFFFFFFF,
+                mu.reg_read(A64.UC_ARM64_REG_X4) & 0xFFFFFFFF,
+            ))
+        elif nm == "media_get":
+            mu.reg_write(A64.UC_ARM64_REG_X0, self.media_va)
+        elif nm == "find_first":
+            fi = mu.reg_read(A64.UC_ARM64_REG_X1)
+            self.find_list = sorted(self.sd_files.keys())
+            self.find_idx = 0
+            if not self.find_list:
+                mu.reg_write(A64.UC_ARM64_REG_X0, 4)
+            else:
+                self._fill_fileinfo(fi, self.find_list[0])
+                self.find_idx = 1
+                mu.reg_write(A64.UC_ARM64_REG_X0, 0)
+        elif nm == "find_next":
+            fi = mu.reg_read(A64.UC_ARM64_REG_X0)
+            if self.find_idx >= len(self.find_list):
+                mu.reg_write(A64.UC_ARM64_REG_X0, 4)
+            else:
+                self._fill_fileinfo(fi, self.find_list[self.find_idx])
+                self.find_idx += 1
+                mu.reg_write(A64.UC_ARM64_REG_X0, 0)
+        elif nm == "fsys_open":
+            path = self._read_cstr(mu.reg_read(A64.UC_ARM64_REG_X0))
+            out_p = mu.reg_read(A64.UC_ARM64_REG_X2)
+            fname = path.split("/")[-1]
+            if fname not in self.sd_files:
+                mu.reg_write(A64.UC_ARM64_REG_X0, 1)
+            else:
+                h = self.next_fsys; self.next_fsys += 1
+                self.fsys_handles[h] = {"data": self.sd_files[fname], "pos": 0}
+                mu.mem_write(out_p, struct.pack("<Q", h))
+                mu.reg_write(A64.UC_ARM64_REG_X0, 0)
+        elif nm == "fsys_read":
+            h = mu.reg_read(A64.UC_ARM64_REG_X0)
+            dst = mu.reg_read(A64.UC_ARM64_REG_X1)
+            cap = mu.reg_read(A64.UC_ARM64_REG_X2)
+            got_p = mu.reg_read(A64.UC_ARM64_REG_X3)
+            st = self.fsys_handles.get(h)
+            if not st:
+                mu.reg_write(A64.UC_ARM64_REG_X0, 1)
+            else:
+                rem = len(st["data"]) - st["pos"]
+                take = min(cap, rem)
+                if take:
+                    mu.mem_write(dst, st["data"][st["pos"]:st["pos"] + take])
+                    st["pos"] += take
+                mu.mem_write(got_p, struct.pack("<Q", take))
+                mu.reg_write(A64.UC_ARM64_REG_X0, 0)
+        elif nm == "fsys_close":
+            self.fsys_handles.pop(mu.reg_read(A64.UC_ARM64_REG_X0), None)
+            mu.reg_write(A64.UC_ARM64_REG_X0, 0)
+        elif nm == "exec_infra_cmd":
+            mq = mu.reg_read(A64.UC_ARM64_REG_X0)
+            req_p = mu.reg_read(A64.UC_ARM64_REG_X1)
+            req_len = mu.reg_read(A64.UC_ARM64_REG_X2)
+            api = mu.reg_read(A64.UC_ARM64_REG_X3)
+            rep_p = mu.reg_read(A64.UC_ARM64_REG_X4)
+            assert mq == 0x90030001 and api == A9CLUT_IPC_API_ID
+            raw = bytes(mu.mem_read(req_p, req_len))
+            mt, op, rapi, mag, seq, a0, a1, a2, a3, _ = struct.unpack_from("<BBHIIIIIII", raw, 0)
+            assert mt == 5 and rapi == A9CLUT_IPC_API_ID and mag == A9CLUT_RPC_MAGIC
+            self.rpc_log.append(op)
+            st_code, bank, gen = 0, 0xFFFFFFFF, 0
+            if op == OP_PING:
+                pass
+            elif op == OP_BEGIN:
+                self.cp_total = a0
+                self.cp_stage = bytearray(a0)
+                bank = self.cp_next_bank % 63
+                self.cp_next_bank += 1
+                gen = self.cp_bank_gen.get(bank, 0) + 1
+                self.cp_bank_gen[bank] = gen
+                self._cur_bank = bank
+            elif op == OP_WRITE:
+                self.cp_stage[a0:a0 + a1] = raw[32:32 + a1]
+                bank = self._cur_bank
+            elif op == OP_COMMIT:
+                expected_crc = struct.unpack_from("<I", raw, 32 + 20)[0]
+                calc_crc = zlib.crc32(self.cp_stage) & 0xFFFFFFFF
+                assert calc_crc == expected_crc
+                bank = self._cur_bank
+                gen = self.cp_bank_gen[bank]
+                flags = struct.unpack_from("<H", raw, 32 + 18)[0]
+                if flags & 1:
+                    self.cp_active_marker = 0xC0 + bank
+            elif op == OP_SELECT:
+                want_gen = a2 | (a3 << 32)
+                if self.cp_bank_gen.get(a0) == want_gen:
+                    bank, gen = a0, want_gen
+                    self.cp_active_marker = 0xC0 + bank
+                else:
+                    st_code = -3
+            elif op == OP_OFF:
+                self.cp_active_marker = 0
+            reply = struct.pack("<BBHIIiIIII", 1, op, A9CLUT_IPC_API_ID, A9CLUT_RPC_MAGIC,
+                                seq, st_code, bank, self.cp_active_marker,
+                                gen & 0xFFFFFFFF, gen >> 32)
+            mu.mem_write(rep_p, reply)
+        elif nm == "orig_leaf_402f":
+            p = mu.reg_read(A64.UC_ARM64_REG_X0)
+            self.leaf_402f_seen.append(struct.unpack("<I", mu.mem_read(p, 4))[0])
+        elif nm == "orig_capture_cmd":
+            self.capture_seen += 1
+
+    def call(self, sym_name, x0=0, x1=0, x2=0, x3=0, x4=0):
+        self.mu.reg_write(A64.UC_ARM64_REG_SP, self.stack_top - 0x400)
+        self.mu.reg_write(A64.UC_ARM64_REG_X0, x0)
+        self.mu.reg_write(A64.UC_ARM64_REG_X1, x1)
+        self.mu.reg_write(A64.UC_ARM64_REG_X2, x2)
+        self.mu.reg_write(A64.UC_ARM64_REG_X3, x3)
+        self.mu.reg_write(A64.UC_ARM64_REG_X4, x4)
+        self.mu.reg_write(A64.UC_ARM64_REG_X30, self.ret_sentinel)
+        self.mu.emu_start(self.bias + self.syms[sym_name], self.ret_sentinel, timeout=60_000_000)
+        assert self.mu.reg_read(A64.UC_ARM64_REG_PC) == self.ret_sentinel, f"Timeout or early stop in {sym_name}"
+        r = self.mu.reg_read(A64.UC_ARM64_REG_X0)
+        return r - (1 << 64) if (r & (1 << 63)) else r
+
+
+def run_at_bias(secs, syms, relocs, bias, sd_files):
+    h = ApUnicornHarness(secs, syms, relocs, bias, sd_files)
+
+    # 1. Verify ASLR base computation
+    got_bias = h.call("a9clut_get_aslr_base")
+    assert got_bias == bias, f"ASLR slide mismatch: got {got_bias:#x}, expected {bias:#x}"
+
+    # 2. Init + recover + SD scan + Import slot 0
+    assert h.call("a9clut_ap_backend_init") == 0
+    h.call("a9clut_worker_submit", REQ_SCAN, 0, 0, 0, 0)
+    assert h.call("a9clut_worker_step_once") == 0
+    h.call("a9clut_worker_submit", REQ_IMPORT, 0xFFFFFFFF, 0, 0, 0)
+    assert h.call("a9clut_worker_step_once") == 0
+    assert "/setting/clut/looks/L00.JSON" in h.internal_fs
+    assert "/setting/clut/looks/C00.BIN" in h.internal_fs
+    assert "/setting/clut/looks/IDX0.BIN" in h.internal_fs
+
+    # 3. Preview slot 0 -> uploads to CP bank 0 (marker 0xC0) & Leaf 0x402F injects 0xC0!
+    st_va = h.scratch + 0x2000
+    h.mu.mem_write(st_va, struct.pack("<8hHH", 2, -1, 0, 0, 0, 0, 0, 0, 70, 0))
+    h.rpc_log.clear()
+    h.call("a9clut_worker_submit", REQ_PREVIEW, 0, 0, 0, st_va)
+    assert h.call("a9clut_worker_step_once") == 0
+    assert OP_BEGIN in h.rpc_log and OP_WRITE in h.rpc_log and OP_COMMIT in h.rpc_log
+    assert h.cp_active_marker == 0xC0
+
+    style_va = h.scratch + 0x2100
+    h.mu.mem_write(style_va, struct.pack("<I", 0x01))  # stock ST
+    h.call("a9clut_tramp_leaf_402f", style_va, 0)
+    assert h.leaf_402f_seen[-1] == 0xC0
+
+    # 4. Commit same (slot 0, settings) -> CP bank cache HIT (uses fast OP_SELECT, ZERO OP_WRITE!)
+    h.rpc_log.clear()
+    h.call("a9clut_worker_submit", REQ_COMMIT, 0, 0, 0, st_va)
+    assert h.call("a9clut_worker_step_once") == 0
+    assert h.rpc_log == [OP_SELECT], f"Expected fast OP_SELECT cache hit, got {h.rpc_log}"
+
+    # 5. Power quiesce -> Power resume -> queues async BOOT_RESTORE -> step re-uploads slot 0 (bank 1 -> 0xC1)!
+    h.call("a9clut_hook_power_quiesce")
+    h.rpc_log.clear()
+    h.call("a9clut_hook_power_resume")
+    assert h.rpc_log == [], "power_resume must NOT execute blocking IPC synchronously!"
+    assert h.call("a9clut_worker_step_once") == 0
+    assert OP_PING in h.rpc_log and OP_COMMIT in h.rpc_log and h.cp_active_marker == 0xC1
+
+    # 6. Capture hook executes stock capture cleanly
+    h.call("a9clut_tramp_capture_cmd", 0, 0)
+    assert h.capture_seen == 1
+
+    # 7. Delete slot 0 -> transitions cleanly to OFF -> Leaf 0x402F passes stock 0x01 through!
+    h.call("a9clut_worker_submit", REQ_DELETE, 0, 1, 0, 0)
+    assert h.call("a9clut_worker_step_once") == 0
+    assert h.cp_active_marker == 0
+    h.call("a9clut_tramp_leaf_402f", style_va, 0)
+    assert h.leaf_402f_seen[-1] == 0x01
+
+    # 8. Native Sony Sequence Manager async job registration, single-flight coalescing, execute & delete!
+    h.mock_manager = h.scratch + 0x3000
+    h.rpc_log.clear()
+    h.call("a9clut_worker_submit", REQ_PREVIEW, 16, 0, 0, 0)
+    h.call("a9clut_worker_submit", REQ_BOOT_RESTORE, 0, 0, 0, 0)
+    assert len(h.registered_jobs) == 1, f"Expected single-flight job, got {len(h.registered_jobs)}"
+    mgr, job_ptr, seq_kind, a3, a4 = h.registered_jobs[0]
+    assert mgr == h.mock_manager and seq_kind == 0x1A6 and a3 == 0 and a4 == 1
+    vt = struct.unpack("<Q", bytes(h.mu.mem_read(job_ptr, 8)))[0]
+    rtti = struct.unpack("<Q", bytes(h.mu.mem_read(vt - 8, 8)))[0]
+    assert rtti == bias + 0x0544FBB8, f"Bad RTTI: {rtti:#x}"
+    fn_delete = struct.unpack("<Q", bytes(h.mu.mem_read(vt + 8, 8)))[0]
+    fn_exec   = struct.unpack("<Q", bytes(h.mu.mem_read(vt + 16, 8)))[0]
+    # Run job_execute(job_ptr) -> drains coalesced REQ_BOOT_RESTORE & clears worker_queued
+    h.mu.reg_write(A64.UC_ARM64_REG_SP, h.stack_top - 0x400)
+    h.mu.reg_write(A64.UC_ARM64_REG_X0, job_ptr)
+    h.mu.reg_write(A64.UC_ARM64_REG_X30, h.ret_sentinel)
+    h.mu.emu_start(fn_exec, h.ret_sentinel, timeout=60_000_000)
+    assert h.mu.reg_read(A64.UC_ARM64_REG_PC) == h.ret_sentinel
+    assert OP_PING in h.rpc_log
+    # Run job_delete(job_ptr) -> calls base_destroy + sized_delete cleanly
+    h.mu.reg_write(A64.UC_ARM64_REG_SP, h.stack_top - 0x400)
+    h.mu.reg_write(A64.UC_ARM64_REG_X0, job_ptr)
+    h.mu.reg_write(A64.UC_ARM64_REG_X30, h.ret_sentinel)
+    h.mu.emu_start(fn_delete, h.ret_sentinel, timeout=60_000_000)
+    assert h.base_destroy_cnt == 1 and h.sized_delete_cnt == 1
+    # Next submit must enqueue a fresh 2nd job (proving worker_queued cleared cleanly!)
+    h.call("a9clut_worker_submit", REQ_BOOT_RESTORE, 0, 0, 0, 0)
+    assert len(h.registered_jobs) == 2
+
+    print(f"[PASS] Unicorn AArch64 AP replay at bias={bias:#x} passed (ASLR/SVC/Fsys/RPC/CacheHit/PowerResume/AsyncSeqMgr/Delete)")
+
+
+def main():
+    raw0 = m1.look_v2.encode(m1.make_valid_look(with_grid=True, name="AP_Unicorn_FL2"))
+    sd_files = {"01_fl2.json": raw0}
+    with tempfile.TemporaryDirectory() as td:
+        elf = build_ap_m3_elf(Path(td))
+        secs, syms, relocs = parse_ap_elf(elf)
+        run_at_bias(secs, syms, relocs, 0x10000000, sd_files)
+        run_at_bias(secs, syms, relocs, 0x40000000, sd_files)
+        print("\n=== ALL M3 AP UNICORN AArch64 DUAL-BIAS TESTS PASSED 100% ===")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,1030 @@
+#include "ap_clut.h"
+#include "p6_blend.h"
+
+extern void *memset(void *dst, int c, size_t n);
+
+/* ============================================================================
+ * Sony A9M3 (4.00) AP Creative Look 0xC6/0xC7 UI & Shared scr7246 Coordinator
+ *
+ * Verified A9M3 4.00 scene mapping:
+ *   - 0xC6 (scr7036_0030, 34 widgets, No4_Verticallist): Custom Look LIST
+ *   - 0xC7 (scr7036_0031, 107 widgets, 8-param grid):    Custom Look 8+1 DETAIL
+ *   - scr7246 (0x156/0x147/0x145/0x154/0x15D/0x161/0x298/0x29A): Import/Delete
+ *     with 100% transparent chaining to a9csnd whenever !a9clut_ui_scr7246_is_active()
+ *
+ * - Off-stack p4l_snapshot (g_ui_snap_buf in .bss) -> tiny UI stack footprint
+ * - Real verified Sony A9M3 event IDs (0x02010000 UP .. 0x0201000F MENU,
+ *   0x020F0001 No4_Verticallist touch, 0x03010002 widget touch)
+ * ============================================================================ */
+
+static a9clut_ui_state g_a9clut_ui;
+static p4l_snapshot    g_ui_snap_buf; /* off-stack (5.7 KiB) */
+
+a9clut_ui_state *a9clut_ui_get_state(void) {
+    return &g_a9clut_ui;
+}
+
+uint32_t a9clut_ui_cl_is_active(void) {
+    uint32_t m = __atomic_load_n(&g_a9clut_ui.mode, __ATOMIC_ACQUIRE);
+    return (m == A9CLUT_UIM_CL_LIST || m == A9CLUT_UIM_CL_DETAIL) ? 1u : 0u;
+}
+
+uint32_t a9clut_ui_scr7246_is_active(void) {
+    uint32_t m = __atomic_load_n(&g_a9clut_ui.mode, __ATOMIC_ACQUIRE);
+    return (m >= A9CLUT_UIM_SCR_SLOTS && m <= A9CLUT_UIM_SCR_SAVING) ? 1u : 0u;
+}
+
+/* ---------- Helpers: Native Slot Index & Sony Controller Routing ---------- */
+
+static uint32_t native_slot_idx(void *controller) {
+    uintptr_t base = a9clut_get_aslr_base() + 0x07358dc8u;
+    uintptr_t at = (uintptr_t)controller;
+    if (at < base || at - base >= 6u * 0x5000u || (at - base) % 0x5000u)
+        return 0xffffffffu;
+    return (uint32_t)((at - base) / 0x5000u);
+}
+
+static inline void **native_presenter_slots(void) {
+    return (void **)(a9clut_get_aslr_base() + 0x07358da0u);
+}
+
+static void ui_route_scene(void *controller, uint32_t scene) {
+    void *router;
+    uintptr_t *vt;
+    if (!controller) return;
+    router = *(void **)((uint8_t *)controller + 0x170);
+    if (!router) return;
+    vt = *(uintptr_t **)router;
+    if (!vt || !vt[0]) return;
+    ((void (*)(void *, void *, const uint32_t *))vt[0])(
+        router, (uint8_t *)controller + 0x168, &scene);
+}
+
+static void ui_route_pop_to(void *controller, uint32_t scene) {
+    void *router;
+    uintptr_t *vt;
+    uint32_t invalid_scn = A9CLUT_SCENE_INVALID;
+    if (!controller) return;
+    router = *(void **)((uint8_t *)controller + 0x170);
+    if (!router) return;
+    vt = *(uintptr_t **)router;
+    if (!vt || !vt[3]) return;
+    ((void (*)(void *, void *, const uint32_t *, const uint32_t *, uint32_t, uint32_t))vt[3])(
+        router, (uint8_t *)controller + 0x168, &scene, &invalid_scn, 1u, 1u);
+}
+
+static void ui_route_back(void *controller) {
+    void *router;
+    uintptr_t *vt;
+    if (!controller) return;
+    router = *(void **)((uint8_t *)controller + 0x170);
+    if (!router) return;
+    vt = *(uintptr_t **)router;
+    if (!vt || !vt[4]) return;
+    ((void (*)(void *, void *))vt[4])(router, (uint8_t *)controller + 0x168);
+}
+
+static void set_dialog_text(uint8_t *view, uint32_t view_off, const char *utf8) {
+    void *ref;
+    uint8_t *w;
+    if (!view || !utf8) return;
+    ref = view + view_off;
+    w = (uint8_t *)clut_native_dialog_widget(&ref);
+    if (!w) return;
+    *(uint32_t *)(w + 0x30) = A9CLUT_TXT_FMT_V1;
+    *(uint32_t *)(w + 0x33c) = 1u;
+    clut_native_init_text_slot(w + 0x58);
+    clut_native_assign_text(w + 0x58, utf8);
+}
+
+static void fmt_slot_label(char out[129], uint32_t slot, const char *name) {
+    size_t i = 8u, n = 0u;
+    out[0] = 'L'; out[1] = 'U'; out[2] = 'T'; out[3] = ' ';
+    out[4] = (char)('0' + ((slot + 1u) / 10u));
+    out[5] = (char)('0' + ((slot + 1u) % 10u));
+    out[6] = ':'; out[7] = ' ';
+    if (!name || !name[0]) name = "(Empty)";
+    while (name[n] && i + n < 128u) {
+        out[i + n] = name[n];
+        n++;
+    }
+    out[i + n] = '\0';
+}
+
+static void fmt_signed_int(char out[16], int32_t v) {
+    uint32_t pos = 0u;
+    uint32_t u;
+    if (v > 0) { out[pos++] = '+'; u = (uint32_t)v; }
+    else if (v < 0) { out[pos++] = '-'; u = (uint32_t)(-v); }
+    else { out[0] = '0'; out[1] = '\0'; return; }
+    if (u >= 100u) { out[pos++] = (char)('0' + (u / 100u)); u %= 100u; out[pos++] = (char)('0' + (u / 10u)); u %= 10u; }
+    else if (u >= 10u) { out[pos++] = (char)('0' + (u / 10u)); u %= 10u; }
+    out[pos++] = (char)('0' + u);
+    out[pos] = '\0';
+}
+
+static void fmt_strength_pct(char out[16], uint32_t pct) {
+    uint32_t pos = 0u;
+    if (pct >= 100u) { out[pos++] = '1'; out[pos++] = '0'; out[pos++] = '0'; }
+    else if (pct >= 10u) { out[pos++] = (char)('0' + (pct / 10u)); out[pos++] = (char)('0' + (pct % 10u)); }
+    else { out[pos++] = (char)('0' + pct); }
+    out[pos++] = '%';
+    out[pos] = '\0';
+}
+
+/* ---------- Helper: Clamp 8+1 Settings & Refresh Occupied Mask ---------- */
+
+static void clamp_ui_settings(p6_settings *st, const int16_t defaults[8]) {
+    int16_t eff[8];
+    uint32_t i;
+    a9clut_compute_effective_adj(defaults, st->delta, eff);
+    for (i = 0u; i < 8u; ++i) {
+        st->delta[i] = (int16_t)(eff[i] - defaults[i]);
+    }
+    if (st->strength < 10u) st->strength = 10u;
+    if (st->strength > 100u) st->strength = 100u;
+    st->strength = (uint16_t)(((st->strength + 5u) / 10u) * 10u);
+    if (st->strength < 10u) st->strength = 10u;
+    if (st->strength > 100u) st->strength = 100u;
+    st->reserved = 0u;
+}
+
+static void ui_refresh_library_meta(a9clut_ui_state *ui, uint32_t slot_for_defaults) {
+    if (a9clut_ap_backend_init() != P4L_OK || a9clut_ap_get_snapshot(&g_ui_snap_buf) != P4L_OK) {
+        ui->occupied_mask = 0u;
+        return;
+    }
+    ui->occupied_mask = g_ui_snap_buf.mask;
+    memset(ui->slot_defaults, 0, sizeof(ui->slot_defaults));
+    if (slot_for_defaults < P4L_SLOTS && ((g_ui_snap_buf.mask >> slot_for_defaults) & 1u) != 0u) {
+        ui->edit_settings = g_ui_snap_buf.settings[slot_for_defaults];
+        clamp_ui_settings(&ui->edit_settings, ui->slot_defaults);
+    }
+}
+
+static void ui_load_slot_settings(a9clut_ui_state *ui, uint32_t slot) {
+    a9clut_ap_state *ap = a9clut_ap_get_state();
+    p6_settings_reset(&ui->edit_settings);
+    memset(ui->slot_defaults, 0, sizeof(ui->slot_defaults));
+    if (slot >= P4L_SLOTS) return;
+    uint32_t mask = __atomic_load_n(&ap->cached_mask, __ATOMIC_ACQUIRE);
+    ui->occupied_mask = mask;
+    if (((mask >> slot) & 1u) != 0u) {
+        ui->edit_settings = ap->cached_settings[slot];
+        clamp_ui_settings(&ui->edit_settings, ui->slot_defaults);
+    }
+}
+
+static int ap_is_already_off_idle(const a9clut_ap_state *ap) {
+    return __atomic_load_n(&ap->active_slot, __ATOMIC_ACQUIRE) == P4L_OFF_SLOT &&
+           __atomic_load_n(&ap->active_marker, __ATOMIC_ACQUIRE) == 0u &&
+           __atomic_load_n(&ap->req_pending, __ATOMIC_ACQUIRE) == 0u &&
+           __atomic_load_n(&ap->worker_state, __ATOMIC_ACQUIRE) != A9CLUT_WST_RUNNING;
+}
+
+static void ui_queue_preview(a9clut_ui_state *ui) {
+    a9clut_ap_state *ap = a9clut_ap_get_state();
+    if (ui->focused_slot >= P4L_SLOTS ||
+        ((ui->occupied_mask >> ui->focused_slot) & 1u) == 0u) {
+        if (!ap_is_already_off_idle(ap)) {
+            (void)a9clut_worker_submit(A9CLUT_REQ_PREVIEW, P4L_OFF_SLOT, 0u, 0u, NULL);
+        }
+    } else {
+        (void)a9clut_worker_submit(A9CLUT_REQ_PREVIEW, ui->focused_slot,
+                                   0u, 0u, &ui->edit_settings);
+    }
+    ui->preview_count++;
+}
+
+static void ui_restore_saved(a9clut_ui_state *ui) {
+    a9clut_ap_state *ap = a9clut_ap_get_state();
+    if (ui->saved_slot < P4L_SLOTS &&
+        ((ui->occupied_mask >> ui->saved_slot) & 1u) != 0u) {
+        (void)a9clut_worker_submit(A9CLUT_REQ_COMMIT, ui->saved_slot,
+                                   0u, 0u, &ui->saved_settings);
+    } else if (!ap_is_already_off_idle(ap)) {
+        (void)a9clut_worker_submit(A9CLUT_REQ_OFF, P4L_OFF_SLOT, 0u, 0u, NULL);
+    }
+    ui->cancel_count++;
+}
+
+/* ---------- 1. Creative Look 0xC6 Selector & 0xC7 8+1 Detail Editor ---------- */
+
+int32_t a9clut_ui_open_selector(void) {
+    a9clut_ui_state *ui = &g_a9clut_ui;
+    int32_t rc = a9clut_ap_backend_init();
+    if (rc != P4L_OK) return rc;
+
+    memset(ui, 0, sizeof(*ui));
+    p6_settings_reset(&ui->edit_settings);
+    p6_settings_reset(&ui->saved_settings);
+
+    if (a9clut_ap_get_snapshot(&g_ui_snap_buf) == P4L_OK) {
+        ui->occupied_mask = g_ui_snap_buf.mask;
+        ui->saved_slot = g_ui_snap_buf.committed_slot;
+        ui->focused_slot = g_ui_snap_buf.committed_slot;
+        if (g_ui_snap_buf.committed_slot < P4L_SLOTS &&
+            ((g_ui_snap_buf.mask >> g_ui_snap_buf.committed_slot) & 1u) != 0u) {
+            ui->saved_settings = g_ui_snap_buf.settings[g_ui_snap_buf.committed_slot];
+            ui->edit_settings  = g_ui_snap_buf.settings[g_ui_snap_buf.committed_slot];
+        }
+    } else {
+        ui->saved_slot = P4L_OFF_SLOT;
+        ui->focused_slot = P4L_OFF_SLOT;
+    }
+
+    ui->scene = A9CLUT_SCENE_CL_LIST;
+    ui->detail_cell = 0u;
+    __atomic_store_n(&ui->mode, A9CLUT_UIM_CL_LIST, __ATOMIC_RELEASE);
+    return P4L_OK;
+}
+
+int32_t a9clut_ui_enter_detail(void) {
+    a9clut_ui_state *ui = &g_a9clut_ui;
+    if (ui->mode != A9CLUT_UIM_CL_LIST) return P4L_ARGUMENT;
+    /* A7M4 parity: RIGHT key on Off or empty slot MUST NOT enter 0xC7 detail editor! */
+    if (ui->focused_slot >= P4L_SLOTS ||
+        ((ui->occupied_mask >> ui->focused_slot) & 1u) == 0u) {
+        ui->blocked_right_cnt++;
+        return P4L_ARGUMENT;
+    }
+    ui->detail_cell = 0u;
+    ui->scene = A9CLUT_SCENE_CL_DETAIL;
+    __atomic_store_n(&ui->mode, A9CLUT_UIM_CL_DETAIL, __ATOMIC_RELEASE);
+    return P4L_OK;
+}
+
+void a9clut_ui_close_selector(int commit) {
+    a9clut_ui_state *ui = &g_a9clut_ui;
+    a9clut_ap_state *ap = a9clut_ap_get_state();
+    if (!a9clut_ui_cl_is_active()) return;
+    if (commit) {
+        if (ui->focused_slot < P4L_SLOTS &&
+            ((ui->occupied_mask >> ui->focused_slot) & 1u) != 0u) {
+            (void)a9clut_worker_submit(A9CLUT_REQ_COMMIT, ui->focused_slot,
+                                       0u, 0u, &ui->edit_settings);
+        } else if (ui->saved_slot != P4L_OFF_SLOT || !ap_is_already_off_idle(ap)) {
+            (void)a9clut_worker_submit(A9CLUT_REQ_OFF, P4L_OFF_SLOT, 0u, 0u, NULL);
+        }
+        ui->commit_count++;
+    } else {
+        ui_restore_saved(ui);
+    }
+    ui->scene = 0u;
+    __atomic_store_n(&ui->mode, A9CLUT_UIM_INACTIVE, __ATOMIC_RELEASE);
+}
+
+uint32_t a9clut_ui_detail_hitbox_visible(uint32_t widget_idx) {
+    a9clut_ui_state *ui = &g_a9clut_ui;
+    if (widget_idx < A9CLUT_DETAIL_HITBOX_FIRST || widget_idx > A9CLUT_DETAIL_HITBOX_LAST) {
+        return 0u;
+    }
+    return ((widget_idx - A9CLUT_DETAIL_HITBOX_FIRST) != ui->detail_cell) ? 1u : 0u;
+}
+
+static uint32_t slot_to_row(uint32_t slot) {
+    return (slot < P4L_SLOTS) ? (slot + 1u) : 0u;
+}
+static uint32_t row_to_slot(uint32_t row) {
+    return (row == 0u || row > P4L_SLOTS) ? P4L_OFF_SLOT : (row - 1u);
+}
+
+static int is_evt_up(uint32_t e)    { return e == A9CLUT_EVT_KEY_UP    || e == A9CLUT_EVT_KEY_UP_REP; }
+static int is_evt_down(uint32_t e)  { return e == A9CLUT_EVT_KEY_DOWN  || e == A9CLUT_EVT_KEY_DOWN_REP; }
+static int is_evt_left(uint32_t e)  { return e == A9CLUT_EVT_KEY_LEFT  || e == A9CLUT_EVT_KEY_LEFT_REP; }
+static int is_evt_right(uint32_t e) { return e == A9CLUT_EVT_KEY_RIGHT || e == A9CLUT_EVT_KEY_RIGHT_REP; }
+static int is_evt_dcw(uint32_t e)   { return e == A9CLUT_EVT_DIAL_CW   || e == A9CLUT_EVT_DIAL_CW_2  || e == A9CLUT_EVT_DIAL_CW_3; }
+static int is_evt_dccw(uint32_t e)  { return e == A9CLUT_EVT_DIAL_CCW  || e == A9CLUT_EVT_DIAL_CCW_2 || e == A9CLUT_EVT_DIAL_CCW_3; }
+static int is_evt_sub_dial(uint32_t e) {
+    return e == A9CLUT_EVT_DIAL_SUB_CW   || e == A9CLUT_EVT_DIAL_SUB_CCW ||
+           e == A9CLUT_EVT_DIAL_SUB_CW_2 || e == A9CLUT_EVT_DIAL_SUB_CCW_2;
+}
+
+/* 0xC6 (scr7036_0030) LIST selector presenter post-update: shows actual LUT name */
+void a9clut_hook_c6_pres_update(void *presenter) {
+    a9clut_ui_state *ui = &g_a9clut_ui;
+    uint8_t *view;
+    char label[129];
+
+    clut_orig_c6_pres_update(presenter);
+    if (__atomic_load_n(&ui->mode, __ATOMIC_ACQUIRE) != A9CLUT_UIM_CL_LIST || !presenter) {
+        return;
+    }
+    if (ui->focused_slot >= P4L_SLOTS) return;
+    if (a9clut_ap_get_snapshot(&g_ui_snap_buf) != P4L_OK) return;
+    if (((g_ui_snap_buf.mask >> ui->focused_slot) & 1u) == 0u) return;
+
+    view = *(uint8_t **)((uint8_t *)presenter + 0x20);
+    if (!view) return;
+    fmt_slot_label(label, ui->focused_slot, g_ui_snap_buf.slot[ui->focused_slot].id.name);
+    set_dialog_text(view, 0x108u, label); /* [11] No2_Settingvaluename */
+}
+
+/* 0xC6 (scr7036_0030) LIST selector controller vtable[2] dispatch */
+int32_t a9clut_hook_c6_dispatch(void *ctrl, const void *msg, uint32_t event) {
+    a9clut_ui_state *ui = &g_a9clut_ui;
+    if (__atomic_load_n(&ui->mode, __ATOMIC_ACQUIRE) != A9CLUT_UIM_CL_LIST) {
+        return clut_orig_c6_dispatch(ctrl, msg, event);
+    }
+    if (ui->transition) return 1;
+
+    /* 1. Verified A7M4/A9M3 type-4 vertical list touch selection (0x020F0001 on 0xC6) */
+    if (event == A9CLUT_EVT_TOUCH_LIST_SEL) {
+        const uint32_t *m = (const uint32_t *)msg;
+        uint32_t prev_slot, slot;
+        if (!m) return 0;
+        if (m[0] != 4u || m[2] != event || m[3] != 0u ||
+            m[4] != A9CLUT_LIST_WIDGET_VLIST ||
+            m[5] != A9CLUT_SCENE_CL_LIST || m[6] > P4L_SLOTS) {
+            return 0;
+        }
+        prev_slot = ui->focused_slot;
+        (void)clut_orig_c6_dispatch(ctrl, msg, event);
+        slot = row_to_slot(m[6]);
+        if (slot != prev_slot) {
+            ui->focused_slot = slot;
+            ui_load_slot_settings(ui, slot);
+            ui_queue_preview(ui);
+        }
+        return 1;
+    }
+
+    /* 2. Key / dial navigation on 0xC6 (delegates to stock No4_Verticallist first!) */
+    if (is_evt_up(event) || is_evt_dccw(event)) {
+        uint32_t *opt_p = clut_native_c6_opt_id();
+        uint32_t before = opt_p ? *opt_p : 0u;
+        uint32_t after;
+        (void)clut_orig_c6_dispatch(ctrl, msg, event);
+        after = opt_p ? *opt_p : 0u;
+        if (after != before && after >= A9CLUT_OPT_OFF && after < A9CLUT_OPT_OFF + A9CLUT_OPT_COUNT) {
+            ui->focused_slot = row_to_slot(after - A9CLUT_OPT_OFF);
+        } else {
+            uint32_t row = slot_to_row(ui->focused_slot);
+            row = (row == 0u) ? P4L_SLOTS : (row - 1u);
+            ui->focused_slot = row_to_slot(row);
+        }
+        ui_load_slot_settings(ui, ui->focused_slot);
+        ui_queue_preview(ui);
+        return 1;
+    }
+    if (is_evt_down(event) || is_evt_dcw(event)) {
+        uint32_t *opt_p = clut_native_c6_opt_id();
+        uint32_t before = opt_p ? *opt_p : 0u;
+        uint32_t after;
+        (void)clut_orig_c6_dispatch(ctrl, msg, event);
+        after = opt_p ? *opt_p : 0u;
+        if (after != before && after >= A9CLUT_OPT_OFF && after < A9CLUT_OPT_OFF + A9CLUT_OPT_COUNT) {
+            ui->focused_slot = row_to_slot(after - A9CLUT_OPT_OFF);
+        } else {
+            uint32_t row = slot_to_row(ui->focused_slot);
+            row = (row >= P4L_SLOTS) ? 0u : (row + 1u);
+            ui->focused_slot = row_to_slot(row);
+        }
+        ui_load_slot_settings(ui, ui->focused_slot);
+        ui_queue_preview(ui);
+        return 1;
+    }
+    if (is_evt_right(event) || is_evt_sub_dial(event)) {
+        if (a9clut_ui_enter_detail() == P4L_OK) {
+            /* Let stock 0x2269148 / 0x2268bc0 / 0x2268c84 initialize 0x286cb44 and push 0xC7 cleanly! */
+            (void)clut_orig_c6_dispatch(ctrl, msg, event);
+        }
+        return 1;
+    }
+    if (event == A9CLUT_EVT_KEY_OK) {
+        a9clut_ui_close_selector(1);
+        (void)clut_orig_c6_dispatch(ctrl, msg, event);
+        return 1;
+    }
+    if (event == A9CLUT_EVT_KEY_MENU || is_evt_left(event)) {
+        a9clut_ui_close_selector(0);
+        (void)clut_orig_c6_dispatch(ctrl, msg, A9CLUT_EVT_KEY_MENU);
+        return 1;
+    }
+    return clut_orig_c6_dispatch(ctrl, msg, event);
+}
+
+/* 0xC7 (scr7036_0031) 8+1 DETAIL editor presenter post-update */
+void a9clut_hook_c7_pres_update(void *presenter) {
+    static const char *const param_names[9] = {
+        "Contrast", "Highlights", "Shadows", "Fade",
+        "Saturation", "Sharpness", "Sharp. Range", "Clarity",
+        "Effect Strength"
+    };
+    a9clut_ui_state *ui = &g_a9clut_ui;
+    uint8_t *view;
+    char val_buf[16];
+    uint32_t cell;
+
+    clut_orig_c7_pres_update(presenter);
+    if (__atomic_load_n(&ui->mode, __ATOMIC_ACQUIRE) != A9CLUT_UIM_CL_DETAIL || !presenter) {
+        return;
+    }
+    view = *(uint8_t **)((uint8_t *)presenter + 0x20);
+    if (!view) return;
+    cell = (ui->detail_cell < A9CLUT_DETAIL_CELL_COUNT) ? ui->detail_cell : 0u;
+    if (cell == A9CLUT_DETAIL_CELL_STRENGTH) {
+        fmt_strength_pct(val_buf, ui->edit_settings.strength);
+    } else {
+        int16_t eff[8];
+        a9clut_compute_effective_adj(ui->slot_defaults, ui->edit_settings.delta, eff);
+        fmt_signed_int(val_buf, eff[cell]);
+    }
+    set_dialog_text(view, 0x108u, param_names[cell]); /* [11] No4_Settingparametername */
+    set_dialog_text(view, 0x0f0u, val_buf);           /* [10] No2_Settingvaluename */
+}
+
+static void refresh_c7_presenter(void *ctrl) {
+    uint32_t s = native_slot_idx(ctrl);
+    if (s < 6u) {
+        void *pres = native_presenter_slots()[s];
+        if (pres) {
+            a9clut_hook_c7_pres_update(pres);
+        }
+    }
+}
+
+static void adjust_detail_cell(a9clut_ui_state *ui, int32_t dir) {
+    uint32_t c = ui->detail_cell;
+    if (c < 8u) {
+        int32_t v = (int32_t)ui->edit_settings.delta[c] + dir;
+        if (v < -32) v = -32;
+        if (v > 32)  v = 32;
+        ui->edit_settings.delta[c] = (int16_t)v;
+        clamp_ui_settings(&ui->edit_settings, ui->slot_defaults);
+    } else if (c == A9CLUT_DETAIL_CELL_STRENGTH) {
+        int32_t s = (int32_t)ui->edit_settings.strength + dir * 10;
+        if (s < 10)  s = 10;
+        if (s > 100) s = 100;
+        ui->edit_settings.strength = (uint16_t)s;
+    }
+    ui_queue_preview(ui);
+}
+
+/* 0xC7 (scr7036_0031) 8+1 DETAIL editor controller vtable[2] dispatch */
+int32_t a9clut_hook_c7_dispatch(void *ctrl, const void *msg, uint32_t event) {
+    a9clut_ui_state *ui = &g_a9clut_ui;
+    if (__atomic_load_n(&ui->mode, __ATOMIC_ACQUIRE) != A9CLUT_UIM_CL_DETAIL) {
+        return clut_orig_c7_dispatch(ctrl, msg, event);
+    }
+    if (ui->transition) return 1;
+
+    if ((event == A9CLUT_EVT_TOUCH_WIDGET || event == A9CLUT_EVT_TOUCH_WIDGET_2) && msg) {
+        const uint32_t *m = (const uint32_t *)msg;
+        uint32_t widx = (m[4] >= A9CLUT_DETAIL_HITBOX_FIRST && m[4] <= A9CLUT_DETAIL_HITBOX_LAST)
+                            ? m[4] : m[3];
+        if (widx >= A9CLUT_DETAIL_HITBOX_FIRST && widx <= A9CLUT_DETAIL_HITBOX_LAST) {
+            ui->detail_cell = widx - A9CLUT_DETAIL_HITBOX_FIRST;
+            refresh_c7_presenter(ctrl);
+            return 1;
+        }
+        if (widx == A9CLUT_DETAIL_WIDGET_BACK || widx == 3u || m[4] == 3u) {
+            ui->scene = A9CLUT_SCENE_CL_LIST;
+            __atomic_store_n(&ui->mode, A9CLUT_UIM_CL_LIST, __ATOMIC_RELEASE);
+            ui_route_back(ctrl);
+            return 1;
+        }
+    }
+
+    if (is_evt_up(event)) {
+        ui->detail_cell = (ui->detail_cell == 0u) ? (A9CLUT_DETAIL_CELL_COUNT - 1u)
+                                                  : (ui->detail_cell - 1u);
+        refresh_c7_presenter(ctrl);
+        return 1;
+    }
+    if (is_evt_down(event)) {
+        ui->detail_cell = (ui->detail_cell + 1u) % A9CLUT_DETAIL_CELL_COUNT;
+        refresh_c7_presenter(ctrl);
+        return 1;
+    }
+    if (is_evt_left(event) || is_evt_dccw(event)) {
+        adjust_detail_cell(ui, -1);
+        refresh_c7_presenter(ctrl);
+        return 1;
+    }
+    if (is_evt_right(event) || is_evt_dcw(event)) {
+        adjust_detail_cell(ui, +1);
+        refresh_c7_presenter(ctrl);
+        return 1;
+    }
+    if (event == A9CLUT_EVT_KEY_OK) {
+        ui->saved_slot = ui->focused_slot;
+        ui->saved_settings = ui->edit_settings;
+        (void)a9clut_worker_submit(A9CLUT_REQ_COMMIT, ui->focused_slot,
+                                   0u, 0u, &ui->edit_settings);
+        ui->commit_count++;
+        ui->scene = A9CLUT_SCENE_CL_LIST;
+        __atomic_store_n(&ui->mode, A9CLUT_UIM_CL_LIST, __ATOMIC_RELEASE);
+        ui_route_back(ctrl);
+        return 1;
+    }
+    if (event == A9CLUT_EVT_KEY_MENU) {
+        ui->edit_settings = ui->saved_settings;
+        ui_restore_saved(ui);
+        ui->scene = A9CLUT_SCENE_CL_LIST;
+        __atomic_store_n(&ui->mode, A9CLUT_UIM_CL_LIST, __ATOMIC_RELEASE);
+        ui_route_back(ctrl);
+        return 1;
+    }
+    return clut_orig_c7_dispatch(ctrl, msg, event);
+}
+
+/* ---------- 2. Shared scr7246 Header Swap & Coordinator (Chained before a9csnd) ---------- */
+
+static void set_clut_headers(int enable) {
+    uintptr_t base = a9clut_get_aslr_base();
+    uint32_t lut_id = enable ? A9CLUT_TXT_HEADER_SLOT    : 0x02008c7bu;
+    uint32_t ae_id  = enable ? A9CLUT_TXT_EMPTY          : 0x021c6071u;
+    uint32_t in_id  = enable ? A9CLUT_TXT_HEADER_FILE    : 0x0200a927u;
+    uint32_t c5_id  = enable ? A9CLUT_TXT_CONFIRM_IMPORT : 0x02006219u;
+    uint32_t da_id  = enable ? A9CLUT_TXT_DELALL_PROMPT  : 0x020061b9u;
+    volatile uint32_t *p1 = (volatile uint32_t *)(base + 0x05700f08u);
+    volatile uint32_t *p2 = (volatile uint32_t *)(base + 0x05700f50u);
+    volatile uint32_t *p3 = (volatile uint32_t *)(base + 0x05700f98u);
+    volatile uint32_t *q1 = (volatile uint32_t *)(base + 0x05701220u);
+    volatile uint32_t *q2 = (volatile uint32_t *)(base + 0x05701268u);
+    volatile uint32_t *q3 = (volatile uint32_t *)(base + 0x057012b0u);
+    volatile uint32_t *c1 = (volatile uint32_t *)(base + 0x056ffeb8u);
+    volatile uint32_t *c2 = (volatile uint32_t *)(base + 0x057001d0u);
+    volatile uint32_t *d1 = (volatile uint32_t *)(base + 0x05701418u);
+    volatile uint32_t *d2 = (volatile uint32_t *)(base + 0x05701730u);
+    *p1 = lut_id; *q1 = lut_id;
+    *p2 = ae_id;  *q2 = ae_id;
+    *p3 = in_id;  *q3 = in_id;
+    *c1 = c5_id;  *c2 = c5_id;
+    *d1 = da_id;  *d2 = da_id;
+}
+
+static void close_scr7246_flow(void) {
+    a9clut_ui_state *ui = &g_a9clut_ui;
+    if (a9clut_ui_scr7246_is_active()) {
+        set_clut_headers(0);
+        ui->scene = 0u;
+        __atomic_store_n(&ui->mode, A9CLUT_UIM_INACTIVE, __ATOMIC_RELEASE);
+    }
+}
+
+uintptr_t a9clut_hook_menu_route(void *controller, const uint32_t *scene,
+                                 const uint32_t *secondary, const uint32_t *third) {
+    uint32_t mid = *clut_native_menu_mid();
+    a9clut_ui_state *ui = &g_a9clut_ui;
+
+    if (!controller || !scene) return 0u;
+
+    if (mid == A9CLUT_MENU_SELECT_LOOK && *scene == A9CLUT_SCENE_CL_LIST) {
+        close_scr7246_flow();
+        (void)a9clut_ui_open_selector();
+        return clut_original_menu_route(controller, scene, secondary, third);
+    }
+    if (mid == A9CLUT_MENU_IMPORT_EDIT && *scene == A9CLUT_SCENE_SLOT_LIST) {
+        (void)a9clut_ap_backend_init();
+        ui_refresh_library_meta(ui, P4L_OFF_SLOT);
+        ui->scr_slot = 0u;
+        ui->scr_action_delete = 0u;
+        ui->scene = A9CLUT_SCENE_SLOT_LIST;
+        __atomic_store_n(&ui->mode, A9CLUT_UIM_SCR_SLOTS, __ATOMIC_RELEASE);
+        set_clut_headers(1);
+        *clut_0008_selected_row() = 0u;
+        return clut_original_menu_route(controller, scene, secondary, third);
+    }
+    if (mid == A9CLUT_MENU_DELETE_ALL && *scene == A9CLUT_SCENE_DELALL_CONFIRM) {
+        (void)a9clut_ap_backend_init();
+        ui->scene = A9CLUT_SCENE_DELALL_CONFIRM;
+        __atomic_store_n(&ui->mode, A9CLUT_UIM_SCR_DELALL, __ATOMIC_RELEASE);
+        set_clut_headers(1);
+        return clut_original_menu_route(controller, scene, secondary, third);
+    }
+
+    close_scr7246_flow();
+    if (a9clut_ui_cl_is_active()) {
+        a9clut_ui_close_selector(0);
+    }
+    return clut_chain_menu_route(controller, scene, secondary, third);
+}
+
+int32_t a9clut_hook_pcm_process_event(void *pcm, const void *evt) {
+    if ((uintptr_t)evt >= 0x10000u) {
+        uint32_t code = *(const uint32_t *)evt;
+        if (code == A9CLUT_EVT_PCM_POWER_OFF || code == A9CLUT_EVT_PCM_STANDBY) {
+            close_scr7246_flow();
+            if (a9clut_ui_cl_is_active()) a9clut_ui_close_selector(0);
+            a9clut_hook_power_quiesce();
+        }
+    }
+    return clut_orig_pcm_process_evt(pcm, evt);
+}
+
+/* --- Chained scr7246_0008 (16-Slot Manager) --- */
+
+void a9clut_hook_slot_list_pres_update(void *presenter) {
+    a9clut_ui_state *ui = &g_a9clut_ui;
+    uint8_t *view, *table;
+    void *ref;
+    uint32_t row, sel, first_row;
+
+    if (!a9clut_ui_scr7246_is_active()) {
+        clut_chain_slot_list_pres_update(presenter);
+        return;
+    }
+    clut_orig_slot_list_pres_update(presenter);
+    if (!presenter) return;
+    view = *(uint8_t **)((uint8_t *)presenter + 0x20);
+    if (!view) return;
+    ref = view + 0x18;
+    table = (uint8_t *)clut_native_text_item(&ref);
+    if (!table) return;
+
+    memset(&g_ui_snap_buf, 0, sizeof(g_ui_snap_buf));
+    (void)a9clut_ap_get_snapshot(&g_ui_snap_buf);
+
+    sel = *clut_0008_selected_row();
+    if (sel >= P4L_SLOTS) sel = ui->scr_slot;
+    if (sel >= P4L_SLOTS) sel = 0u;
+    ui->scr_slot = sel;
+    first_row = (sel >= 6u) ? (sel - 5u) : 0u;
+    *(uint32_t *)(table + 0x219e98) = P4L_SLOTS;
+    *(uint32_t *)(table + 0x219e9c) = 6u;
+    *(uint32_t *)(table + 0x30)     = sel - first_row;
+
+    for (row = 0u; row < 6u; ++row) {
+        uint8_t *r = table + row * 0x990u;
+        uint32_t idx = first_row + row;
+        char col1[129];
+        const char *nm = (idx < P4L_SLOTS && ((g_ui_snap_buf.mask >> idx) & 1u) != 0u)
+                             ? g_ui_snap_buf.slot[idx].id.name
+                             : "(Empty)";
+        fmt_slot_label(col1, idx, nm);
+        *(uint32_t *)(r + 0x40) = A9CLUT_TXT_FMT_V1;
+        clut_native_init_text_slot(r + 0x44);
+        clut_native_assign_text(r + 0x44, col1);
+        *(uint32_t *)(r + 0x328) = 1u;
+        *(uint32_t *)(r + 0x344) = 0xffffffffu;
+        *(uint32_t *)(r + 0x348) = 0xffffffffu;
+        *(uint32_t *)(r + 0x630) = 0u;
+        *(uint32_t *)(r + 0x650) = A9CLUT_TXT_FMT_V1;
+        clut_native_init_text_slot(r + 0x654);
+        clut_native_assign_text(r + 0x654, nm);
+        *(uint32_t *)(r + 0x938) = 1u;
+        *(uint32_t *)(r + 0x950) = 0x11u;
+        *(uint8_t  *)(r + 0x9a6) = 1u;
+        *(uint8_t  *)(r + 0x9a8) = 1u;
+    }
+}
+
+int a9clut_hook_slot_list_up(void *controller, const void *msg) {
+    a9clut_ui_state *ui = &g_a9clut_ui;
+    uint32_t before, after;
+    if (!a9clut_ui_scr7246_is_active()) return clut_chain_slot_list_up(controller, msg);
+    before = *clut_0008_selected_row();
+    (void)clut_orig_slot_list_up(controller, msg);
+    after = *clut_0008_selected_row();
+    if (after != before && after < P4L_SLOTS) {
+        ui->scr_slot = after;
+    } else {
+        ui->scr_slot = (ui->scr_slot == 0u) ? (P4L_SLOTS - 1u) : (ui->scr_slot - 1u);
+        *clut_0008_selected_row() = ui->scr_slot;
+    }
+    return 1;
+}
+
+int a9clut_hook_slot_list_down(void *controller, const void *msg) {
+    a9clut_ui_state *ui = &g_a9clut_ui;
+    uint32_t before, after;
+    if (!a9clut_ui_scr7246_is_active()) return clut_chain_slot_list_down(controller, msg);
+    before = *clut_0008_selected_row();
+    (void)clut_orig_slot_list_down(controller, msg);
+    after = *clut_0008_selected_row();
+    if (after != before && after < P4L_SLOTS) {
+        ui->scr_slot = after;
+    } else {
+        ui->scr_slot = (ui->scr_slot + 1u) % P4L_SLOTS;
+        *clut_0008_selected_row() = ui->scr_slot;
+    }
+    return 1;
+}
+
+int a9clut_hook_slot_list_touch0(void *controller, const void *msg) {
+    a9clut_ui_state *ui = &g_a9clut_ui;
+    uint32_t after;
+    if (!a9clut_ui_scr7246_is_active()) return clut_chain_slot_list_touch0(controller, msg);
+    (void)clut_orig_slot_list_touch0(controller, msg);
+    after = *clut_0008_selected_row();
+    if (after < P4L_SLOTS) {
+        ui->scr_slot = after;
+    } else if (msg) {
+        uint32_t row = *(const uint32_t *)((const uint8_t *)msg + 0x30);
+        if (row < P4L_SLOTS) {
+            ui->scr_slot = row;
+            *clut_0008_selected_row() = row;
+        }
+    }
+    return 1;
+}
+
+int a9clut_hook_slot_list_touch1(void *controller, const void *msg) {
+    a9clut_ui_state *ui = &g_a9clut_ui;
+    uint32_t after;
+    if (!a9clut_ui_scr7246_is_active()) return clut_chain_slot_list_touch1(controller, msg);
+    (void)clut_orig_slot_list_touch1(controller, msg);
+    after = *clut_0008_selected_row();
+    if (after < P4L_SLOTS) {
+        ui->scr_slot = after;
+    } else if (msg) {
+        uint32_t row = *(const uint32_t *)((const uint8_t *)msg + 0x18);
+        if (row < P4L_SLOTS) {
+            ui->scr_slot = row;
+            *clut_0008_selected_row() = row;
+        }
+    }
+    return 1;
+}
+
+int a9clut_hook_slot_list_confirm(void *controller, const void *msg) {
+    a9clut_ui_state *ui = &g_a9clut_ui;
+    uint32_t cur;
+    if (!a9clut_ui_scr7246_is_active()) return clut_chain_slot_list_confirm(controller, msg);
+    cur = *clut_0008_selected_row();
+    if (cur < P4L_SLOTS) ui->scr_slot = cur;
+    ui_refresh_library_meta(ui, P4L_OFF_SLOT);
+    if (((ui->occupied_mask >> ui->scr_slot) & 1u) == 0u) {
+        ui->scr_action_delete = 0u;
+        ui->scene = A9CLUT_SCENE_CARD_SELECT;
+        __atomic_store_n(&ui->mode, A9CLUT_UIM_SCR_CARD, __ATOMIC_RELEASE);
+        ui_route_scene(controller, A9CLUT_SCENE_CARD_SELECT);
+    } else {
+        ui->scene = A9CLUT_SCENE_SLOT_ACTION;
+        __atomic_store_n(&ui->mode, A9CLUT_UIM_SCR_ACTION, __ATOMIC_RELEASE);
+        ui_route_scene(controller, A9CLUT_SCENE_SLOT_ACTION);
+    }
+    return 1;
+}
+
+int a9clut_hook_slot_list_cancel(void *controller, const void *msg) {
+    if (!a9clut_ui_scr7246_is_active()) return clut_chain_slot_list_cancel(controller, msg);
+    close_scr7246_flow();
+    if (controller && *(void **)((uint8_t *)controller + 0x170)) {
+        return clut_orig_slot_list_cancel(controller, msg);
+    }
+    return 1;
+}
+
+int a9clut_hook_slot_action_confirm(void *controller, const void *msg) {
+    a9clut_ui_state *ui = &g_a9clut_ui;
+    uint32_t st;
+    if (!a9clut_ui_scr7246_is_active()) return clut_chain_slot_action_confirm(controller, msg);
+    st = clut_native_controller_state((uint8_t *)controller + 0x190);
+    if (st == 5u) {
+        ui->scr_action_delete = 0u;
+        ui->scene = A9CLUT_SCENE_CARD_SELECT;
+        __atomic_store_n(&ui->mode, A9CLUT_UIM_SCR_CARD, __ATOMIC_RELEASE);
+        ui_route_scene(controller, A9CLUT_SCENE_CARD_SELECT);
+    } else if (st == 4u) {
+        ui->scr_action_delete = 1u;
+        ui->scene = A9CLUT_SCENE_IMPORT_CONFIRM;
+        __atomic_store_n(&ui->mode, A9CLUT_UIM_SCR_CONFIRM, __ATOMIC_RELEASE);
+        ui_route_scene(controller, A9CLUT_SCENE_IMPORT_CONFIRM);
+    } else {
+        ui->scene = A9CLUT_SCENE_SLOT_LIST;
+        __atomic_store_n(&ui->mode, A9CLUT_UIM_SCR_SLOTS, __ATOMIC_RELEASE);
+        ui_route_back(controller);
+    }
+    return 1;
+}
+
+int a9clut_hook_slot_action_cancel(void *controller, const void *msg) {
+    a9clut_ui_state *ui = &g_a9clut_ui;
+    if (!a9clut_ui_scr7246_is_active()) return clut_chain_slot_action_cancel(controller, msg);
+    ui->scene = A9CLUT_SCENE_SLOT_LIST;
+    __atomic_store_n(&ui->mode, A9CLUT_UIM_SCR_SLOTS, __ATOMIC_RELEASE);
+    ui_route_back(controller);
+    return 1;
+}
+
+int a9clut_hook_card_confirm(void *controller, const void *msg) {
+    a9clut_ui_state *ui = &g_a9clut_ui;
+    uint32_t st;
+    if (!a9clut_ui_scr7246_is_active()) return clut_chain_card_confirm(controller, msg);
+    st = clut_native_controller_state((uint8_t *)controller + 0x190);
+    if (st != 7u && st != 8u) return 1;
+    ui->scr_card = (st == 8u) ? 0u : 1u;
+    ui->scene = A9CLUT_SCENE_WAIT;
+    __atomic_store_n(&ui->mode, A9CLUT_UIM_SCR_SCAN, __ATOMIC_RELEASE);
+    (void)a9clut_worker_submit(A9CLUT_REQ_SCAN, ui->scr_slot, 0u, ui->scr_card, NULL);
+    ui_route_scene(controller, A9CLUT_SCENE_WAIT);
+    return 1;
+}
+
+int a9clut_hook_card_cancel(void *controller, const void *msg) {
+    a9clut_ui_state *ui = &g_a9clut_ui;
+    if (!a9clut_ui_scr7246_is_active()) return clut_chain_card_cancel(controller, msg);
+    ui->scene = A9CLUT_SCENE_SLOT_LIST;
+    __atomic_store_n(&ui->mode, A9CLUT_UIM_SCR_SLOTS, __ATOMIC_RELEASE);
+    ui_route_back(controller);
+    return 1;
+}
+
+void a9clut_hook_file_pres_update(void *presenter) {
+    a9clut_ui_state *ui = &g_a9clut_ui;
+    p4l_candidate cands[6];
+    uint32_t total = 0u, row, sel, first_row;
+    uint8_t *view, *table;
+    void *ref;
+
+    if (!a9clut_ui_scr7246_is_active()) {
+        clut_chain_file_pres_update(presenter);
+        return;
+    }
+    clut_orig_file_pres_update(presenter);
+    if (!presenter) return;
+    view = *(uint8_t **)((uint8_t *)presenter + 0x20);
+    if (!view) return;
+    ref = view + 0x18;
+    table = (uint8_t *)clut_native_text_item(&ref);
+    if (!table) return;
+
+    sel = *clut_0004_selected_row();
+    if (ui->scr_cand_count > 0u && sel >= ui->scr_cand_count) sel = ui->scr_cand_count - 1u;
+    first_row = (sel >= 6u) ? (sel - 5u) : 0u;
+    memset(cands, 0, sizeof(cands));
+    (void)a9clut_ap_get_candidates(first_row, 6u, cands, &total);
+    ui->scr_cand_count = total;
+
+    *(uint32_t *)(table + 0x219e98) = total;
+    *(uint32_t *)(table + 0x219e9c) = (total < 6u) ? total : 6u;
+    *(uint32_t *)(table + 0x30)     = sel - first_row;
+    for (row = 0u; row < 6u; ++row) {
+        uint8_t *r = table + row * 0x990u;
+        uint32_t idx = first_row + row;
+        if (idx >= total) {
+            memset(r, 0, 0x990u);
+            *(uint32_t *)(r + 0x40)  = 0xffffffffu;
+            *(uint32_t *)(r + 0x344) = A9CLUT_TXT_EMPTY;
+            *(uint32_t *)(r + 0x650) = 0xffffffffu;
+            *(uint8_t  *)(r + 0x9a6) = 0u;
+            *(uint8_t  *)(r + 0x9a8) = 0u;
+            continue;
+        }
+        *(uint32_t *)(r + 0x40)  = 0xffffffffu;
+        *(uint32_t *)(r + 0x328) = 0u;
+        *(uint32_t *)(r + 0x344) = 0x0207a029u;
+        clut_native_init_text_slot(r + 0x34c);
+        clut_native_assign_text(r + 0x34c, cands[row].filename);
+        *(uint32_t *)(r + 0x630) = 1u;
+        *(uint32_t *)(r + 0x650) = 0xffffffffu;
+        *(uint32_t *)(r + 0x938) = 0u;
+        *(uint32_t *)(r + 0x950) = 0xfu;
+        *(uint32_t *)(r + 0x970) = 1u;
+        *(uint32_t *)(r + 0x974) = (ui->scr_card == 1u) ? 1u : 0u;
+        *(uint8_t  *)(r + 0x9a6) = 1u;
+        *(uint8_t  *)(r + 0x9a8) = 1u;
+    }
+}
+
+int a9clut_hook_file_confirm(void *controller, const void *msg) {
+    a9clut_ui_state *ui = &g_a9clut_ui;
+    if (!a9clut_ui_scr7246_is_active()) return clut_chain_file_confirm(controller, msg);
+    if (ui->scr_cand_count == 0u) return 1;
+    ui->scr_file_row = *clut_0004_selected_row();
+    if (ui->scr_file_row >= ui->scr_cand_count) ui->scr_file_row = 0u;
+    ui->scr_action_delete = 0u;
+    ui->scene = A9CLUT_SCENE_IMPORT_CONFIRM;
+    __atomic_store_n(&ui->mode, A9CLUT_UIM_SCR_CONFIRM, __ATOMIC_RELEASE);
+    ui_route_scene(controller, A9CLUT_SCENE_IMPORT_CONFIRM);
+    return 1;
+}
+
+int a9clut_hook_file_cancel(void *controller, const void *msg) {
+    a9clut_ui_state *ui = &g_a9clut_ui;
+    if (!a9clut_ui_scr7246_is_active()) return clut_chain_file_cancel(controller, msg);
+    ui->scene = A9CLUT_SCENE_SLOT_LIST;
+    __atomic_store_n(&ui->mode, A9CLUT_UIM_SCR_SLOTS, __ATOMIC_RELEASE);
+    ui_route_pop_to(controller, A9CLUT_SCENE_SLOT_LIST);
+    return 1;
+}
+
+int a9clut_hook_file_exit(void *controller, const void *msg) {
+    if (!a9clut_ui_scr7246_is_active()) return clut_chain_file_menu(controller, msg);
+    close_scr7246_flow();
+    return clut_chain_file_menu(controller, msg);
+}
+
+void a9clut_hook_confirm_pres_update(void *presenter) {
+    if (!a9clut_ui_scr7246_is_active()) {
+        clut_chain_confirm_pres_update(presenter);
+        return;
+    }
+    set_clut_headers(1);
+    clut_orig_confirm_pres_update(presenter);
+}
+
+int a9clut_hook_confirm_ok(void *controller, const void *msg) {
+    a9clut_ui_state *ui = &g_a9clut_ui;
+    uint32_t st;
+    if (!a9clut_ui_scr7246_is_active()) return clut_chain_confirm_ok(controller, msg);
+    st = clut_native_controller_state((uint8_t *)controller + 0x190);
+    if (st == 7u) {
+        ui->scene = A9CLUT_SCENE_WAIT;
+        __atomic_store_n(&ui->mode, A9CLUT_UIM_SCR_SAVING, __ATOMIC_RELEASE);
+        if (ui->scr_action_delete) {
+            (void)a9clut_worker_submit(A9CLUT_REQ_DELETE, 0u, (1u << ui->scr_slot), 0u, NULL);
+        } else {
+            (void)a9clut_worker_submit(A9CLUT_REQ_IMPORT, ui->scr_slot,
+                                       ui->scr_file_row, ui->scr_card, NULL);
+        }
+        ui_route_scene(controller, A9CLUT_SCENE_WAIT);
+    } else {
+        ui->scene = A9CLUT_SCENE_SLOT_LIST;
+        __atomic_store_n(&ui->mode, A9CLUT_UIM_SCR_SLOTS, __ATOMIC_RELEASE);
+        ui_route_back(controller);
+    }
+    return 1;
+}
+
+int a9clut_hook_confirm_cancel(void *controller, const void *msg) {
+    a9clut_ui_state *ui = &g_a9clut_ui;
+    if (!a9clut_ui_scr7246_is_active()) return clut_chain_confirm_cancel(controller, msg);
+    ui->scene = A9CLUT_SCENE_SLOT_LIST;
+    __atomic_store_n(&ui->mode, A9CLUT_UIM_SCR_SLOTS, __ATOMIC_RELEASE);
+    ui_route_back(controller);
+    return 1;
+}
+
+int a9clut_hook_wait_tick(void *controller) {
+    a9clut_ui_state *ui = &g_a9clut_ui;
+    a9clut_ap_state *ap = a9clut_ap_get_state();
+    if (!a9clut_ui_scr7246_is_active()) return clut_chain_wait_tick(controller);
+    if (clut_native_manager_get() != NULL) {
+        if (__atomic_load_n(&ap->req_pending, __ATOMIC_ACQUIRE) ||
+            __atomic_load_n(&ap->worker_state, __ATOMIC_ACQUIRE) == A9CLUT_WST_RUNNING) {
+            return 1; /* Keep wait spinner active until async worker finishes */
+        }
+    } else if (__atomic_load_n(&ap->req_pending, __ATOMIC_ACQUIRE)) {
+        (void)a9clut_worker_step_once();
+    }
+    if (ui->mode == A9CLUT_UIM_SCR_SCAN) {
+        uint32_t total = 0u;
+        (void)a9clut_ap_get_candidates(0u, 0u, NULL, &total);
+        ui->scr_cand_count = total;
+        *clut_0004_file_count1() = total;
+        *clut_0004_file_count2() = total;
+        *clut_0004_selected_row() = 0u;
+        if (total > 0u) {
+            ui->scene = A9CLUT_SCENE_FILE_SELECT;
+            __atomic_store_n(&ui->mode, A9CLUT_UIM_SCR_FILES, __ATOMIC_RELEASE);
+            ui_route_scene(controller, A9CLUT_SCENE_FILE_SELECT);
+        } else {
+            ui->scene = A9CLUT_SCENE_SLOT_LIST;
+            __atomic_store_n(&ui->mode, A9CLUT_UIM_SCR_SLOTS, __ATOMIC_RELEASE);
+            ui_route_pop_to(controller, A9CLUT_SCENE_SLOT_LIST);
+        }
+    } else {
+        ui_refresh_library_meta(ui, P4L_OFF_SLOT);
+        ui->scene = A9CLUT_SCENE_SLOT_LIST;
+        __atomic_store_n(&ui->mode, A9CLUT_UIM_SCR_SLOTS, __ATOMIC_RELEASE);
+        set_clut_headers(1);
+        ui_route_pop_to(controller, A9CLUT_SCENE_SLOT_LIST);
+    }
+    return 1;
+}
+
+void a9clut_hook_delall_pres_update(void *presenter) {
+    if (!a9clut_ui_scr7246_is_active()) {
+        clut_chain_delall_pres_update(presenter);
+        return;
+    }
+    set_clut_headers(1);
+    clut_orig_delall_pres_update(presenter);
+}
+
+int a9clut_hook_delall_ok(void *controller, const void *msg) {
+    a9clut_ui_state *ui = &g_a9clut_ui;
+    uint32_t st;
+    if (!a9clut_ui_scr7246_is_active()) return clut_chain_delall_ok(controller, msg);
+    st = clut_native_controller_state((uint8_t *)controller + 0x190);
+    if (st == 6u) {
+        ui->scene = A9CLUT_SCENE_DELALL_WAIT;
+        __atomic_store_n(&ui->mode, A9CLUT_UIM_SCR_SAVING, __ATOMIC_RELEASE);
+        (void)a9clut_worker_submit(A9CLUT_REQ_DELETE, 0u, 0xFFFFu, 0u, NULL);
+        ui_route_scene(controller, A9CLUT_SCENE_DELALL_WAIT);
+    } else {
+        close_scr7246_flow();
+        ui_route_back(controller);
+    }
+    return 1;
+}
+
+int a9clut_hook_delall_wait_tick(void *controller) {
+    a9clut_ap_state *ap = a9clut_ap_get_state();
+    if (!a9clut_ui_scr7246_is_active()) return clut_chain_delall_wait_tick(controller);
+    if (clut_native_manager_get() != NULL) {
+        if (__atomic_load_n(&ap->req_pending, __ATOMIC_ACQUIRE) ||
+            __atomic_load_n(&ap->worker_state, __ATOMIC_ACQUIRE) == A9CLUT_WST_RUNNING) {
+            return 1;
+        }
+    } else if (__atomic_load_n(&ap->req_pending, __ATOMIC_ACQUIRE)) {
+        (void)a9clut_worker_step_once();
+    }
+    close_scr7246_flow();
+    ui_route_back(controller);
+    return 1;
+}

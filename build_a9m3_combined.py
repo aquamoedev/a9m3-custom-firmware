@@ -1,0 +1,981 @@
+#!/usr/bin/env python3
+"""Build unified combined Sony A9M3 (ILCE-9M3, Firmware 4.00) firmware artifacts
+combining BOTH:
+  1. a9csnd  - Custom Shutter Sounds (4 slots, Screen[7] rows 10..11, 0x59E..0x5A2)
+  2. a9clut  - Full A7M4-Parity Custom Photo LUTs (16 slots, camera-look v2 JSON,
+               0xC7/0xC6 UI + 0x020F0001 touch + 8+1 strength editor, Color/Tone
+               Row 7 0x5A3..0x5A6, CP 63-bank engine + 178-row Gamma table)
+
+Unverified experimental lens-unlock patches (exp/lens-unlock) are strictly excluded.
+
+Outputs under a9m3-custom-firmware/output/a9m3-combined/:
+    lib/appFw.so
+    share/app/string_*_{horizontal,vertical}.uxc
+    cp/cpapp-b.bin
+    build-manifest.json
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import shutil
+import struct
+import subprocess
+import sys
+from pathlib import Path
+
+from elftools.elf.elffile import ELFFile
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent
+STOCK_FW = (
+    ROOT / "unpacked" / "a9m3_fw" / "firmware.tar_unpacked" /
+    "0700_part_image" / "dev" / "nflasha15_unpacked"
+)
+STOCK_APPFW = STOCK_FW / "lib" / "appFw.so"
+STOCK_APP_DIR = STOCK_FW / "share" / "app"
+STOCK_CPAPP = (
+    ROOT / "unpacked" / "a9m3_fw" / "firmware.tar_unpacked" /
+    "0700_part_image" / "dev" / "nflasha8_unpacked" / "cpapp-b.bin"
+)
+STOCK_APPFW_SHA = "81a40044a4a2f5ec498a3666d0ba4c1a9256d9ec9fa4cceb08227e42ea6d211d"
+
+CSND_DIR = HERE / "native" / "a9csnd"
+CLUT_DIR = HERE / "native" / "a9clut"
+OUT_DIR = HERE / "output" / "a9m3-combined"
+
+# ---------- AP Unified Memory Layout (ZERO overlap between a9csnd and a9clut) ----------
+CSND_RX_OFF = 0x05CC0000
+CSND_RX_VA  = 0x09580000
+CSND_RX_SZ  = 0x00020000
+
+CSND_RW_OFF = 0x05CE0000
+CSND_RW_VA  = 0x095A0000
+CSND_RW_SZ  = 0x00010000
+
+CLUT_RX_OFF = 0x05CF0000
+CLUT_RX_VA  = 0x095B0000
+CLUT_RX_SZ  = 0x00030000  # 192 KiB
+
+CLUT_RW_OFF = 0x05D20000
+CLUT_RW_VA  = 0x095E0000
+CLUT_RW_SZ  = 0x00010000  # 64 KiB
+
+RELOCATED_JMPREL_VA  = 0x09590000
+RELOCATED_JMPREL_OFF = 0x05CD0000
+RELOCATED_PHDR_VA    = 0x09598000
+RELOCATED_PHDR_OFF   = 0x05CD8000
+
+# Stock appFw.so ELF constants
+DT_RELA      = 7
+DT_RELASZ    = 8
+DT_JMPREL    = 23
+DT_RELACOUNT = 0x6FFFFFF9
+
+STOCK_RELA_OFF     = 0x0000F3E8
+STOCK_RELA_SZ      = 0x017A6918
+STOCK_RELACOUNT    = 0x000F9E9A
+STOCK_JMPREL_OFF   = 0x017B5D00
+STOCK_JMPREL_SZ    = 0x00005028
+STOCK_DYNAMIC_OFF  = 0x05457138
+STOCK_DYNAMIC_SZ   = 0x00000310
+STOCK_SHOFF        = 0x05CB6300
+STOCK_SHNUM        = 27
+PT1_DELTA          = 0x00010000
+
+PT_LOAD = 1
+PF_X    = 1
+PF_W    = 2
+PF_R    = 4
+R_AARCH64_RELATIVE = 0x403
+
+SCREEN7_VA    = 0x049B31F8  # Shutter/Silent (a9csnd rows 10..11)
+COLOR_SCR_VA  = 0x049B4EE0  # Color/Tone (a9clut row 7)
+
+# ---------- CP Unified Memory Layout (ZERO overlap between a9csnd and a9clut) ----------
+CP_LOAD_BASE      = 0x00108000
+CP_CSND_CAVE_VA   = 0x00D006A4
+CP_CSND_CAVE_SZ   = 0x00002080
+CP_CLUT_SLACK_VA  = 0x00CCB840
+CP_CLUT_SLACK_SZ  = 0x000007C0
+CP_CLUT_RW_VA     = 0x0010A000
+CP_CLUT_RW_SZ     = 0x00006000
+CP_CLUT_RX_VA     = 0x00110000
+CP_CLUT_RX_SZ     = 0x00018000
+
+# ---------- Combined UXC Strings (a9csnd 0x1E00AB44..5D + a9clut 0x1E00AB5E..6F; EVEN!) ----------
+UXC_STRINGS_CSND = [
+    (0x1E00AB44, "自定义快门声音",                 "Custom Shutter Sound"),
+    (0x1E00AB45, "选择自定义快门声音或关闭。",      "Selects a custom shutter sound or turns it off."),
+    (0x1E00AB46, "导入快门声音",                   "Import Shutter Sound"),
+    (0x1E00AB47, "导入、替换或删除自定义快门声音。", "Import, replace, or delete custom shutter sounds."),
+    (0x1E00AB48, "快门声音A",                      "Shutter Sound A"),
+    (0x1E00AB49, "快门声音B",                      "Shutter Sound B"),
+    (0x1E00AB4A, "快门声音C",                      "Shutter Sound C"),
+    (0x1E00AB4B, "快门声音D",                      "Shutter Sound D"),
+    (0x1E00AB4C, "导入/编辑",                      "Import/Edit"),
+    (0x1E00AB4D, "从媒体卡导入、替换或删除快门声音。", "Import, replace, or delete shutter sounds from a media card."),
+    (0x1E00AB4E, "删除所有",                       "Delete All"),
+    (0x1E00AB4F, "删除所有已导入的快门声音。",       "Deletes all imported custom shutter sounds."),
+    (0x1E00AB50, "${v1}",                          "${v1}"),
+    (0x1E00AB51, "快门声音",                       "Shutter Sound"),
+    (0x1E00AB52, "媒体名称",                       "Media Name"),
+    (0x1E00AB53, "",                               ""),
+    (0x1E00AB54, "删除所有已导入的快门声音？",       "Delete all imported custom shutter sounds?"),
+    (0x1E00AB55, "",                               ""),
+    (0x1E00AB56, "是否将此音频文件导入？",           "Import this audio file?"),
+    (0x1E00AB57, "是否删除此快门声音？",             "Delete this custom shutter sound?"),
+    (0x1E00AB58, "音量调节",                       "Shutter Sound Volume"),
+    (0x1E00AB59, "调节自定义快门声音的播放音量。",   "Adjusts custom shutter sound playback volume."),
+    (0x1E00AB5A, "1档",                            "Level 1"),
+    (0x1E00AB5B, "2档",                            "Level 2"),
+    (0x1E00AB5C, "3档",                            "Level 3"),
+    (0x1E00AB5D, "",                               ""),
+]
+
+UXC_STRINGS_CLUT = [
+    (0x1E00AB5E, "自定义照片色彩",                  "Custom Photo LUT"),
+    (0x1E00AB5F, "选择、导入或管理自定义照片色彩方案。", "Select, import, or manage custom photo color looks."),
+    (0x1E00AB60, "选择/微调色彩",                   "Select / Adjust LUT"),
+    (0x1E00AB61, "切换自定义照片色彩方案并微调参数与强度。", "Selects a custom photo look and adjusts parameters and strength."),
+    (0x1E00AB62, "导入/管理色彩",                   "Import / Manage LUT"),
+    (0x1E00AB63, "从媒体卡导入、替换或删除自定义照片色彩方案。", "Import, replace, or delete custom photo looks from a media card."),
+    (0x1E00AB64, "删除所有色彩",                    "Delete All Custom LUTs"),
+    (0x1E00AB65, "删除所有已导入的自定义照片色彩方案。", "Deletes all imported custom photo color looks."),
+    (0x1E00AB66, "效果强度",                        "Effect Strength"),
+    (0x1E00AB67, "删除所有已导入的照片色彩方案？",    "Delete all imported custom photo looks?"),
+    (0x1E00AB68, "是否将此照片色彩方案导入？",        "Import this custom photo look file?"),
+    (0x1E00AB69, "是否删除此自定义照片色彩方案？",    "Delete this custom photo look slot?"),
+    (0x1E00AB6A, "色彩方案",                        "Custom LUT"),
+    (0x1E00AB6B, "方案文件",                        "LUT File"),
+    (0x1E00AB6C, "(未导入)",                        "(Empty)"),
+    (0x1E00AB6D, "色彩方案文件格式无效。",            "Invalid custom LUT JSON file."),
+    (0x1E00AB6E, "相机正忙，请稍后再试。",            "Camera is busy. Please try again."),
+    (0x1E00AB6F, "存储卡或读写错误。",               "Media card or storage I/O error."),
+    *[(0x1E00AB70 + i, f"色彩 {i + 1:02d}", f"LUT {i + 1:02d}") for i in range(16)],
+]
+
+UXC_STRINGS_ALL = UXC_STRINGS_CSND + UXC_STRINGS_CLUT
+assert len(UXC_STRINGS_ALL) % 2 == 0
+
+
+def run_zig(cmd: list[str], label: str) -> None:
+    res = subprocess.run(cmd, capture_output=True, text=True)
+    if res.returncode != 0:
+        raise RuntimeError(f"{label} failed:\n{res.stderr}\n{res.stdout}")
+
+
+def read_elf_syms(elf_path: Path, mask_thumb: bool = False) -> dict[str, int]:
+    syms: dict[str, int] = {}
+    with elf_path.open("rb") as fp:
+        elf = ELFFile(fp)
+        st = elf.get_section_by_name(".symtab")
+        for s in st.iter_symbols():
+            if s.name:
+                val = s.entry["st_value"]
+                syms[s.name] = (val & ~1) if mask_thumb else val
+    return syms
+
+
+def compile_a9csnd_ap() -> tuple[Path, dict[str, int]]:
+    srcs = [
+        CSND_DIR / "src" / "sound_core.c",
+        CSND_DIR / "src" / "convert.c",
+        CSND_DIR / "src" / "a9_slot_store.c",
+        CSND_DIR / "src" / "a9_sound_engine.c",
+        CSND_DIR / "src" / "a9_sd_backend.c",
+        CSND_DIR / "src" / "a9_private_worker.c",
+        CSND_DIR / "src" / "a9_private_selector.c",
+        CSND_DIR / "src" / "a9_menu_tables.c",
+        CSND_DIR / "src" / "a9_controller_wiring.c",
+        CSND_DIR / "src" / "a9_menu_hooks.S",
+    ]
+    out_elf = CSND_DIR / "a9csnd.elf"
+    run_zig([
+        sys.executable, "-m", "ziglang", "cc",
+        "-target", "aarch64-linux-musl",
+        "-fPIC", "-fvisibility=hidden", "-O2",
+        "-ffreestanding", "-fno-builtin", "-fno-stack-protector",
+        "-Wall", "-Wextra",
+        f"-I{CSND_DIR / 'include'}",
+        f"-Wl,-T,{CSND_DIR / 'layout.ld'}",
+        "-Wl,-Bsymbolic", "-shared", "-nostdlib",
+        "-o", str(out_elf),
+        *[str(s) for s in srcs],
+    ], "compile a9csnd.elf")
+    return out_elf, read_elf_syms(out_elf)
+
+
+def write_chain_ld(csnd_syms: dict[str, int], chain_ld: Path) -> None:
+    """Bind clut_chain_* symbols directly to compiled a9csnd entrypoints."""
+    mapping = {
+        "clut_chain_t1_insert":             "a9_tramp_t1_insert",
+        "clut_chain_t2_insert":             "a9_tramp_t2_insert",
+        "clut_chain_t3_insert":             "a9_tramp_t3_insert",
+        "clut_chain_t4_insert":             "a9_tramp_t4_insert",
+        "clut_chain_t5_insert":             "a9_tramp_t5_insert",
+        "clut_chain_t6_insert":             "a9_tramp_t6_insert",
+        "clut_chain_t7_insert":             "a9_tramp_t7_insert",
+        "clut_chain_sequence_power_on":     "a9_hook_sequence_power_on",
+        "clut_chain_snd_init_worker":       "a9_hook_snd_init_worker",
+        "clut_chain_menu_route":            "a9_hook_menu_route",
+        "clut_chain_slot_list_pres_update": "a9_hook_slot_list_pres_update",
+        "clut_chain_slot_list_up":          "a9_hook_slot_list_up",
+        "clut_chain_slot_list_down":        "a9_hook_slot_list_down",
+        "clut_chain_slot_list_touch0":      "a9_hook_slot_list_touch0",
+        "clut_chain_slot_list_touch1":      "a9_hook_slot_list_touch1",
+        "clut_chain_slot_list_confirm":     "a9_hook_slot_list_confirm",
+        "clut_chain_slot_list_cancel":      "a9_hook_slot_list_cancel",
+        "clut_chain_slot_action_confirm":   "a9_hook_slot_action_confirm",
+        "clut_chain_slot_action_cancel":    "a9_hook_slot_action_cancel",
+        "clut_chain_card_confirm":          "a9_hook_card_confirm",
+        "clut_chain_card_cancel":           "a9_hook_card_cancel",
+        "clut_chain_file_pres_update":      "a9_hook_file_pres_update",
+        "clut_chain_file_confirm":          "a9_hook_file_confirm",
+        "clut_chain_file_cancel":           "a9_hook_file_cancel",
+        "clut_chain_file_menu":             "a9_hook_file_menu",
+        "clut_chain_confirm_pres_update":   "a9_hook_confirm_pres_update",
+        "clut_chain_confirm_ok":            "a9_hook_confirm_ok",
+        "clut_chain_confirm_cancel":        "a9_hook_confirm_cancel",
+        "clut_chain_wait_tick":             "a9_hook_wait_tick",
+        "clut_chain_delall_pres_update":    "a9_hook_delall_pres_update",
+        "clut_chain_delall_ok":             "a9_hook_delall_ok",
+        "clut_chain_delall_wait_tick":      "a9_hook_delall_wait_tick",
+    }
+    lines = ["/* Auto-generated by build_a9m3_combined.py: exact a9csnd chain entrypoints */"]
+    for dst, src in mapping.items():
+        if src not in csnd_syms:
+            raise KeyError(f"Missing {src} in a9csnd.elf")
+        lines.append(f"{dst} = {hex(csnd_syms[src])};")
+    chain_ld.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def compile_a9clut_ap(chain_ld: Path | None = None) -> tuple[Path, dict[str, int]]:
+    srcs = [
+        CLUT_DIR / "common" / "p4_json.c",
+        CLUT_DIR / "common" / "p4_library.c",
+        CLUT_DIR / "common" / "lut_cache.c",
+        CLUT_DIR / "common" / "p6_blend.c",
+        CLUT_DIR / "ap" / "ap_sd_ports.c",
+        CLUT_DIR / "ap" / "ap_ipc_worker.c",
+        CLUT_DIR / "ap" / "ap_color_hooks.c",
+        CLUT_DIR / "ap" / "ap_menu_tables.c",
+        CLUT_DIR / "ap" / "ap_ui_dispatch.c",
+        CLUT_DIR / "ap" / "ap_control_hooks.S",
+    ]
+    out_elf = CLUT_DIR / "ap" / "a9clut_ap.elf"
+    ld_args = [f"-Wl,-T,{CLUT_DIR / 'ap' / 'ap_layout.ld'}"]
+    if chain_ld is not None:
+        ld_args.append(str(chain_ld))
+
+    run_zig([
+        sys.executable, "-m", "ziglang", "cc",
+        "-target", "aarch64-linux-musl",
+        "-std=c11", "-fPIC", "-fvisibility=hidden", "-O2",
+        "-ffreestanding", "-fno-builtin", "-fno-stack-protector",
+        "-ffunction-sections", "-fdata-sections",
+        "-Wall", "-Wextra", "-Werror",
+        f"-I{CLUT_DIR / 'common'}",
+        f"-I{CLUT_DIR / 'ap'}",
+        *ld_args,
+        "-Wl,-z,max-page-size=0x1000",
+        "-Wl,--gc-sections", "-Wl,-Bsymbolic",
+        "-shared", "-nostdlib",
+        "-o", str(out_elf),
+        *[str(s) for s in srcs],
+    ], "compile a9clut_ap.elf")
+    return out_elf, read_elf_syms(out_elf)
+
+
+def compile_a9csnd_cp() -> tuple[Path, dict[str, int]]:
+    out_elf = CSND_DIR / "a9_cp_hooks.elf"
+    run_zig([
+        sys.executable, "-m", "ziglang", "cc",
+        "-target", "thumb-freestanding-eabi",
+        "-mcpu=cortex_r5", "-ffreestanding", "-nostdlib",
+        f"-Wl,-T,{CSND_DIR / 'cp_layout.ld'}",
+        "-o", str(out_elf),
+        str(CSND_DIR / "src" / "a9_cp_shutter_hook.S"),
+    ], "compile a9_cp_hooks.elf")
+    return out_elf, read_elf_syms(out_elf, mask_thumb=True)
+
+
+def compile_a9clut_cp() -> tuple[Path, dict[str, int]]:
+    """Compile CP C sources & cp_gates.S as Thumb-2 and boot_wrapper.S as ARM32
+    (exact parity with test_a9clut_cp_unicorn.py)."""
+    obj_dir = CLUT_DIR / "cp" / ".obj"
+    obj_dir.mkdir(parents=True, exist_ok=True)
+    objs: list[Path] = []
+    c_srcs = [
+        CLUT_DIR / "common" / "cache_core.c",
+        CLUT_DIR / "common" / "p6_blend.c",
+        CLUT_DIR / "cp" / "color_engine.c",
+        CLUT_DIR / "cp" / "rpc_handler.c",
+    ]
+    for src in c_srcs:
+        obj = obj_dir / f"{src.stem}.o"
+        run_zig([
+            sys.executable, "-m", "ziglang", "cc",
+            "-target", "thumb-freestanding-eabi",
+            "-mcpu=cortex_r5", "-std=c11", "-O2",
+            "-ffreestanding", "-fno-builtin", "-fno-stack-protector",
+            "-ffunction-sections", "-fdata-sections",
+            "-Wall", "-Wextra", "-Werror",
+            f"-I{CLUT_DIR / 'common'}",
+            f"-I{CLUT_DIR / 'cp'}",
+            "-c", str(src), "-o", str(obj),
+        ], f"compile {src.name}")
+        objs.append(obj)
+
+    for asm, target in [
+        (CLUT_DIR / "cp" / "boot_wrapper.S", "arm-freestanding-eabi"),
+        (CLUT_DIR / "cp" / "cp_gates.S",     "thumb-freestanding-eabi"),
+    ]:
+        obj = obj_dir / f"{asm.stem}.o"
+        run_zig([
+            sys.executable, "-m", "ziglang", "cc",
+            "-target", target, "-mcpu=cortex_r5",
+            "-c", str(asm), "-o", str(obj),
+        ], f"assemble {asm.name}")
+        objs.append(obj)
+
+    out_elf = CLUT_DIR / "cp" / "a9clut_cp.elf"
+    run_zig([
+        sys.executable, "-m", "ziglang", "cc",
+        "-target", "arm-freestanding-eabi", "-mcpu=cortex_r5",
+        "-nostdlib", "-Wl,--gc-sections",
+        f"-Wl,-T,{CLUT_DIR / 'cp' / 'cp_layout.ld'}",
+        "-o", str(out_elf),
+        *[str(o) for o in objs],
+    ], "link a9clut_cp.elf")
+    return out_elf, read_elf_syms(out_elf, mask_thumb=True)
+
+
+def encode_arm64_b(src_va: int, dst_va: int, link: bool) -> bytes:
+    delta = dst_va - src_va
+    if delta % 4 != 0:
+        raise ValueError(f"Unaligned A64 branch {hex(src_va)} -> {hex(dst_va)}")
+    imm26 = delta >> 2
+    if not (-(1 << 25) <= imm26 < (1 << 25)):
+        raise ValueError(f"A64 branch out of range: {hex(src_va)} -> {hex(dst_va)}")
+    op = 0x94000000 if link else 0x14000000
+    return struct.pack("<I", op | (imm26 & 0x03FFFFFF))
+
+
+def encode_arm32_bl(src_va: int, dst_va: int) -> bytes:
+    delta = dst_va - (src_va + 8)
+    if delta % 4 != 0 or not (-(1 << 25) <= delta < (1 << 25)):
+        raise ValueError(f"ARM32 BL out of range: {hex(src_va)} -> {hex(dst_va)}")
+    imm24 = (delta >> 2) & 0x00FFFFFF
+    return struct.pack("<I", 0xEB000000 | imm24)
+
+
+def encode_thumb_bw(src_va: int, dst_va: int, link: bool = False) -> bytes:
+    delta = dst_va - (src_va + 4)
+    if delta & 1 or not (-(1 << 24) <= delta < (1 << 24)):
+        raise ValueError(f"Thumb B/BL.W out of range: {hex(src_va)} -> {hex(dst_va)}")
+    s = 1 if delta < 0 else 0
+    u = delta & 0x1FFFFFF
+    i1 = (u >> 23) & 1
+    i2 = (u >> 22) & 1
+    j1 = (~(i1 ^ s)) & 1
+    j2 = (~(i2 ^ s)) & 1
+    imm10 = (u >> 12) & 0x3FF
+    imm11 = (u >> 1) & 0x7FF
+    hw1 = 0xF000 | (s << 10) | imm10
+    hw2 = (0xD000 if link else 0x9000) | (j1 << 13) | (j2 << 11) | imm11
+    return struct.pack("<HH", hw1, hw2)
+
+
+def encode_thumb_movw(rd: int, imm16: int) -> bytes:
+    imm4 = (imm16 >> 12) & 0xF
+    i = (imm16 >> 11) & 1
+    imm3 = (imm16 >> 8) & 0x7
+    imm8 = imm16 & 0xFF
+    hw1 = 0xF240 | (i << 10) | imm4
+    hw2 = (imm3 << 12) | (rd << 8) | imm8
+    return struct.pack("<HH", hw1, hw2)
+
+
+def encode_thumb_movt(rd: int, imm16: int) -> bytes:
+    imm4 = (imm16 >> 12) & 0xF
+    i = (imm16 >> 11) & 1
+    imm3 = (imm16 >> 8) & 0x7
+    imm8 = imm16 & 0xFF
+    hw1 = 0xF2C0 | (i << 10) | imm4
+    hw2 = (imm3 << 12) | (rd << 8) | imm8
+    return struct.pack("<HH", hw1, hw2)
+
+
+def va_to_file_off(va: int) -> int:
+    if va < 0x04978D7D:
+        return va
+    if 0x04989158 <= va < 0x09573500:
+        return va - PT1_DELTA
+    raise ValueError(f"VA {hex(va)} outside stock PT_LOADs")
+
+
+def extract_module_blobs(
+    elf_path: Path, rx_va: int, rx_sz: int, rw_va: int, rw_sz: int,
+    rw_custom_sec: str, rx_limit_va: int | None = None,
+) -> tuple[bytearray, bytearray, dict[int, int], int, int]:
+    rx_blob = bytearray(rx_sz)
+    rw_blob = bytearray(rw_sz)
+    rx_end_va = rx_va
+    rw_end_va = rw_va
+    relocs: dict[int, int] = {}
+
+    with elf_path.open("rb") as fp:
+        elf = ELFFile(fp)
+        got = elf.get_section_by_name(".got")
+        if got and got["sh_size"] > 0:
+            raise RuntimeError(f"Non-empty .got ({got['sh_size']} B) in {elf_path.name}")
+
+        for sec_name in (".text", ".rodata"):
+            sec = elf.get_section_by_name(sec_name)
+            if sec and sec["sh_size"] > 0:
+                off = sec["sh_addr"] - rx_va
+                if off < 0 or off + sec["sh_size"] > rx_sz:
+                    raise RuntimeError(f"{elf_path.name} {sec_name} overflows RX segment")
+                rx_blob[off:off + sec["sh_size"]] = sec.data()
+                rx_end_va = max(rx_end_va, sec["sh_addr"] + sec["sh_size"])
+        if rx_limit_va is not None and rx_end_va > rx_limit_va:
+            raise RuntimeError(f"{elf_path.name} RX end {hex(rx_end_va)} exceeds {hex(rx_limit_va)}")
+
+        for sec_name in (rw_custom_sec, ".data.rel.ro", ".got", ".data"):
+            sec = elf.get_section_by_name(sec_name)
+            if sec and sec["sh_size"] > 0:
+                off = sec["sh_addr"] - rw_va
+                if off < 0 or off + sec["sh_size"] > rw_sz:
+                    raise RuntimeError(f"{elf_path.name} {sec_name} overflows RW segment")
+                rw_blob[off:off + sec["sh_size"]] = sec.data()
+                rw_end_va = max(rw_end_va, sec["sh_addr"] + sec["sh_size"])
+        bss = elf.get_section_by_name(".bss")
+        if bss and bss["sh_size"] > 0:
+            if bss["sh_addr"] + bss["sh_size"] > rw_va + rw_sz:
+                raise RuntimeError(f"{elf_path.name} .bss overflows RW segment")
+            rw_end_va = max(rw_end_va, bss["sh_addr"] + bss["sh_size"])
+
+        rela = elf.get_section_by_name(".rela.dyn")
+        if rela is not None:
+            for r in rela.iter_relocations():
+                if r["r_info_type"] != R_AARCH64_RELATIVE:
+                    raise RuntimeError(f"Unexpected reloc type {r['r_info_type']} in {elf_path.name}")
+                if r["r_offset"] < rw_va:
+                    raise RuntimeError(f"Unexpected RX reloc at {hex(r['r_offset'])} in {elf_path.name}")
+                relocs[r["r_offset"]] = r["r_addend"]
+
+    return rx_blob, rw_blob, relocs, rx_end_va - rx_va, rw_end_va - rw_va
+
+
+def patch_appfw_combined(
+    csnd_elf: Path, csnd_syms: dict[str, int],
+    clut_elf: Path, clut_syms: dict[str, int],
+    out_so: Path,
+) -> dict:
+    stock = STOCK_APPFW.read_bytes()
+    sha_in = hashlib.sha256(stock).hexdigest()
+    if sha_in != STOCK_APPFW_SHA:
+        raise RuntimeError(f"Unexpected stock appFw.so sha256: {sha_in}")
+
+    csnd_rx, csnd_rw, csnd_relocs, csnd_rx_used, csnd_rw_used = extract_module_blobs(
+        csnd_elf, CSND_RX_VA, CSND_RX_SZ, CSND_RW_VA, CSND_RW_SZ,
+        ".csnd_rw", rx_limit_va=RELOCATED_JMPREL_VA,
+    )
+    clut_rx, clut_rw, clut_relocs, clut_rx_used, clut_rw_used = extract_module_blobs(
+        clut_elf, CLUT_RX_VA, CLUT_RX_SZ, CLUT_RW_VA, CLUT_RW_SZ,
+        ".clut_rw",
+    )
+
+    new_relocs: dict[int, int] = {}
+    new_relocs.update(csnd_relocs)
+    for k, v in clut_relocs.items():
+        if k in new_relocs:
+            raise RuntimeError(f"Reloc collision at {hex(k)}")
+        new_relocs[k] = v
+
+    # Place relocated .rela.plt into csnd_rx @ 0x09590000
+    jmprel_bytes = stock[STOCK_JMPREL_OFF:STOCK_JMPREL_OFF + STOCK_JMPREL_SZ]
+    jmprel_off = RELOCATED_JMPREL_VA - CSND_RX_VA
+    csnd_rx[jmprel_off:jmprel_off + STOCK_JMPREL_SZ] = jmprel_bytes
+
+    # Extend file buffer to CLUT_RW_OFF + CLUT_RW_SZ (0x05D30000)
+    out = bytearray(CLUT_RW_OFF + CLUT_RW_SZ)
+    out[:len(stock)] = stock
+    out[STOCK_JMPREL_OFF:STOCK_JMPREL_OFF + STOCK_JMPREL_SZ] = b"\x00" * STOCK_JMPREL_SZ
+
+    # 1. Patch Screen[7] (Shutter/Silent): count 10 -> 12, rows 10..11 (a9csnd)
+    s7_off = va_to_file_off(SCREEN7_VA)
+    assert struct.unpack_from("<I", out, s7_off + 8)[0] == 10
+    struct.pack_into("<I", out, s7_off + 8, 12)
+    csnd_leaf_va = csnd_syms["a9_csnd_select_leaf"]
+    csnd_sub_va = csnd_syms["a9_csnd_manage_subpage"]
+    struct.pack_into("<QQQ", out, s7_off + 0x100, 0x59E, csnd_leaf_va, 0)
+    struct.pack_into("<QQQ", out, s7_off + 0x118, 0x59F, 0, csnd_sub_va)
+    new_relocs[SCREEN7_VA + 0x108] = csnd_leaf_va
+    new_relocs[SCREEN7_VA + 0x128] = csnd_sub_va
+
+    # 2. Patch Color/Tone screen (0x049B4EE0): count 7 -> 8, row 7 = 0x5A3 (a9clut)
+    col_off = va_to_file_off(COLOR_SCR_VA)
+    assert struct.unpack_from("<I", out, col_off + 8)[0] == 7
+    assert struct.unpack_from("<QQQ", out, col_off + 0xB8) == (0, 0, 0)
+    struct.pack_into("<I", out, col_off + 8, 8)
+    clut_sub_va = clut_syms["a9clut_manage_subpage"]
+    struct.pack_into("<QQQ", out, col_off + 0xB8, 0x5A3, 0, clut_sub_va)
+    new_relocs[COLOR_SCR_VA + 0xC8] = clut_sub_va
+
+    # 3. Widen profile_update max menu ID check: cmp w1, #0x2EA -> cmp w1, #0x5A6
+    assert struct.unpack_from("<I", out, 0x1C9C864)[0] == 0x710BA83F
+    struct.pack_into("<I", out, 0x1C9C864, 0x7116983F)  # cmp w1, #0x5a6
+
+    # 4. Patch .text bl/b hooks (chained a9clut -> a9csnd -> stock where shared)
+    text_hooks = [
+        # Startup std::map T1..T7 insertion calls (all 7 chained a9clut -> a9csnd -> stock!)
+        (0x17D36A0, clut_syms["a9clut_tramp_t1_insert"], True),
+        (0x17D36F0, clut_syms["a9clut_tramp_t2_insert"], True),
+        (0x17D3734, clut_syms["a9clut_tramp_t3_insert"], True),
+        (0x17D3774, clut_syms["a9clut_tramp_t4_insert"], True),
+        (0x17D37B8, clut_syms["a9clut_tramp_t5_insert"], True),
+        (0x17D37FC, clut_syms["a9clut_tramp_t6_insert"], True),
+        (0x17D3840, clut_syms["a9clut_tramp_t7_insert"], True),
+        # Menu route (chained a9clut -> a9csnd -> stock)
+        (0x223EB14, clut_syms["a9clut_hook_menu_route"], True),
+        # a9csnd scr7001_1005 cursor-hover preview (untouched)
+        (0x22413FC, csnd_syms["a9_tramp_1005_cursor"],   True),
+        (0x224142C, csnd_syms["a9_tramp_1005_cursor"],   True),
+        # a9clut Color Leaf 0x402F & Capture setup sole BL callsites
+        (0x32C9994, clut_syms["a9clut_tramp_leaf_402f"], True),
+        (0x32C79D4, clut_syms["a9clut_tramp_capture_cmd"], True),
+        # PCM process_event callers -> clean power-off / standby quiesce
+        (0x1903C84, clut_syms["a9clut_tramp_pcm_event"], True),
+        (0x1F60FBC, clut_syms["a9clut_tramp_pcm_event"], True),
+        (0x1F61A4C, clut_syms["a9clut_tramp_pcm_event"], True),
+        (0x1F61B94, clut_syms["a9clut_tramp_pcm_event"], True),
+        # Shared scr7246 presenter updates (chained a9clut -> a9csnd -> stock)
+        (0x1EEE0E0, clut_syms["a9clut_hook_slot_list_pres_update"], True),
+        (0x1EEE960, clut_syms["a9clut_hook_file_pres_update"],      True),
+        (0x1F255E4, csnd_syms["a9_hook_slot_action_pres_update"],   True),
+        (0x1E18F94, clut_syms["a9clut_hook_confirm_pres_update"],   True),
+        (0x1EEEB38, clut_syms["a9clut_hook_confirm_pres_update"],   True),
+        (0x1EEEDA0, clut_syms["a9clut_hook_confirm_pres_update"],   True),
+        (0x1E18C74, clut_syms["a9clut_hook_delall_pres_update"],    True),
+        (0x1EF0250, clut_syms["a9clut_hook_delall_pres_update"],    True),
+        (0x1E0182C, csnd_syms["a9_hook_file_pres_snapshot"],        False),
+        # Creative Look 0xC6 (scr7036_0030 list) & 0xC7 (scr7036_0031 detail) presenter updates
+        (0x1EC4598, clut_syms["a9clut_tramp_c6_pres"],              True),
+        (0x1EC4F34, clut_syms["a9clut_tramp_c7_pres"],              True),
+    ]
+    for site, target, is_bl in text_hooks:
+        out[site:site + 4] = encode_arm64_b(site, target, is_bl)
+
+    # 5. Update existing R_AARCH64_RELATIVE entries in .rela.dyn (and file words)
+    rela_updates: dict[int, int] = {
+        # a9csnd scr7001_1005 touch / cancel / exit
+        0x5197250: csnd_syms["a9_tramp_1005_touch"],
+        0x5197380: csnd_syms["a9_tramp_1005_cancel"],
+        0x5197390: csnd_syms["a9_tramp_1005_exit"],
+        # Power-on & cold-boot snd_init_worker (both chained a9clut -> a9csnd -> stock)
+        0x5494AA8: clut_syms["a9clut_tramp_snd_init"],
+        0x5459268: clut_syms["a9clut_tramp_power_on"],
+        0x545CAE8: csnd_syms["a9_hook_sequence_set_audio_signals"],
+        # Creative Look 0xC6 (scr7036_0030 list + 0x020F0001 touch) & 0xC7 (scr7036_0031 8+1 detail) vtable[2]
+        0x5435C60: clut_syms["a9clut_tramp_c6_dispatch"],
+        0x5435CC8: clut_syms["a9clut_tramp_c7_dispatch"],
+        # scr7246 controller factories & dtors (a9csnd lifecycle; safely no-ops when a9clut owns flow)
+        0x49C88B8: csnd_syms["a9_tramp_card_ctor"],
+        0x49C8978: csnd_syms["a9_tramp_action_ctor"],
+        0x49C8E58: csnd_syms["a9_tramp_file_ctor"],
+        0x49C8F18: csnd_syms["a9_tramp_list_ctor"],
+        0x49C91B8: csnd_syms["a9_tramp_confirm_ctor"],
+        0x49C9338: csnd_syms["a9_tramp_delall_ctor"],
+        0x49D07D8: csnd_syms["a9_tramp_wait_ctor"],
+        0x49D0898: csnd_syms["a9_tramp_dwait_ctor"],
+        0x5440730: csnd_syms["a9_tramp_card_dtor"],
+        0x5440738: csnd_syms["a9_tramp_card_dtor_del"],
+        0x5440798: csnd_syms["a9_tramp_file_dtor"],
+        0x54407A0: csnd_syms["a9_tramp_file_dtor_del"],
+        0x5440800: csnd_syms["a9_tramp_confirm_dtor"],
+        0x5440808: csnd_syms["a9_tramp_confirm_dtor_del"],
+        0x5440868: csnd_syms["a9_tramp_wait_dtor"],
+        0x5440870: csnd_syms["a9_tramp_wait_dtor_del"],
+        0x5440938: csnd_syms["a9_tramp_list_dtor"],
+        0x5440940: csnd_syms["a9_tramp_list_dtor_del"],
+        0x54409A0: csnd_syms["a9_tramp_delall_dtor"],
+        0x54409A8: csnd_syms["a9_tramp_delall_dtor_del"],
+        0x5440A08: csnd_syms["a9_tramp_dwait_dtor"],
+        0x5440A10: csnd_syms["a9_tramp_dwait_dtor_del"],
+        0x5440A70: csnd_syms["a9_tramp_action_dtor"],
+        0x5440A78: csnd_syms["a9_tramp_action_dtor_del"],
+        # Chained scr7246 controller handlers (a9clut -> a9csnd -> stock)
+        0x5273010: clut_syms["a9clut_hook_card_confirm"],
+        0x5273020: clut_syms["a9clut_hook_card_cancel"],
+        0x5273490: clut_syms["a9clut_hook_file_confirm"],
+        0x52734A0: clut_syms["a9clut_hook_file_cancel"],
+        0x52734D0: csnd_syms["a9_aux_file_aux1"],
+        0x52734E0: clut_syms["a9clut_hook_file_exit"],
+        0x52734F0: csnd_syms["a9_hook_file_home"],
+        0x5273500: csnd_syms["a9_hook_file_close_all"],
+        0x5273510: csnd_syms["a9_aux_file_aux2"],
+        0x5273520: csnd_syms["a9_aux_file_aux3"],
+        0x52738B0: clut_syms["a9clut_hook_confirm_ok"],
+        0x52738C0: clut_syms["a9clut_hook_confirm_cancel"],
+        0x52738D0: csnd_syms["a9_aux_conf_aux0"],
+        0x5273910: csnd_syms["a9_aux_conf_aux1"],
+        0x5273920: csnd_syms["a9_aux_conf_aux2"],
+        0x5190410: clut_syms["a9clut_hook_wait_tick"],
+        0x5190420: csnd_syms["a9_aux_wait_aux0"],
+        0x5190460: csnd_syms["a9_aux_wait_aux1"],
+        0x5190470: csnd_syms["a9_aux_wait_aux2"],
+        0x5190480: csnd_syms["a9_aux_wait_aux3"],
+        0x5190490: csnd_syms["a9_aux_wait_aux4"],
+        0x51904A0: csnd_syms["a9_aux_wait_aux5"],
+        0x51904B0: csnd_syms["a9_aux_wait_aux6"],
+        0x5273CE0: clut_syms["a9clut_hook_slot_list_up"],
+        0x5273D00: clut_syms["a9clut_hook_slot_list_down"],
+        0x5273D20: clut_syms["a9clut_hook_slot_list_confirm"],
+        0x5273D30: clut_syms["a9clut_hook_slot_list_cancel"],
+        0x5273D40: clut_syms["a9clut_hook_slot_list_touch0"],
+        0x5273D50: clut_syms["a9clut_hook_slot_list_touch1"],
+        0x5273D80: csnd_syms["a9_aux_list_aux0"],
+        0x5273D90: csnd_syms["a9_aux_list_aux1"],
+        0x5283990: clut_syms["a9clut_hook_delall_ok"],
+        0x51906B0: clut_syms["a9clut_hook_delall_wait_tick"],
+        0x51906E0: clut_syms["a9clut_hook_delall_wait_tick"],
+        0x5274180: clut_syms["a9clut_hook_slot_action_confirm"],
+        0x52741A0: clut_syms["a9clut_hook_slot_action_confirm"],
+        0x5274190: clut_syms["a9clut_hook_slot_action_cancel"],
+        0x52741D0: csnd_syms["a9_aux_act_aux0"],
+        0x52741E0: csnd_syms["a9_aux_act_aux1"],
+    }
+
+    updated_seen = set()
+    rel_count = STOCK_RELA_SZ // 24
+    rel_tail_off = STOCK_RELA_OFF + STOCK_RELACOUNT * 24
+    rel_end_off = STOCK_RELA_OFF + STOCK_RELA_SZ
+    for idx in range(rel_count):
+        pos = STOCK_RELA_OFF + idx * 24
+        r_off, r_info, _r_add = struct.unpack_from("<QQq", out, pos)
+        if r_off in rela_updates:
+            if (r_info & 0xFFFFFFFF) != R_AARCH64_RELATIVE:
+                raise RuntimeError(f"RELA slot {hex(r_off)} is not R_AARCH64_RELATIVE")
+            new_val = rela_updates[r_off]
+            struct.pack_into("<q", out, pos + 16, new_val)
+            struct.pack_into("<Q", out, va_to_file_off(r_off), new_val)
+            updated_seen.add(r_off)
+    missing = set(rela_updates) - updated_seen
+    if missing:
+        raise RuntimeError(f"Missing RELA slots: {[hex(x) for x in sorted(missing)]}")
+
+    # Append new R_AARCH64_RELATIVE entries into reclaimed old .rela.plt gap
+    new_items = sorted(new_relocs.items())
+    k_new = len(new_items)
+    if k_new * 24 > STOCK_JMPREL_SZ:
+        raise RuntimeError(f"Need {k_new * 24} B in .rela.dyn, only {STOCK_JMPREL_SZ} B available")
+
+    tail_bytes = bytes(out[rel_tail_off:rel_end_off])
+    for i, (r_off, r_add) in enumerate(new_items):
+        struct.pack_into("<QQq", out, rel_tail_off + i * 24, r_off, R_AARCH64_RELATIVE, r_add)
+    new_tail_off = rel_tail_off + k_new * 24
+    out[new_tail_off:new_tail_off + len(tail_bytes)] = tail_bytes
+
+    new_relasz = STOCK_RELA_SZ + k_new * 24
+    new_relacount = STOCK_RELACOUNT + k_new
+
+    # Write all 4 extension segments (a9csnd RX/RW + a9clut RX/RW)
+    out[CSND_RX_OFF:CSND_RX_OFF + CSND_RX_SZ] = csnd_rx
+    out[CSND_RW_OFF:CSND_RW_OFF + CSND_RW_SZ] = csnd_rw
+    out[CLUT_RX_OFF:CLUT_RX_OFF + CLUT_RX_SZ] = clut_rx
+    out[CLUT_RW_OFF:CLUT_RW_OFF + CLUT_RW_SZ] = clut_rw
+
+    # Update .dynamic tags
+    for pos in range(STOCK_DYNAMIC_OFF, STOCK_DYNAMIC_OFF + STOCK_DYNAMIC_SZ, 16):
+        d_tag, _d_val = struct.unpack_from("<qQ", out, pos)
+        if d_tag == 0:
+            break
+        if d_tag == DT_RELASZ:
+            struct.pack_into("<Q", out, pos + 8, new_relasz)
+        elif d_tag == DT_JMPREL:
+            struct.pack_into("<Q", out, pos + 8, RELOCATED_JMPREL_VA)
+        elif d_tag == DT_RELACOUNT:
+            struct.pack_into("<Q", out, pos + 8, new_relacount)
+
+    # Update .rela.dyn and .rela.plt section headers
+    shstr_hdr_off = STOCK_SHOFF + 26 * 64
+    shstr_off = struct.unpack_from("<Q", out, shstr_hdr_off + 24)[0]
+    shstr_sz = struct.unpack_from("<Q", out, shstr_hdr_off + 32)[0]
+    shstr = bytes(out[shstr_off:shstr_off + shstr_sz])
+    for idx in range(STOCK_SHNUM):
+        sh_pos = STOCK_SHOFF + idx * 64
+        sh_name = struct.unpack_from("<I", out, sh_pos)[0]
+        nm = shstr[sh_name:shstr.find(b"\x00", sh_name)].decode("ascii", "replace")
+        if nm == ".rela.dyn":
+            struct.pack_into("<Q", out, sh_pos + 32, new_relasz)
+        elif nm == ".rela.plt":
+            struct.pack_into("<QQ", out, sh_pos + 16, RELOCATED_JMPREL_VA, RELOCATED_JMPREL_OFF)
+
+    # Relocate & extend PHDR table (6 stock + 2 a9csnd + 2 a9clut = 10 PHDRs)
+    orig_phoff = struct.unpack_from("<Q", stock, 32)[0]
+    orig_phnum = struct.unpack_from("<H", stock, 56)[0]
+    assert orig_phoff == 0x40 and orig_phnum == 6
+    phdrs = bytearray(stock[orig_phoff:orig_phoff + orig_phnum * 56])
+    for flags, foff, vaddr, sz in [
+        (PF_R | PF_X, CSND_RX_OFF, CSND_RX_VA, CSND_RX_SZ),
+        (PF_R | PF_W, CSND_RW_OFF, CSND_RW_VA, CSND_RW_SZ),
+        (PF_R | PF_X, CLUT_RX_OFF, CLUT_RX_VA, CLUT_RX_SZ),
+        (PF_R | PF_W, CLUT_RW_OFF, CLUT_RW_VA, CLUT_RW_SZ),
+    ]:
+        phdrs += struct.pack("<IIQQQQQQ", PT_LOAD, flags, foff, vaddr, vaddr, sz, sz, 0x10000)
+    out[RELOCATED_PHDR_OFF:RELOCATED_PHDR_OFF + len(phdrs)] = phdrs
+    struct.pack_into("<Q", out, 32, RELOCATED_PHDR_OFF)
+    struct.pack_into("<H", out, 56, orig_phnum + 4)
+
+    out_so.parent.mkdir(parents=True, exist_ok=True)
+    out_so.write_bytes(out)
+    return {
+        "sha256_in": sha_in,
+        "sha256_out": hashlib.sha256(out).hexdigest(),
+        "bytes_out": len(out),
+        "phnum": orig_phnum + 4,
+        "csnd_rx_used": csnd_rx_used,
+        "csnd_rw_used": csnd_rw_used,
+        "clut_rx_used": clut_rx_used,
+        "clut_rw_used": clut_rw_used,
+        "new_relocs": k_new,
+        "new_relocs_capacity": STOCK_JMPREL_SZ // 24,
+        "updated_relocs": len(updated_seen),
+        "text_hooks": len(text_hooks),
+        "symbols": {
+            "csnd_manage_subpage": hex(csnd_sub_va),
+            "clut_manage_subpage": hex(clut_sub_va),
+            "clut_menu_route":     hex(clut_syms["a9clut_hook_menu_route"]),
+            "clut_c6_dispatch":    hex(clut_syms["a9clut_tramp_c6_dispatch"]),
+            "clut_c7_dispatch":    hex(clut_syms["a9clut_tramp_c7_dispatch"]),
+            "clut_c6_pres":        hex(clut_syms["a9clut_tramp_c6_pres"]),
+            "clut_c7_pres":        hex(clut_syms["a9clut_tramp_c7_pres"]),
+            "clut_leaf_402f":      hex(clut_syms["a9clut_tramp_leaf_402f"]),
+            "clut_capture_cmd":    hex(clut_syms["a9clut_tramp_capture_cmd"]),
+            "clut_power_on":       hex(clut_syms["a9clut_tramp_power_on"]),
+            "clut_snd_init":       hex(clut_syms["a9clut_tramp_snd_init"]),
+        },
+    }
+
+
+def patch_cpapp_combined(
+    clut_cp_elf: Path, clut_cp_syms: dict[str, int],
+    out_cp: Path,
+    base_cp_bytes: bytes | None = None,
+) -> dict:
+    """Patch cpapp-b.bin with a9clut ONLY (a9csnd is AP-only since commit 44aa7a0;
+    deprecated a9csnd CP shutter hooks 0x2B7048/0x2B7B78 are strictly excluded!)."""
+    stock_cp = base_cp_bytes if base_cp_bytes is not None else STOCK_CPAPP.read_bytes()
+    out = bytearray(stock_cp)
+    nop_w = struct.pack("<HH", 0xF3AF, 0x8000)
+
+    # --- A. Inject a9clut CP SLACK (0x00CCB840) & CLUT_RX (0x00110000); verify CLUT_RW zero ---
+    slack_bytes_written = 0
+    rx_bytes_written = 0
+    rw_bytes_used = 0
+    with clut_cp_elf.open("rb") as fp:
+        elf = ELFFile(fp)
+        for sec in elf.iter_sections():
+            sh_addr = sec["sh_addr"]
+            sh_size = sec["sh_size"]
+            if sh_size == 0:
+                continue
+            if sec["sh_type"] == "SHT_NOBITS":
+                if CP_CLUT_RW_VA <= sh_addr and sh_addr + sh_size <= CP_CLUT_RW_VA + CP_CLUT_RW_SZ:
+                    rw_bytes_used = max(rw_bytes_used, (sh_addr + sh_size) - CP_CLUT_RW_VA)
+                continue
+            if not (sec["sh_flags"] & 0x2):  # SHF_ALLOC
+                continue
+            data = sec.data()
+            if CP_CLUT_SLACK_VA <= sh_addr and sh_addr + sh_size <= CP_CLUT_SLACK_VA + CP_CLUT_SLACK_SZ:
+                off = sh_addr - CP_LOAD_BASE
+                assert out[off:off + sh_size] == b"\x00" * sh_size, f"SLACK not zero at {hex(sh_addr)}"
+                out[off:off + sh_size] = data
+                slack_bytes_written += sh_size
+            elif CP_CLUT_RX_VA <= sh_addr and sh_addr + sh_size <= CP_CLUT_RX_VA + CP_CLUT_RX_SZ:
+                off = sh_addr - CP_LOAD_BASE
+                assert out[off:off + sh_size] == b"\x00" * sh_size, f"CLUT_RX not zero at {hex(sh_addr)}"
+                out[off:off + sh_size] = data
+                rx_bytes_written += sh_size
+            else:
+                raise RuntimeError(f"Unexpected alloc section {sec.name} @ {hex(sh_addr)} in a9clut_cp.elf")
+
+    # Verify CLUT_RW region in stock cpapp-b.bin is completely zero
+    rw_off = CP_CLUT_RW_VA - CP_LOAD_BASE
+    assert out[rw_off:rw_off + CP_CLUT_RW_SZ] == b"\x00" * CP_CLUT_RW_SZ
+
+    # --- B. Patch ARM pre-MMU map hook @ 0x001086D0 & post-MMU init hook @ 0x00108758 ---
+    pre_off = 0x001086D0 - CP_LOAD_BASE
+    assert out[pre_off:pre_off + 4] == bytes.fromhex("240000eb"), f"Unexpected bytes at 0x1086D0: {out[pre_off:pre_off+4].hex()}"
+    out[pre_off:pre_off + 4] = encode_arm32_bl(0x001086D0, clut_cp_syms["a9clut_pre_mmu_map"])
+
+    post_off = 0x00108758 - CP_LOAD_BASE
+    assert out[post_off:post_off + 8] == bytes.fromhex("000094e530ff2fe1")
+    out[post_off:post_off + 4] = encode_arm32_bl(0x00108758, clut_cp_syms["a9clut_post_mmu_init"])
+
+    # --- C. Patch 9 Thumb-2 color/IPC/GFW/MakerNote hook gates ---
+    cp_gate_specs = [
+        # (site_va, expected_8_bytes_hex, target_sym, is_bl)
+        (0x0038E2AC, "f0b503af2de9000b", "a9clut_gate_ipc",       False),
+        (0x007AB8B4, "f0b503af2de9000b", "a9clut_gate_cc1_photo", False),
+        (0x007ABC0C, "f0b503af2de9000b", "a9clut_gate_cc1_live",  False),
+        (0x007AB662, "f0b503af2de9000f", "a9clut_gate_blk13",     False),
+        (0x00482C20, "f0b503af2de9000b", "a9clut_gate_gamma",     False),
+        (0x00248E94, "d0b502afd0e9003e", "a9clut_gate_p3_sel",    False),
+        (0x00245B78, "f0b503af2de9000f", "a9clut_gate_grid405",   False),
+        (0x00BA57AC, "d0f8ec1ac6f80c1b", "a9clut_gate_gfw_pin",   True),   # inline mid-fn BL.W!
+        (0x00259B5C, "f0b503af2de9000f", "a9clut_gate_makernote", False),
+    ]
+    for site_va, exp_hex, target_sym, is_bl in cp_gate_specs:
+        off = site_va - CP_LOAD_BASE
+        exp = bytes.fromhex(exp_hex)
+        assert out[off:off + 8] == exp, f"Stock mismatch at {hex(site_va)}: {out[off:off+8].hex()} != {exp_hex}"
+        out[off:off + 8] = encode_thumb_bw(site_va, clut_cp_syms[target_sym], link=is_bl) + nop_w
+
+    # --- D. Relocate 5 Gamma table base movw/movt pairs to a9clut_gamma_table ---
+    gamma_tbl_va = clut_cp_syms["a9clut_gamma_table"]
+    assert CP_CLUT_RW_VA <= gamma_tbl_va < CP_CLUT_RW_VA + CP_CLUT_RW_SZ
+    lo16 = gamma_tbl_va & 0xFFFF
+    hi16 = (gamma_tbl_va >> 16) & 0xFFFF
+    gamma_refs = [
+        # (movw_va, exp_movw, movt_va, exp_movt, rd)
+        (0x00482F52, "49f2a84b", 0x00482F5C, "c0f23b1b", 11),
+        (0x00483876, "49f2a841", 0x0048387E, "c0f23b11", 1),
+        (0x004838C4, "49f2a841", 0x004838CC, "c0f23b11", 1),
+        (0x004839AA, "49f2a840", 0x004839AE, "c0f23b10", 0),
+        (0x00B70CCE, "49f2a841", 0x00B70CD6, "c0f23b11", 1),
+    ]
+    for w_va, exp_w, t_va, exp_t, rd in gamma_refs:
+        w_off = w_va - CP_LOAD_BASE
+        t_off = t_va - CP_LOAD_BASE
+        assert out[w_off:w_off + 4] == bytes.fromhex(exp_w), f"Gamma movw mismatch @ {hex(w_va)}"
+        assert out[t_off:t_off + 4] == bytes.fromhex(exp_t), f"Gamma movt mismatch @ {hex(t_va)}"
+        out[w_off:w_off + 4] = encode_thumb_movw(rd, lo16)
+        out[t_off:t_off + 4] = encode_thumb_movt(rd, hi16)
+
+    # --- E. Widen 3 Gamma row bounds checks: cmp r0, #0x34 (52) -> cmp r0, #0xB2 (178) ---
+    for c_va in (0x00482D52, 0x00482D6E, 0x00B70C9C):
+        c_off = c_va - CP_LOAD_BASE
+        assert out[c_off:c_off + 2] == b"\x34\x28", f"Gamma cmp mismatch @ {hex(c_va)}"
+        out[c_off:c_off + 2] = b"\xb2\x28"
+
+    assert len(out) == len(stock_cp)
+    out_cp.parent.mkdir(parents=True, exist_ok=True)
+    out_cp.write_bytes(out)
+    return {
+        "sha256_in": hashlib.sha256(stock_cp).hexdigest(),
+        "sha256_out": hashlib.sha256(out).hexdigest(),
+        "bytes_out": len(out),
+        "a9csnd_cp_hooks": "excluded (a9csnd is AP-only since 44aa7a0)",
+        "clut_slack_va": hex(CP_CLUT_SLACK_VA),
+        "clut_slack_bytes": slack_bytes_written,
+        "clut_rx_va": hex(CP_CLUT_RX_VA),
+        "clut_rx_bytes": rx_bytes_written,
+        "clut_rw_va": hex(CP_CLUT_RW_VA),
+        "clut_rw_bytes": rw_bytes_used,
+        "gamma_table_va": hex(gamma_tbl_va),
+        "gates_patched": len(cp_gate_specs) + 2,  # pre_mmu + post_mmu + 9 clut gates
+    }
+
+
+def patch_uxc_bank(raw: bytes, is_zh: bool) -> bytes:
+    if len(raw) < 16 or raw[:4] != b"uxc\x07":
+        raise ValueError("Not an indexed uxc\\x07 bank")
+    cnt, rem = divmod(struct.unpack_from("<I", raw, 12)[0], 0x1001)
+    if rem != 0:
+        raise ValueError(f"Unexpected UXC count remainder {rem}")
+    first_id = 0x1E000000 + (struct.unpack_from("<H", raw, 10)[0] << 13)
+    if first_id != 0x1E00A000:
+        raise ValueError(f"Unexpected first_id {hex(first_id)}")
+    old_base = (16 + 2 * cnt + 3) & ~3
+    old_offs = list(struct.unpack_from(f"<{cnt}H", raw, 16))
+    body = bytearray(raw[old_base:])
+    while len(body) & 3:
+        body.append(0)
+
+    new_cnt = max(cnt, (UXC_STRINGS_ALL[-1][0] - first_id) + 1)
+    if new_cnt & 1:
+        new_cnt += 1
+    offs = old_offs + [0xFFFF] * (new_cnt - cnt)
+    for stored_id, zh_txt, en_txt in UXC_STRINGS_ALL:
+        idx = stored_id - first_id
+        txt = zh_txt if is_zh else en_txt
+        rec = struct.pack("<I", stored_id) + txt.encode("utf-8") + b"\x00"
+        while len(rec) & 3:
+            rec += b"\x00"
+        word_off = len(body) // 4
+        if word_off < 0xFFFF:
+            offs[idx] = word_off
+            body.extend(rec)
+        else:
+            offs[idx] = 0xFFFF
+
+    new_base = 16 + 2 * new_cnt
+    assert new_base == 16 + (((new_cnt * 0x1001) >> 11) & 0x7FFC)
+    hdr = bytearray(raw[:16])
+    struct.pack_into("<I", hdr, 12, new_cnt * 0x1001)
+    idx_bytes = struct.pack(f"<{new_cnt}H", *offs)
+    return bytes(hdr) + idx_bytes + bytes(body)
+
+
+def patch_all_uxc(out_app_dir: Path) -> int:
+    out_app_dir.mkdir(parents=True, exist_ok=True)
+    count = 0
+    for src in sorted(STOCK_APP_DIR.glob("string_*_*.uxc")):
+        name = src.name
+        if not (name.endswith("_horizontal.uxc") or name.endswith("_vertical.uxc")):
+            continue
+        is_zh = ("simplifiedchinese" in name) or ("traditionalchinese" in name)
+        (out_app_dir / name).write_bytes(patch_uxc_bank(src.read_bytes(), is_zh))
+        count += 1
+    return count
+
+
+def build_all() -> dict:
+    csnd_ap_elf, csnd_ap_syms = compile_a9csnd_ap()
+    chain_ld = CLUT_DIR / "ap" / "a9csnd_chain.ld"
+    write_chain_ld(csnd_ap_syms, chain_ld)
+    clut_ap_elf, clut_ap_syms = compile_a9clut_ap(chain_ld)
+    clut_cp_elf, clut_cp_syms = compile_a9clut_cp()
+
+    if OUT_DIR.exists():
+        shutil.rmtree(OUT_DIR)
+    OUT_DIR.mkdir(parents=True, exist_ok=True)
+
+    appfw_info = patch_appfw_combined(
+        csnd_ap_elf, csnd_ap_syms, clut_ap_elf, clut_ap_syms,
+        OUT_DIR / "lib" / "appFw.so",
+    )
+    cpapp_info = patch_cpapp_combined(
+        clut_cp_elf, clut_cp_syms,
+        OUT_DIR / "cp" / "cpapp-b.bin",
+    )
+    uxc_count = patch_all_uxc(OUT_DIR / "share" / "app")
+
+    manifest = {
+        "target": "ILCE-9M3 4.00 (Combined: a9csnd + a9clut; exp/lens-unlock excluded)",
+        "appFw": appfw_info,
+        "cpapp": cpapp_info,
+        "uxc_banks_patched": uxc_count,
+        "uxc_string_count": len(UXC_STRINGS_ALL),
+        "uxc_strings_clut": [
+            {"resource_id": hex(sid - 0x1C000000), "zh": zh, "en": en}
+            for sid, zh, en in UXC_STRINGS_CLUT
+        ],
+    }
+    (OUT_DIR / "build-manifest.json").write_text(
+        json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+    return manifest
+
+
+def main() -> int:
+    manifest = build_all()
+    print(json.dumps(manifest, ensure_ascii=False, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

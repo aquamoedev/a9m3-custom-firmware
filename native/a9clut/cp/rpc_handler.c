@@ -1,0 +1,245 @@
+#include "cp_engine.h"
+#include "cache_common.h"
+#include <stddef.h>
+
+/* ============================================================================
+ * Sony A9M3 (4.00) CP Custom-LUT RPC Handler (MQ 0x90030001, api_id = 0x41F0)
+ * Handles serialized chunked upload -> P3 validation -> strength/delta
+ * materialization -> atomic 63-bank publication -> safe live activation / OFF.
+ * ============================================================================ */
+
+static void rpc_zero(void *dst, uint32_t n) {
+    uint8_t *p = (uint8_t *)dst;
+    while (n--) *p++ = 0;
+}
+
+static void init_reply(a9clut_rpc_reply *rep, const a9clut_rpc_req_hdr *req, int32_t status) {
+    rpc_zero(rep, (uint32_t)sizeof(*rep));
+    rep->msg_type = 1u; /* standard CP reply message class */
+    rep->op       = req->op;
+    rep->api_id   = A9CLUT_IPC_API_ID;
+    rep->magic    = A9CLUT_RPC_MAGIC;
+    rep->seq      = req->seq;
+    rep->status   = status;
+    rep->bank     = 0xFFFFFFFFu;
+    rep->style_marker = g_a9clut_cp.active_marker;
+    if (g_a9clut_cp.active_lease.held) {
+        rep->bank   = g_a9clut_cp.active_lease.slot;
+        rep->gen_lo = (uint32_t)g_a9clut_cp.active_lease.generation;
+        rep->gen_hi = (uint32_t)(g_a9clut_cp.active_lease.generation >> 32);
+    }
+}
+
+/* Activate a published (bank, gen) as the live active marker, holding a lease
+ * throughout and releasing the prior active lease only AFTER the switch. */
+static int32_t activate_bank_locked(uint32_t bank, uint64_t gen) {
+    p6c_lease new_lease = { 0, 0, 0 };
+    int rc = p6c_acquire(&g_a9clut_cp.cache, bank, gen, &new_lease);
+    if (rc == P6C_STALE) return A9CLUT_ST_STALE;
+    if (rc != P6C_OK)    return A9CLUT_ST_BUSY;
+
+    p6c_lease old_lease = g_a9clut_cp.active_lease;
+    g_a9clut_cp.active_lease  = new_lease;
+    g_a9clut_cp.active_marker = a9clut_bank_to_marker(bank);
+    __asm__ volatile("dmb sy" ::: "memory");
+
+    if (old_lease.held) {
+        (void)p6c_release(&g_a9clut_cp.cache, &old_lease);
+    }
+    return A9CLUT_ST_OK;
+}
+
+static void deactivate_active_locked(void) {
+    p6c_lease old_lease = g_a9clut_cp.active_lease;
+    g_a9clut_cp.active_marker = 0u;
+    rpc_zero(&g_a9clut_cp.active_lease, (uint32_t)sizeof(g_a9clut_cp.active_lease));
+    __asm__ volatile("dmb sy" ::: "memory");
+    if (old_lease.held) {
+        (void)p6c_release(&g_a9clut_cp.cache, &old_lease);
+    }
+}
+
+static void abort_upload_locked(void) {
+    if (g_a9clut_cp.upload_active) {
+        if (g_a9clut_cp.upload_lease.held == 2u) {
+            (void)p6c_abort(&g_a9clut_cp.cache, &g_a9clut_cp.upload_lease);
+        }
+        g_a9clut_cp.upload_active   = 0u;
+        g_a9clut_cp.upload_total    = 0u;
+        g_a9clut_cp.upload_received = 0u;
+    }
+}
+
+/* Returns 1 if msg was consumed as an A9CLUT RPC (reply sent), 0 if stock message. */
+int32_t a9clut_cp_rpc_dispatch(const void *msg, uint32_t msg_src) {
+    if (!msg) return 0;
+    const a9clut_rpc_req_hdr *req = (const a9clut_rpc_req_hdr *)msg;
+    if (req->msg_type != 5u || req->api_id != A9CLUT_IPC_API_ID || req->magic != A9CLUT_RPC_MAGIC)
+        return 0;
+
+    a9clut_rpc_reply rep;
+    if (!g_a9clut_cp.initialized) {
+        init_reply(&rep, req, A9CLUT_ST_NOT_READY);
+        a9clut_cp_send_reply(&rep, (uint32_t)sizeof(rep), msg_src);
+        return 1;
+    }
+
+    switch (req->op) {
+    case A9CLUT_OP_PING:
+    case A9CLUT_OP_STATUS: {
+        init_reply(&rep, req, A9CLUT_ST_OK);
+        break;
+    }
+
+    case A9CLUT_OP_ABORT: {
+        abort_upload_locked();
+        init_reply(&rep, req, A9CLUT_ST_OK);
+        break;
+    }
+
+    case A9CLUT_OP_OFF: {
+        deactivate_active_locked();
+        init_reply(&rep, req, A9CLUT_ST_OK);
+        break;
+    }
+
+    case A9CLUT_OP_BEGIN: {
+        uint32_t total = req->arg0;
+        if (total != A9CLUT_P3_BASE_BYTES && total != A9CLUT_P3_FULL_BYTES) {
+            init_reply(&rep, req, A9CLUT_ST_FORMAT);
+            break;
+        }
+        if (g_a9clut_cp.upload_active) {
+            abort_upload_locked();
+        }
+        p6c_lease l = { 0, 0, 0 };
+        int rc = p6c_reserve(&g_a9clut_cp.cache, &l);
+        if (rc != P6C_OK) {
+            init_reply(&rep, req, A9CLUT_ST_BUSY);
+            break;
+        }
+        g_a9clut_cp.upload_active   = 1u;
+        g_a9clut_cp.upload_total    = total;
+        g_a9clut_cp.upload_received = 0u;
+        g_a9clut_cp.upload_lease    = l;
+
+        init_reply(&rep, req, A9CLUT_ST_OK);
+        rep.bank   = l.slot;
+        rep.gen_lo = (uint32_t)l.generation;
+        rep.gen_hi = (uint32_t)(l.generation >> 32);
+        break;
+    }
+
+    case A9CLUT_OP_WRITE: {
+        if (!g_a9clut_cp.upload_active) {
+            init_reply(&rep, req, A9CLUT_ST_STATE);
+            break;
+        }
+        uint32_t off = req->arg0;
+        uint32_t len = req->arg1;
+        if (len == 0u || len > A9CLUT_RPC_CHUNK_MAX ||
+            off > g_a9clut_cp.upload_total || len > g_a9clut_cp.upload_total - off) {
+            init_reply(&rep, req, A9CLUT_ST_BAD_ARG);
+            break;
+        }
+        const a9clut_rpc_write_req *wreq = (const a9clut_rpc_write_req *)msg;
+        cache_copy(g_a9clut_cp.stage_buf + off, wreq->data, len);
+        if (off + len > g_a9clut_cp.upload_received) {
+            g_a9clut_cp.upload_received = off + len;
+        }
+        init_reply(&rep, req, A9CLUT_ST_OK);
+        rep.bank = g_a9clut_cp.upload_lease.slot;
+        break;
+    }
+
+    case A9CLUT_OP_COMMIT: {
+        if (!g_a9clut_cp.upload_active || g_a9clut_cp.upload_received != g_a9clut_cp.upload_total) {
+            abort_upload_locked();
+            init_reply(&rep, req, A9CLUT_ST_STATE);
+            break;
+        }
+        const a9clut_rpc_commit_req *creq = (const a9clut_rpc_commit_req *)msg;
+        uint32_t crc = ~cache_crc_update(~0u, g_a9clut_cp.stage_buf, g_a9clut_cp.upload_total);
+        if (crc != creq->expected_crc) {
+            abort_upload_locked();
+            init_reply(&rep, req, A9CLUT_ST_CRC);
+            break;
+        }
+        uint32_t bank = g_a9clut_cp.upload_lease.slot;
+        a9clut_bank_payload *bp = g_a9clut_cp.bank_pool[bank];
+        if (!bp) {
+            bp = (a9clut_bank_payload *)a9clut_cp_malloc((uint32_t)sizeof(a9clut_bank_payload));
+            if (!bp) {
+                abort_upload_locked();
+                init_reply(&rep, req, A9CLUT_ST_NO_MEM);
+                break;
+            }
+            g_a9clut_cp.bank_pool[bank] = bp;
+        }
+
+        int32_t mrc = a9clut_materialize_bank(g_a9clut_cp.stage_buf, g_a9clut_cp.upload_total,
+                                              &g_a9clut_cp.st_base, creq->strength, creq->delta, bp);
+        if (mrc != A9CLUT_ST_OK) {
+            abort_upload_locked();
+            init_reply(&rep, req, mrc);
+            break;
+        }
+
+        /* Wire 178-row Gamma pointer table rows [52 + 2*bank] (photo 0..6) & [52 + 2*bank + 1] (live) */
+        uint32_t row_photo = A9CLUT_CP_GAMMA_STOCK_ROWS + bank * 2u;
+        uint32_t row_live  = row_photo + 1u;
+        for (uint32_t c = 0; c < A9CLUT_CP_GAMMA_COLS; c++) {
+            a9clut_gamma_table[row_photo][c] = (uint32_t)(uintptr_t)&bp->photo_gamma[c][0];
+            a9clut_gamma_table[row_live][c]  = (uint32_t)(uintptr_t)&bp->live_gamma[0];
+        }
+        __asm__ volatile("dmb sy" ::: "memory");
+
+        /* Publish bank (holds writer lease ref=1 until transferred or released) */
+        p6c_lease pub = g_a9clut_cp.upload_lease;
+        g_a9clut_cp.upload_active   = 0u;
+        g_a9clut_cp.upload_total    = 0u;
+        g_a9clut_cp.upload_received = 0u;
+        rpc_zero(&g_a9clut_cp.upload_lease, (uint32_t)sizeof(g_a9clut_cp.upload_lease));
+
+        if (p6c_publish(&g_a9clut_cp.cache, &pub) != P6C_OK) {
+            init_reply(&rep, req, A9CLUT_ST_STALE);
+            break;
+        }
+
+        uint64_t pub_gen = pub.generation;
+        int32_t act_rc = A9CLUT_ST_OK;
+        if (creq->flags & 1u) {
+            /* Transfer writer lease directly into active_lease */
+            p6c_lease old_lease = g_a9clut_cp.active_lease;
+            g_a9clut_cp.active_lease  = pub;
+            g_a9clut_cp.active_marker = a9clut_bank_to_marker(bank);
+            __asm__ volatile("dmb sy" ::: "memory");
+            if (old_lease.held) (void)p6c_release(&g_a9clut_cp.cache, &old_lease);
+        } else {
+            /* Not immediately activated: release writer lease so bank sits published at ref=0 */
+            (void)p6c_release(&g_a9clut_cp.cache, &pub);
+        }
+
+        init_reply(&rep, req, act_rc);
+        rep.bank   = bank;
+        rep.gen_lo = (uint32_t)pub_gen;
+        rep.gen_hi = (uint32_t)(pub_gen >> 32);
+        break;
+    }
+
+    case A9CLUT_OP_SELECT: {
+        uint32_t bank = req->arg0;
+        uint64_t gen  = (uint64_t)req->arg2 | ((uint64_t)req->arg3 << 32);
+        int32_t rc = activate_bank_locked(bank, gen);
+        init_reply(&rep, req, rc);
+        break;
+    }
+
+    default:
+        init_reply(&rep, req, A9CLUT_ST_BAD_ARG);
+        break;
+    }
+
+    a9clut_cp_send_reply(&rep, (uint32_t)sizeof(rep), msg_src);
+    return 1;
+}

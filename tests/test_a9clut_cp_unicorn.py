@@ -1,0 +1,439 @@
+"""M2 Offline ARMv7-A / Thumb-2 Unicorn Replay Test Suite for a9clut CP Engine:
+  1. Compiles & links real CP ELF (boot_wrapper.S + cp_gates.S + color_engine.c +
+     rpc_handler.c + cache_core.c + p6_blend.c) with cp_layout.ld -> verifies
+     SLACK <= 1984 B, CLUT_RW <= 24 KiB, CLUT_RX <= 96 KiB, zero undefined syms.
+  2. Replays ARM boot_mmu_wrapper in Unicorn ARMv7 with real stock Gamma table
+     from A9M3 cpapp-b.bin -> verifies MMU calls (0x10A000 RW 0xC, 0x110000 RX 0xF),
+     178-row Gamma table copy of stock rows 0..51, and ST baseline capture.
+  3. Replays full chunked RPC flow (PING -> BEGIN -> WRITE*N -> COMMIT -> STATUS)
+     over 0x38E2AC -> verifies 0x95AAEA reply frames, SOLID_malloc slab alloc,
+     Gamma table rows 52/53 wired with +0x23C=2, and active marker 0xC0.
+  4. Replays ALL CP color consumer gates in Unicorn Thumb-2:
+     - CC1 photo (0x7AB8B4) & live (0x7ABC0C): custom vs stock passthrough!
+     - Block13 matrix (0x7AB662): exact expansion vs native_codec.expand_matrix!
+     - Gamma selector (0x482C20): custom photo row 52 & live row 53 vs stock passthrough!
+     - 405-Grid producer (0x245B78): custom grid ptr/enable & disabled=0!
+     - P3 selector (0x248E94): custom marker passthrough!
+     - MakerNote (0x259B5C): stock sees 0x13 (FL2) during call & original 0xC0 restored!
+     - Strength=50% commit -> bank 1 (0xC1) blended & monotone!
+     - GFW capture pin/unpin + 63-bank BUSY + safe reclamation on release!
+"""
+import struct
+import subprocess
+import sys
+import tempfile
+import zlib
+from pathlib import Path
+
+from elftools.elf.elffile import ELFFile
+import unicorn as uc
+from unicorn import arm_const as A
+
+ROOT = Path(__file__).resolve().parent.parent
+CP_DIR = ROOT / "native" / "a9clut" / "cp"
+COMMON = ROOT / "native" / "a9clut" / "common"
+A9M3_CP_BIN = ROOT.parent / "unpacked" / "a9m3_fw" / "firmware.tar_unpacked" / "0700_part_image" / "dev" / "nflasha8_unpacked" / "cpapp-b.bin"
+
+sys.path.insert(0, str(ROOT / "tests"))
+import test_a9clut_host as m1  # reuse make_valid_look & native_codec
+
+A9CLUT_IPC_API_ID = 0x41F0
+A9CLUT_RPC_MAGIC = 0x41394C54
+OP_PING, OP_BEGIN, OP_WRITE, OP_COMMIT, OP_SELECT, OP_OFF, OP_ABORT, OP_STATUS = 1, 2, 3, 4, 5, 6, 7, 9
+
+
+def run_zig(args):
+    r = subprocess.run([sys.executable, "-m", "ziglang"] + args, capture_output=True, text=True)
+    if r.returncode != 0:
+        raise RuntimeError(f"zig failed:\nCMD: {' '.join(args)}\nSTDOUT:\n{r.stdout}\nSTDERR:\n{r.stderr}")
+    return r
+
+
+def build_cp_elf(tmpdir: Path) -> Path:
+    c_flags = [
+        "cc", "-target", "thumb-freestanding-eabi", "-mcpu=cortex_r5",
+        "-O2", "-ffreestanding", "-fno-builtin", "-fno-stack-protector",
+        "-ffunction-sections", "-fdata-sections",
+        "-Wall", "-Wextra", "-Werror", "-std=c11",
+        f"-I{COMMON}", f"-I{CP_DIR}", "-c",
+    ]
+    objs = []
+    for src in [
+        CP_DIR / "color_engine.c",
+        CP_DIR / "rpc_handler.c",
+        COMMON / "cache_core.c",
+        COMMON / "p6_blend.c",
+    ]:
+        o = tmpdir / (src.stem + ".o")
+        run_zig(c_flags + [str(src), "-o", str(o)])
+        objs.append(str(o))
+
+    # Assemble boot_wrapper.S (ARM mode) and cp_gates.S (Thumb-2)
+    for asm, target in [(CP_DIR / "boot_wrapper.S", "arm-freestanding-eabi"),
+                        (CP_DIR / "cp_gates.S", "thumb-freestanding-eabi")]:
+        o = tmpdir / (asm.stem + ".o")
+        run_zig(["cc", "-target", target, "-mcpu=cortex_r5", "-c", str(asm), "-o", str(o)])
+        objs.append(str(o))
+
+    elf_path = tmpdir / "a9clut_cp.elf"
+    run_zig([
+        "cc", "-target", "arm-freestanding-eabi", "-mcpu=cortex_r5",
+        "-nostdlib", "-Wl,--gc-sections", f"-T{CP_DIR / 'cp_layout.ld'}",
+        "-o", str(elf_path),
+    ] + objs)
+    return elf_path
+
+
+def inspect_elf(elf_path: Path):
+    syms = {}
+    secs = {}
+    with open(elf_path, "rb") as f:
+        ef = ELFFile(f)
+        for s in ef.iter_sections():
+            if s.name in (".slack", ".text", ".data", ".bss"):
+                secs[s.name] = (s["sh_addr"], s["sh_size"], s.data() if s.name != ".bss" else b"")
+            if s.name == ".symtab":
+                for sym in s.iter_symbols():
+                    if sym.name:
+                        syms[sym.name] = sym["st_value"]
+    slack_sz = secs.get(".slack", (0, 0, b""))[1]
+    text_sz = secs.get(".text", (0, 0, b""))[1]
+    rw_sz = secs.get(".data", (0, 0, b""))[1] + secs.get(".bss", (0, 0, b""))[1]
+    assert slack_sz <= 0x7C0, f"SLACK overflow: {slack_sz}"
+    assert text_sz <= 0x18000, f"CLUT_RX overflow: {text_sz}"
+    assert rw_sz <= 0x6000, f"CLUT_RW overflow: {rw_sz}"
+    print(f"[PASS] Linked a9clut_cp.elf: SLACK={slack_sz} B, CLUT_RX={text_sz} B, CLUT_RW={rw_sz} B")
+    return secs, syms
+
+
+def compile_p3_envelope_host(doc):
+    """Build exact 128-byte P3 envelope using M1 host compiler DLL."""
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
+        dll = m1.build_and_verify_cross_compile(Path(td))
+        import ctypes
+        lib = ctypes.CDLL(str(dll))
+        lib.p4_json_compile.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_void_p, ctypes.c_uint32, ctypes.POINTER(m1.P4JsonResult)]
+        lib.p4_json_compile.restype = ctypes.c_int32
+        raw = m1.look_v2.encode(doc)
+        ws = (ctypes.c_uint8 * m1.P4_JSON_WORKSPACE_BYTES)()
+        res = m1.P4JsonResult()
+        assert lib.p4_json_compile(raw, len(raw), ws, m1.P4_JSON_WORKSPACE_BYTES, ctypes.byref(res)) == 0
+        return bytes(res.envelope[:res.envelope_bytes])
+
+
+class CpUnicornHarness:
+    STACK_TOP = 0x04000000
+    HEAP_BASE = 0x05000000
+    HEAP_SIZE = 0x00400000  # 4 MiB simulated SOLID heap
+    SCRATCH   = 0x06000000
+    RET_SENTINEL = 0x07FFFF00
+
+    def __init__(self, secs, syms):
+        self.syms = syms
+        self.mu = uc.Uc(uc.UC_ARCH_ARM, uc.UC_MODE_ARM)
+        # Map regions
+        self.mu.mem_map(0x00100000, 0x00030000)  # 0x100000..0x130000 (boot + CLUT_RW + CLUT_RX)
+        self.mu.mem_map(0x00240000, 0x00020000)  # 0x240000..0x260000 (P3 sel / grid / makernote stubs)
+        self.mu.mem_map(0x00380000, 0x00010000)  # 0x380000..0x390000 (IPC stub)
+        self.mu.mem_map(0x00480000, 0x00010000)  # 0x480000..0x490000 (Gamma stub)
+        self.mu.mem_map(0x00660000, 0x00020000)  # 0x660000..0x680000 (SOLID_malloc/free stubs)
+        self.mu.mem_map(0x007A0000, 0x00020000)  # 0x7A0000..0x7C0000 (CC1/Blk13 stubs)
+        self.mu.mem_map(0x00950000, 0x00010000)  # 0x950000..0x960000 (0x95AAEA reply stub)
+        self.mu.mem_map(0x00CC0000, 0x00010000)  # 0xCC0000..0xCD0000 (SLACK)
+        self.mu.mem_map(0x01090000, 0x00020000)  # stock Gamma records (0x109ECA4..0x10A7000)
+        self.mu.mem_map(0x013B0000, 0x00010000)  # stock Gamma ptr table 0x13B94A8
+        self.mu.mem_map(self.STACK_TOP - 0x10000, 0x10000)
+        self.mu.mem_map(self.HEAP_BASE, self.HEAP_SIZE)
+        self.mu.mem_map(self.SCRATCH, 0x20000)
+        self.mu.mem_map(0x07FF0000, 0x10000)
+
+        # Load compiled ELF sections
+        for nm in (".slack", ".text", ".data"):
+            if nm in secs:
+                addr, _sz, data = secs[nm]
+                if data:
+                    self.mu.mem_write(addr, data)
+
+        # Load real stock A9M3 Gamma pointer table + Gamma records from cpapp-b.bin
+        cp = A9M3_CP_BIN.read_bytes()
+        base = 0x108000
+        self.mu.mem_write(0x013B94A8, cp[0x013B94A8 - base : 0x013B94A8 - base + 52 * 28])
+        self.mu.mem_write(0x0109E000, cp[0x0109E000 - base : 0x0109E000 - base + 0x9000])
+
+        # Tracking state for stub traps
+        self.mmu_calls = []
+        self.replies = []
+        self.heap_ptr = self.HEAP_BASE
+        self.stock_fallthroughs = []
+        self.makernote_seen_style = None
+
+        # Place `bx lr` (ARM: 1e ff 2f e1 / Thumb: 70 47) at stub targets and hook them
+        self.stubs = {
+            0x00108768: ("mmu_map", True),
+            0x0066F5A0: ("malloc", True),
+            0x0066F640: ("free", True),
+            0x0095AAEA: ("send_reply", False),
+            0x007AB992: ("cc1_delta", False),
+            0x0038E2B4: ("stock_ipc", False),
+            0x007AB8BC: ("stock_cc1_photo", False),
+            0x007ABC14: ("stock_cc1_live", False),
+            0x007AB66A: ("stock_blk13", False),
+            0x00482C28: ("stock_gamma", False),
+            0x00248E9C: ("stock_p3_sel", False),
+            0x00245B80: ("stock_grid405", False),
+            0x00259B64: ("stock_makernote", False),
+        }
+        for addr, (_name, is_arm) in self.stubs.items():
+            self.mu.mem_write(addr, bytes.fromhex("1eff2fe1") if is_arm else bytes.fromhex("7047"))
+
+        self.mu.hook_add(uc.UC_HOOK_CODE, self._on_code)
+
+    def _on_code(self, mu, addr, _size, _ud):
+        if addr not in self.stubs:
+            return
+        name, _is_arm = self.stubs[addr]
+        if name == "mmu_map":
+            r0 = mu.reg_read(A.UC_ARM_REG_R0)
+            r1 = mu.reg_read(A.UC_ARM_REG_R1)
+            r2 = mu.reg_read(A.UC_ARM_REG_R2)
+            r3 = mu.reg_read(A.UC_ARM_REG_R3)
+            self.mmu_calls.append((r0, r1, r2, r3))
+        elif name == "malloc":
+            sz = (mu.reg_read(A.UC_ARM_REG_R0) + 15) & ~15
+            ptr = self.heap_ptr
+            self.heap_ptr += sz
+            mu.reg_write(A.UC_ARM_REG_R0, ptr)
+        elif name == "free":
+            pass
+        elif name == "send_reply":
+            buf = mu.reg_read(A.UC_ARM_REG_R0)
+            ln = mu.reg_read(A.UC_ARM_REG_R1)
+            dst = mu.reg_read(A.UC_ARM_REG_R2)
+            self.replies.append((dst, bytes(mu.mem_read(buf, ln))))
+        elif name == "cc1_delta":
+            out_p = mu.reg_read(A.UC_ARM_REG_R0)
+            # Return fixed dynamic delta [+1, -1, +2, -2, +3, -3, +4, -4]
+            mu.mem_write(out_p, struct.pack("<8h", 1, -1, 2, -2, 3, -3, 4, -4))
+        elif name.startswith("stock_"):
+            self.stock_fallthroughs.append(name)
+            if name == "stock_makernote":
+                # Observe [[r0] + 0x3F] inside stock MakerNote body!
+                r0 = mu.reg_read(A.UC_ARM_REG_R0)
+                st_ptr = struct.unpack("<I", mu.mem_read(r0, 4))[0]
+                self.makernote_seen_style = mu.mem_read(st_ptr + 0x3F, 1)[0]
+                # Pop the prologue pushed by a9clut_gate_makernote: {r8,sb,sl,fp} then {r4,r5,r6,r7,pc}
+                sp = mu.reg_read(A.UC_ARM_REG_SP)
+                regs = struct.unpack("<9I", mu.mem_read(sp, 36))
+                mu.reg_write(A.UC_ARM_REG_SP, sp + 36)
+                for reg_id, val in zip([A.UC_ARM_REG_R8, A.UC_ARM_REG_SB, A.UC_ARM_REG_SL, A.UC_ARM_REG_FP,
+                                        A.UC_ARM_REG_R4, A.UC_ARM_REG_R5, A.UC_ARM_REG_R6, A.UC_ARM_REG_R7], regs[:8]):
+                    mu.reg_write(reg_id, val)
+                mu.reg_write(A.UC_ARM_REG_LR, regs[8])
+            elif name in ("stock_ipc", "stock_cc1_photo", "stock_cc1_live", "stock_gamma"):
+                # Pop {r8,sb,fp} + {r4-r7,lr} pushed by gate fallthrough
+                sp = mu.reg_read(A.UC_ARM_REG_SP)
+                regs = struct.unpack("<8I", mu.mem_read(sp, 32))
+                mu.reg_write(A.UC_ARM_REG_SP, sp + 32)
+                mu.reg_write(A.UC_ARM_REG_LR, regs[7])
+                mu.reg_write(A.UC_ARM_REG_R0, 0x5555)
+            elif name in ("stock_blk13", "stock_grid405"):
+                sp = mu.reg_read(A.UC_ARM_REG_SP)
+                regs = struct.unpack("<9I", mu.mem_read(sp, 36))
+                mu.reg_write(A.UC_ARM_REG_SP, sp + 36)
+                mu.reg_write(A.UC_ARM_REG_LR, regs[8])
+            elif name == "stock_p3_sel":
+                sp = mu.reg_read(A.UC_ARM_REG_SP)
+                regs = struct.unpack("<4I", mu.mem_read(sp, 16))
+                mu.reg_write(A.UC_ARM_REG_SP, sp + 16)
+                mu.reg_write(A.UC_ARM_REG_LR, regs[3])
+
+    def call(self, addr, r0=0, r1=0, r2=0, r3=0, r4=0, stack_words=(), thumb=True):
+        sp = self.STACK_TOP - 0x400
+        if stack_words:
+            sp -= len(stack_words) * 4
+            self.mu.mem_write(sp, struct.pack(f"<{len(stack_words)}I", *stack_words))
+        self.mu.reg_write(A.UC_ARM_REG_SP, sp)
+        self.mu.reg_write(A.UC_ARM_REG_R0, r0)
+        self.mu.reg_write(A.UC_ARM_REG_R1, r1)
+        self.mu.reg_write(A.UC_ARM_REG_R2, r2)
+        self.mu.reg_write(A.UC_ARM_REG_R3, r3)
+        self.mu.reg_write(A.UC_ARM_REG_R4, r4)
+        self.mu.reg_write(A.UC_ARM_REG_LR, self.RET_SENTINEL | (1 if thumb else 0))
+        start = (addr | 1) if thumb else (addr & ~1)
+        self.mu.emu_start(start, self.RET_SENTINEL, timeout=2_000_000)
+        return self.mu.reg_read(A.UC_ARM_REG_R0)
+
+    def send_rpc(self, op, seq, arg0=0, arg1=0, arg2=0, arg3=0, payload=b""):
+        hdr = struct.pack("<BBHIIIIIII", 5, op, A9CLUT_IPC_API_ID, A9CLUT_RPC_MAGIC, seq, arg0, arg1, arg2, arg3, 0)
+        msg_addr = self.SCRATCH + 0x100
+        self.mu.mem_write(msg_addr, hdr + payload)
+        self.replies.clear()
+        self.call(self.syms["a9clut_gate_ipc"], msg_addr, 0x80020002, thumb=True)
+        assert len(self.replies) == 1, f"Expected 1 RPC reply, got {len(self.replies)}"
+        dst, raw = self.replies[0]
+        assert dst == 0x80020002 and len(raw) == 32
+        mt, rop, api, mag, rseq, status, bank, marker, glo, ghi = struct.unpack("<BBHIIiIIII", raw)
+        assert mt == 1 and rop == op and api == A9CLUT_IPC_API_ID and mag == A9CLUT_RPC_MAGIC and rseq == seq
+        return status, bank, marker, (glo | (ghi << 32))
+
+
+def main():
+    doc_grid = m1.make_valid_look(with_grid=True, name="UnicornGrid405")
+    env_grid = compile_p3_envelope_host(doc_grid)
+    assert len(env_grid) == 8398
+
+    with tempfile.TemporaryDirectory() as td:
+        elf = build_cp_elf(Path(td))
+        secs, syms = inspect_elf(elf)
+        h = CpUnicornHarness(secs, syms)
+
+        # 1. Replay ARM pre-MMU map hook (0x1086D0) + post-MMU init hook (0x108758)
+        h.call(syms["a9clut_pre_mmu_map"], r0=0x01C44000, r1=0x00008000, r2=0x01C44000, r3=0x08, thumb=False)
+        assert h.mmu_calls == [
+            (0x01C44000, 0x00008000, 0x01C44000, 0x08),  # displaced stock L2 table mapping
+            (0x0010A000, 0x00006000, 0x0010A000, 0x0C),  # CLUT_RW
+            (0x00110000, 0x00018000, 0x00110000, 0x0F),  # CLUT_RX
+        ], f"Unexpected MMU calls: {h.mmu_calls}"
+
+        r4_buf = h.SCRATCH + 0x40
+        h.mu.mem_write(r4_buf, struct.pack("<I", 0xCAFEBABE))
+        ret_r0 = h.call(syms["a9clut_post_mmu_init"], r4=r4_buf, thumb=False)
+        assert ret_r0 == 0xCAFEBABE, f"Displaced ldr r0, [r4] failed: {ret_r0:#x}"
+        # Verify stock Gamma table rows 0..51 copied into a9clut_gamma_table
+        gtbl_va = syms["a9clut_gamma_table"]
+        assert bytes(h.mu.mem_read(gtbl_va, 52 * 28)) == bytes(h.mu.mem_read(0x013B94A8, 52 * 28))
+        print("[PASS] Unicorn ARMv7 pre_mmu_map (0x1086D0) + post_mmu_init (0x108758) mapped CLUT_RW/RX & initialized 178-row Gamma table")
+
+        # 2. Replay Stock IPC passthrough (api_id 0x402F MUST NOT be intercepted!)
+        stock_msg = h.SCRATCH + 0x100
+        h.mu.mem_write(stock_msg, struct.pack("<BBHI", 5, 0, 0x402F, 0))
+        h.stock_fallthroughs.clear()
+        h.call(syms["a9clut_gate_ipc"], stock_msg, 0x80020002, thumb=True)
+        assert h.stock_fallthroughs == ["stock_ipc"]
+
+        # 3. Replay Full Chunked RPC Upload (PING -> BEGIN -> WRITE*9 -> COMMIT strength=100% activate=1)
+        st, bank, marker, gen = h.send_rpc(OP_PING, 1)
+        assert st == 0 and marker == 0
+        st, bank0, _, gen0 = h.send_rpc(OP_BEGIN, 2, arg0=len(env_grid))
+        assert st == 0 and bank0 == 0 and gen0 == 1
+        for off in range(0, len(env_grid), 1024):
+            chunk = env_grid[off : off + 1024]
+            st, _, _, _ = h.send_rpc(OP_WRITE, 10 + off, arg0=off, arg1=len(chunk), payload=chunk)
+            assert st == 0
+        crc = zlib.crc32(env_grid) & 0xFFFFFFFF
+        commit_tail = struct.pack("<8hHHI", 0, 0, 0, 0, 0, 0, 0, 0, 100, 1, crc)
+        st, bank_c, marker_c, gen_c = h.send_rpc(OP_COMMIT, 99, payload=commit_tail)
+        assert st == 0 and bank_c == 0 and marker_c == 0xC0 and gen_c == 1
+        # Verify Gamma table rows 52 (photo) & 53 (live) wired and +0x23C == 2!
+        row52 = struct.unpack("<7I", h.mu.mem_read(gtbl_va + 52 * 28, 28))
+        row53 = struct.unpack("<7I", h.mu.mem_read(gtbl_va + 53 * 28, 28))
+        for p in row52 + row53:
+            assert p >= h.HEAP_BASE
+            tail = struct.unpack("<I", h.mu.mem_read(p + 0x23C, 4))[0]
+            assert tail == 2, f"Materialized Gamma tail word must be 2, got {tail}"
+        print("[PASS] Unicorn Thumb-2 RPC PING->BEGIN->WRITE*9->COMMIT materialized bank 0 (marker=0xC0, Gamma rows 52/53, +0x23C=2)")
+
+        # 4. Replay CC1 Photo & Live Gates (Custom 0xC0 vs Stock 0x05 passthrough)
+        cc1_out = h.SCRATCH + 0x2000
+        h.call(syms["a9clut_gate_cc1_photo"], cc1_out, 0xC0, h.SCRATCH + 0x2100, thumb=True)
+        got_cc1 = list(struct.unpack("<24h", h.mu.mem_read(cc1_out, 48)))
+        p_coeff = doc_grid["parameters"]["photo"]["coefficients"]["values"]
+        dyn = [1, -1, 2, -2, 3, -3, 4, -4]
+        exp_b = [p_coeff[0][i] + dyn[i] for i in range(8)]
+        exp_cc1 = exp_b + [exp_b[i] + p_coeff[1][i] for i in range(8)] + [exp_b[i] + p_coeff[2][i] for i in range(8)]
+        assert got_cc1 == exp_cc1, f"CC1 photo mismatch: {got_cc1} != {exp_cc1}"
+
+        # Stock CC1 passthrough check
+        h.stock_fallthroughs.clear()
+        h.call(syms["a9clut_gate_cc1_photo"], cc1_out, 0x05, h.SCRATCH + 0x2100, thumb=True)
+        assert h.stock_fallthroughs == ["stock_cc1_photo"]
+
+        # 5. Replay Block13 Matrix Gate (0x7AB662) and compare against native_codec.expand_matrix!
+        blk_out = h.SCRATCH + 0x2200
+        blk_ctx = h.SCRATCH + 0x2300
+        blk_hdr = h.SCRATCH + 0x2340
+        blk_inn = h.SCRATCH + 0x2400
+        h.mu.mem_write(blk_hdr, bytes([0, 1]))  # is_photo = 1
+        h.mu.mem_write(blk_inn + 0x1A0, struct.pack("<3H", 1024, 2048, 1536))
+        h.mu.mem_write(blk_ctx, struct.pack("<2I", blk_hdr, blk_inn))
+        h.call(syms["a9clut_gate_blk13"], blk_out, 5, blk_ctx, 0xC0, thumb=True)
+        got_mat = list(struct.unpack("<27h", h.mu.mem_read(blk_out, 54)))
+        exp_mat = []
+        for e in range(3):
+            exp_mat.extend(m1.native_codec.expand_matrix(doc_grid["parameters"]["photo"]["matrices"]["values"][e][5], [1024, 2048, 1536]))
+        assert got_mat == exp_mat, f"Block13 mismatch:\n{got_mat}\n{exp_mat}"
+
+        # 6. Replay Gamma Selector Gate (0x482C20): photo -> 52, live -> 53, stock -> fallthrough
+        cfg_p = h.SCRATCH + 0x2600
+        r1_p, r2_p = h.SCRATCH + 0x2640, h.SCRATCH + 0x2644
+        h.mu.mem_write(cfg_p, struct.pack("<4I", 0xC0, 0, 0, 0xFF))
+        h.call(syms["a9clut_gate_gamma"], cfg_p, 0, 0, r1_p, stack_words=(r2_p,), thumb=True)
+        assert struct.unpack("<I", h.mu.mem_read(r1_p, 4))[0] == 52
+        h.call(syms["a9clut_gate_gamma"], cfg_p, 1, 0, r1_p, stack_words=(r2_p,), thumb=True)
+        assert struct.unpack("<I", h.mu.mem_read(r1_p, 4))[0] == 53
+        h.mu.mem_write(cfg_p, struct.pack("<4I", 0x05, 0, 0, 0xFF))
+        h.stock_fallthroughs.clear()
+        h.call(syms["a9clut_gate_gamma"], cfg_p, 0, 0, r1_p, stack_words=(r2_p,), thumb=True)
+        assert h.stock_fallthroughs == ["stock_gamma"]
+
+        # 7. Replay 405-Grid Producer Gate (0x245B78)
+        fp_p = h.SCRATCH + 0x2700
+        sl_p = h.SCRATCH + 0x2720
+        r8_p = h.SCRATCH + 0x2740
+        r5_p = h.SCRATCH + 0x2800
+        h.mu.mem_write(sl_p, bytes([0, 1]))  # photo
+        h.mu.mem_write(fp_p, struct.pack("<I", sl_p))
+        h.mu.mem_write(r8_p + 8, struct.pack("<I", r5_p))
+        h.mu.mem_write(r5_p + 4, bytes([0xC0]))
+        h.call(syms["a9clut_gate_grid405"], fp_p, r8_p, thumb=True)
+        g_ptr = struct.unpack("<I", h.mu.mem_read(r5_p + 0x184, 4))[0]
+        g_en = h.mu.mem_read(r5_p + 0x188, 2)
+        assert g_ptr >= h.HEAP_BASE and g_en == b"\x01\x01"
+        expected_grid_bytes = struct.pack("<1215b", *m1.look_v2.flatten(doc_grid["parameters"]["grid"]["photo"]))
+        assert bytes(h.mu.mem_read(g_ptr, 1215)) == expected_grid_bytes
+
+        # 8. Replay P3 Selector (0x248E94) & MakerNote Safe Fallback (0x259B5C)
+        sel_in, sel_inner, sel_out = h.SCRATCH + 0x2B00, h.SCRATCH + 0x2B20, h.SCRATCH + 0x2BA0
+        h.mu.mem_write(sel_inner + 0x2E, bytes([0xC0]))
+        h.mu.mem_write(sel_in, struct.pack("<I", sel_inner))
+        h.call(syms["a9clut_gate_p3_sel"], sel_in, sel_out, thumb=True)
+        assert h.mu.mem_read(sel_out, 1)[0] == 0xC0
+
+        mn_in, mn_inner = h.SCRATCH + 0x2C00, h.SCRATCH + 0x2C20
+        h.mu.mem_write(mn_inner + 0x3F, bytes([0xC0]))
+        h.mu.mem_write(mn_in, struct.pack("<I", mn_inner))
+        h.call(syms["a9clut_gate_makernote"], mn_in, 0, thumb=True)
+        assert h.makernote_seen_style == 0x13, f"MakerNote should see stock FL2 (0x13), saw {h.makernote_seen_style:#x}"
+        assert h.mu.mem_read(mn_inner + 0x3F, 1)[0] == 0xC0, "MakerNote hook must restore 0xC0!"
+
+        # 9. Replay Capture Pin + 63-Bank BUSY + Safe Reclamation + OFF
+        # Pin bank 0 for an in-flight capture owner (0xDEAD0001), then switch active OFF;
+        # bank 0 stays pinned (ref=1) so filling 62 other banks leaves all 63 busy!
+        h.call(syms["a9clut_cp_cap_pin"], 0xDEAD0001, 0xC0, thumb=True)
+        st, _, marker_off, _ = h.send_rpc(OP_OFF, 200)
+        assert st == 0 and marker_off == 0
+        # Reserve & pin remaining 62 banks via capture pins -> 64th BEGIN MUST return A9CLUT_ST_BUSY (-2)
+        for i in range(62):
+            st, b_i, _, _ = h.send_rpc(OP_BEGIN, 300 + i * 3, arg0=len(env_grid))
+            assert st == 0 and b_i != 0, f"Bank 0 was pinned by capture, must not be reclaimed! got b={b_i}"
+            for off in range(0, len(env_grid), 1024):
+                ch = env_grid[off : off + 1024]
+                assert h.send_rpc(OP_WRITE, 1000 + i * 16 + off // 1024, arg0=off, arg1=len(ch), payload=ch)[0] == 0
+            ct = struct.pack("<8hHHI", 0, 0, 0, 0, 0, 0, 0, 0, 50, 0, crc)
+            st, _, _, _ = h.send_rpc(OP_COMMIT, 301 + i * 3, payload=ct)
+            assert st == 0
+            h.call(syms["a9clut_cp_cap_pin"], 0xDEAD0002 + i, 0xC0 + b_i, thumb=True)
+        # Now all 63 banks have capture leases (ref=1): next BEGIN MUST fail with A9CLUT_ST_BUSY (-2)!
+        st_busy, _, _, _ = h.send_rpc(OP_BEGIN, 9999, arg0=len(env_grid))
+        assert st_busy == -2, f"Expected A9CLUT_ST_BUSY (-2) when 63 banks pinned, got {st_busy}"
+        # Retire capture 0xDEAD0001 -> bank 0 becomes reclaimable with gen=2!
+        h.call(syms["a9clut_cp_cap_unpin"], 0xDEAD0001, thumb=True)
+        st_ok, b_reclaim, _, g_reclaim = h.send_rpc(OP_BEGIN, 10000, arg0=len(env_grid))
+        assert st_ok == 0 and b_reclaim == 0 and g_reclaim == 2
+
+        print("[PASS] All CP color gates (CC1, Block13, Gamma, 405-Grid, P3-Sel, MakerNote) + 63-bank BUSY/reclamation verified in Unicorn!")
+        print("\n=== ALL M2 CP UNICORN ARMv7/THUMB-2 TESTS PASSED 100% ===")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,67 @@
+/* ============================================================================
+ * Sony A9M3 (4.00) CP Boot MMU Wrappers (ARMv7-A ARM mode, placed in SLACK)
+ *
+ * Verified against real stock cpapp-b.bin (0x108398..0x108764):
+ * - 0x001086D0: `bl 0x108768` (last stock MMU map_region BEFORE 0x108708 freezes
+ *   L2 count [0x108d9c] into SOLID boot info and 0x108728 enables MMU+caches!).
+ *   Patched to `bl a9clut_pre_mmu_map`: runs displaced 0x108768(r0..r3), then
+ *   maps CLUT_RW (0x0010A000, 24 KiB, flags=0xC) and CLUT_RX (0x00110000,
+ *   96 KiB, flags=0xF) with MMU OFF so Core 0 & secondary cores share clean L1/L2.
+ * - 0x00108758: `ldr r0, [r4]; blx r0` (MMU & caches now ON, 0x013B94A8 mapped!).
+ *   Patched to `bl a9clut_post_mmu_init`: calls Thumb-2 a9clut_cp_boot_init()
+ *   to copy 52 stock Gamma rows + ST baselines into CLUT_RW, executes displaced
+ *   `ldr r0, [r4]`, and returns to 0x10875C (`blx r0` -> SOLID RTOS entry).
+ * ============================================================================ */
+
+    .section .slack.boot, "ax", %progbits
+    .arm
+    .syntax unified
+    .align 2
+
+    .global a9clut_pre_mmu_map
+    .type a9clut_pre_mmu_map, %function
+a9clut_pre_mmu_map:
+    push    {r4, lr}
+
+    /* 0. Execute displaced stock map_region(r0, r1, r2, r3) */
+    movw    r12, #0x8768
+    movt    r12, #0x0010
+    blx     r12
+
+    /* 1. Map CLUT_RW: va=0x0010A000, size=0x6000, pa=0x0010A000, flags=0xC */
+    movw    r0, #0xA000
+    movt    r0, #0x0010
+    movw    r1, #0x6000
+    mov     r2, r0
+    mov     r3, #0x0C
+    movw    r12, #0x8768
+    movt    r12, #0x0010
+    blx     r12
+
+    /* 2. Map CLUT_RX: va=0x00110000, size=0x18000, pa=0x00110000, flags=0xF */
+    movw    r0, #0x0000
+    movt    r0, #0x0011
+    movw    r1, #0x8000
+    movt    r1, #0x0001
+    mov     r2, r0
+    mov     r3, #0x0F
+    movw    r12, #0x8768
+    movt    r12, #0x0010
+    blx     r12
+
+    pop     {r4, pc}
+
+    .global a9clut_post_mmu_init
+    .type a9clut_post_mmu_init, %function
+a9clut_post_mmu_init:
+    push    {r1, r2, r3, r12, lr}
+
+    /* Call Thumb-2 C boot initializer a9clut_cp_boot_init() with MMU ON */
+    ldr     r12, =a9clut_cp_boot_init
+    blx     r12
+
+    /* Restore registers, execute displaced `ldr r0, [r4]`, return to 0x10875C */
+    pop     {r1, r2, r3, r12, lr}
+    ldr     r0, [r4]
+    bx      lr
+    .pool

@@ -1,0 +1,57 @@
+#ifndef A9CLUT_P6_BLEND_H
+#define A9CLUT_P6_BLEND_H
+
+#include <stdint.h>
+#include "a9clut_abi.h"
+#include "a9clut_proto.h"
+#include "p4_library.h"
+
+/* ============================================================================
+ * Fixed-point Strength (10..100%) & 8-Parameter Materializer
+ * Shared by host verification tests and CP color_engine.c (ARMv7 Thumb-2).
+ * Every materialized A9M3 Gamma record is 576 bytes with +0x23C = 2!
+ * ============================================================================ */
+
+/* Per-bank materialized runtime payload held in CP SOLID heap (~7.4 KiB/bank) */
+typedef struct {
+    int16_t  photo_cc1[24];                 /* 48 B: B[8], dA1[8], dA2[8] */
+    int16_t  live_cc1[24];                  /* 48 B: B[8], dA1[8], dA2[8] */
+    int16_t  photo_blk13[3 * 16 * 6];       /* 576 B */
+    int16_t  live_blk13[3 * 16 * 6];        /* 576 B */
+    uint8_t  photo_gamma[7][A9CLUT_CP_GAMMA_REC_BYTES]; /* 7 * 576 = 4032 B */
+    uint8_t  live_gamma[A9CLUT_CP_GAMMA_REC_BYTES];     /* 1 * 576 = 576 B */
+    int8_t   photo_grid[A9CLUT_P3_GRID_BRANCH_BYTES];   /* 1215 B */
+    int8_t   live_grid[A9CLUT_P3_GRID_BRANCH_BYTES];    /* 1215 B */
+    int16_t  effective_adj[8];              /* 8 clamped native Creative Look values */
+    uint16_t strength;                      /* 10..100 */
+    uint8_t  has_grid;                      /* 0 or 1 */
+    uint8_t  pad;
+} a9clut_bank_payload;
+
+/* Fixed baseline endpoints for strength < 100% blending (ST stock defaults).
+ * On CP, these are initialized once at boot from stock A9M3 ST ROM tables. */
+typedef struct {
+    int16_t  photo_cc1[24];
+    int16_t  live_cc1[24];
+    int16_t  photo_blk13[3 * 16 * 6];
+    int16_t  live_blk13[3 * 16 * 6];
+    uint32_t photo_gamma_y[7][129];
+    uint32_t live_gamma_y[129];
+} a9clut_st_baseline;
+
+/* Validate a P3 envelope (magic, ABI, lengths, header & payload CRCs). Returns 0 on OK. */
+int32_t a9clut_p3_validate(const uint8_t *env, uint32_t env_bytes);
+
+/* Compute clamped effective 8 native Creative Look adjustments from P3 defaults + delta[8]. */
+void a9clut_compute_effective_adj(const int16_t defaults[8], const int16_t delta[8],
+                                  int16_t out_adj[8]);
+
+/* Materialize a validated P3 envelope into a CP-ready a9clut_bank_payload with
+ * strength (10..100) interpolation against `base` (or neutral identity if base==NULL),
+ * monotone Gamma enforcement, and A9M3 trailing word [0x23C] = 2 on all 8 Gamma records. */
+int32_t a9clut_materialize_bank(const uint8_t *env, uint32_t env_bytes,
+                                const a9clut_st_baseline *base,
+                                uint16_t strength, const int16_t delta[8],
+                                a9clut_bank_payload *out);
+
+#endif /* A9CLUT_P6_BLEND_H */
