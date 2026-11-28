@@ -482,6 +482,8 @@ def main():
             before, ptr, en1, en2, after = struct.unpack("<BIBBB", h.mu.mem_read(r5_p + 0x183, 8))
             assert (before, en1, en2, after) == (0xa5, 1, 1, 0xa5)
             assert h.mu.mem_read(ptr, 1215) == struct.pack("<1215b", *m1.look_v2.flatten(doc_grid["parameters"]["grid"][key]))
+        assert commit(env_plain, 55)[0] == -1, '55% is not a supported strength step'
+        assert h.send_rpc(OP_STATUS, 100)[2:] == (grid_marker, grid_gen)
         assert commit(env_plain, 50)[0] == -8, "missing ST reference must reject partial strength"
         assert h.send_rpc(OP_STATUS, 100)[2:] == (grid_marker, grid_gen)
         status, _, plain_marker, _ = commit(env_plain, 100)

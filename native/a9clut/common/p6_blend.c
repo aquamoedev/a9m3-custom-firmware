@@ -16,8 +16,8 @@ static void wr_u32(uint8_t *p, uint32_t v) {
 static int16_t blend_i16(int16_t base_v, int16_t cust_v, uint32_t s) {
     int32_t num = (int32_t)base_v * (int32_t)(100u - s) + (int32_t)cust_v * (int32_t)s;
     int32_t v = (num >= 0) ? ((num + 50) / 100) : ((num - 50) / 100);
-    if (v < -32767) v = -32767; /* avoid -32768 negation overflow in Block13 */
-    if (v >  32767) v =  32767;
+    /* A rounded convex combination cannot exceed its input range. CC1
+     * admits -32768; validated Block13 matrix terms start at -32767. */
     return (int16_t)v;
 }
 
@@ -87,7 +87,7 @@ int32_t a9clut_materialize_bank(const uint8_t *env, uint32_t env_bytes,
                                 const a9clut_st_baseline *base,
                                 uint16_t strength, const int16_t delta[8],
                                 a9clut_bank_payload *out) {
-    if (!out || strength < 10u || strength > 100u) return A9CLUT_ST_BAD_ARG;
+    if (!out || !p6_strength_valid(strength)) return A9CLUT_ST_BAD_ARG;
     if (strength < 100u && !base) return A9CLUT_ST_NOT_READY;
     int32_t rc = a9clut_p3_validate(env, env_bytes);
     if (rc != A9CLUT_ST_OK) return rc;

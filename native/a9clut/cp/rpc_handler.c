@@ -168,7 +168,7 @@ int32_t a9clut_cp_rpc_dispatch(const void *msg, uint32_t msg_src) {
         /* We do not have matched photo/live ST CC1, Block13 and Gamma data.
          * Reject before allocating or publishing; keep the current bank active. */
         if (creq->strength != 100u) {
-            int32_t why = creq->strength < 10u || creq->strength > 100u
+            int32_t why = !p6_strength_valid(creq->strength)
                         ? A9CLUT_ST_BAD_ARG : A9CLUT_ST_NOT_READY;
             abort_upload_locked();
             init_reply(&rep, req, why);

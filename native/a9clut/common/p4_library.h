@@ -12,6 +12,7 @@
 #define P4L_SELECTION_ABI 2u
 
 typedef struct { int16_t delta[8]; uint16_t strength, reserved; } p6_settings;
+static inline int p6_strength_valid(uint16_t v) { return v >= 10u && v <= 100u && v % 10u == 0u; }
 int32_t p6_settings_valid(const p6_settings *);
 void p6_settings_reset(p6_settings *);
 

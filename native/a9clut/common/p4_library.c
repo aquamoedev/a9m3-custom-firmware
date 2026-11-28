@@ -48,7 +48,7 @@ static const int16_t P6_DELTA_HI[8] = {  18,  18,  18,  9,  18,  9,  4,  9 };
 
 int32_t p6_settings_valid(const p6_settings *s) {
     if (!s || s->reserved != 0u) return 0;
-    if (s->strength < 10u || s->strength > 100u || (s->strength % 10u) != 0u) return 0;
+    if (!p6_strength_valid(s->strength)) return 0;
     for (uint32_t i = 0; i < 8u; i++) {
         if (s->delta[i] < P6_DELTA_LO[i] || s->delta[i] > P6_DELTA_HI[i]) return 0;
     }

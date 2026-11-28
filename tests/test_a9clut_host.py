@@ -782,6 +782,27 @@ def test_p6_blend(lib, env1):
     assert lib.a9clut_materialize_bank(env, len(env), ctypes.byref(base), 50, deltas, ctypes.byref(bank100)) == -1
     assert bytes(bank100) == sentinel
     base.live_gamma_y[128] = last
+    # Separate native numeric domains: an unchanged legal -32768 CC1 base
+    # must remain -32768 at every strength; matrix terms may not use it.
+    extreme = make_valid_look(with_grid=True)
+    for branch in ('photo', 'live'):
+        rows = extreme['parameters'][branch]['coefficients']['values']
+        for row, v in zip(rows, [-32768, 0, 0]): row[0] = v
+    extreme['payload_sha256'] = look_v2.runtime_hash(extreme)
+    extreme_raw = look_v2.encode(extreme)  # independent A7M4 validator
+    extreme_res = P4JsonResult()
+    assert lib.p4_json_compile(extreme_raw, len(extreme_raw), ws, len(ws), ctypes.byref(extreme_res)) == 0
+    extreme_env = bytes(extreme_res.envelope[:extreme_res.envelope_bytes])
+    extreme_st = StBaseline.from_buffer_copy(base)
+    for field in (extreme_st.photo_cc1, extreme_st.live_cc1): field[0] = -32768; field[8] = field[16] = 0
+    edge_bank = BankPayload()
+    for strength in range(10, 101, 10):
+        assert lib.a9clut_materialize_bank(extreme_env, len(extreme_env), ctypes.byref(extreme_st), strength, deltas, ctypes.byref(edge_bank)) == 0
+        assert edge_bank.photo_cc1[0] == edge_bank.live_cc1[0] == -32768, ('CC1', strength)
+    before = bytes(edge_bank)
+    for invalid in (0, 9, 11, 55, 99, 101):
+        assert lib.a9clut_materialize_bank(env, len(env), ctypes.byref(base), invalid, deltas, ctypes.byref(edge_bank)) == -1
+        assert bytes(edge_bank) == before
     banks = []
     for strength in range(10, 100, 10):
         b = BankPayload(); banks.append(b)
