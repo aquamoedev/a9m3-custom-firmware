@@ -2,6 +2,7 @@
 import argparse
 import hashlib
 import json
+import shutil
 from pathlib import Path
 import build_a9m3_combined as b
 
@@ -33,6 +34,12 @@ def build(out: Path, *, native_scalars=False):
     for name, digest in resources.items():
         if hashlib.sha256((out / "share/app" / name).read_bytes()).hexdigest() != digest:
             raise ValueError(f"UXC readback mismatch: {name}")
+    if native_scalars:
+        # Archive the same link that supplied this AP, before a later build
+        # can replace it. The partition contains only the executable and UXC.
+        saved = out / clut.name
+        shutil.copyfile(clut, saved)
+        manifest["replay_elf_sha256"] = hashlib.sha256(saved.read_bytes()).hexdigest()
     (out / "build-manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
     print(out, info["sha256_out"])
     return manifest

@@ -647,7 +647,21 @@ static int32_t manager_rows(a9clut_ui_state *ui, int with_names) {
         if (a9clut_library_poll(slot_ticket, &slot_result)) return P4L_BUSY;
         slot_ticket = 0;
     }
-    return slot_result == P4L_OK ? read_slot_rows(ui, with_names) : slot_result;
+    /* A refused submission has no ticket to poll. Another worker may have
+     * made the snapshot ready in the meantime. */
+    if (slot_result == P4L_OK || slot_result == P4L_BUSY) return read_slot_rows(ui, with_names);
+    return slot_result;
+}
+
+static int request_slot_rows(a9clut_ui_state *ui) {
+    slot_result = P4L_BUSY;
+    uint32_t ticket = a9clut_worker_submit(A9CLUT_REQ_METADATA, 0, 0, 0, NULL);
+    if (ui->mode != A9CLUT_UIM_SCR_SLOTS) {
+        a9clut_metadata_drop_ticket(ticket);
+        return 0;
+    }
+    slot_ticket = ticket;
+    return 1;
 }
 #define submit_library(...) (wait_ticket = a9clut_worker_submit(__VA_ARGS__))
 static uint32_t library_error(int32_t rc) {
@@ -721,15 +735,7 @@ uintptr_t a9clut_hook_menu_route(void *controller, const uint32_t *scene,
         if (!slot_ticket) {
             slot_result = P4L_OK;
             /* BUSY is transient: the next paint/OK retries the memory read. */
-            if (read_slot_rows(ui, 0) == P4L_UNCERTAIN) {
-                slot_result = P4L_BUSY;
-                uint32_t t = a9clut_worker_submit(A9CLUT_REQ_METADATA, 0, 0, 0, NULL);
-                if (ui->mode != A9CLUT_UIM_SCR_SLOTS) {
-                    a9clut_metadata_drop_ticket(t);
-                    return 0;
-                }
-                slot_ticket = t; /* zero means submission was refused; MENU/reopen retries */
-            }
+            if (read_slot_rows(ui, 0) == P4L_UNCERTAIN && !request_slot_rows(ui)) return 0;
         }
         return clut_original_menu_route(controller, scene, secondary, third);
     }
@@ -906,7 +912,13 @@ int a9clut_hook_slot_list_confirm(void *controller, const void *msg) {
     a9clut_ui_state *ui = &g_a9clut_ui;
     uint32_t cur;
     if (!a9clut_ui_scr7246_is_active()) return clut_chain_slot_list_confirm(controller, msg);
-    if (ui->mode != A9CLUT_UIM_SCR_SLOTS || manager_rows(ui, 0) != P4L_OK) return 1;
+    if (ui->mode != A9CLUT_UIM_SCR_SLOTS) return 1;
+    int32_t rows = manager_rows(ui, 0);
+    if (rows != P4L_OK) {
+        if (rows == P4L_UNCERTAIN && slot_result == P4L_BUSY)
+            (void)request_slot_rows(ui);
+        return 1;
+    }
     cur = *clut_0008_selected_row();
     if (cur >= P4L_SLOTS) return 1;
     ui->scr_slot = cur;

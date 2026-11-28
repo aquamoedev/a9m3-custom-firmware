@@ -1,0 +1,166 @@
+"""Offline fault replay of the AP-only native-adjustment storage menus."""
+import argparse
+import struct
+import tempfile
+from pathlib import Path
+
+import test_a9clut_ap_unicorn as ap
+from test_a9clut_slot_manager import ACTION, CARD, CHAIN, CONFIRM, Manager, ROOT, SAVING, SLOTS
+
+DELALL = 9
+
+
+class Faults(Manager):
+    clock_error = sd_read_error = False
+    short_write = None
+    injected = 0
+
+    def __init__(self, args, files):
+        super().__init__(args, files)
+        self.routes = []
+        self.router = self.ctrl + 0x300
+        vt = self.ctrl + 0x400
+        self.mu.mem_write(self.router, struct.pack('<Q', vt))
+        for i in (0, 3, 4):
+            addr = self.ctrl + 0x500 + i * 4
+            self.mu.mem_write(vt + i * 8, struct.pack('<Q', addr))
+            self.mu.mem_write(addr, bytes.fromhex('c0035fd6'))
+            self.mu.hook_add(ap.uc.UC_HOOK_CODE, self._route, i, begin=addr, end=addr)
+
+    def _route(self, mu, _addr, _size, kind):
+        a = ap.A64
+        assert mu.reg_read(a.UC_ARM64_REG_X0) == self.router
+        assert mu.reg_read(a.UC_ARM64_REG_X1) == self.ctrl + 0x168
+        scene = struct.unpack('<I', mu.mem_read(mu.reg_read(a.UC_ARM64_REG_X2), 4))[0] if kind != 4 else None
+        self.routes.append((kind, scene))
+
+    def _on_code(self, mu, addr, size, data):
+        name = self.stubs[addr]
+        assert name != 'exec_infra_cmd'
+        if self.sd_read_error and name == 'fsys_read':
+            self.injected += 1
+            mu.reg_write(ap.A64.UC_ARM64_REG_X0, 1)
+            return
+        super()._on_code(mu, addr, size, data)
+
+    def _on_svc(self, mu, num, data):
+        a = ap.A64
+        nr = mu.reg_read(a.UC_ARM64_REG_X8)
+        fd = mu.reg_read(a.UC_ARM64_REG_X0)
+        if self.clock_error and nr == 113:
+            mu.reg_write(a.UC_ARM64_REG_X0, (-5) & ((1 << 64) - 1))
+            return
+        if nr == 64 and self.short_write and self.injected < 2 and self.fds[fd]['path'].endswith(self.short_write):
+            n = mu.reg_read(a.UC_ARM64_REG_X2)
+            if self.injected or n > 1:
+                # A short write is retried. Then simulate a write making no progress.
+                mu.reg_write(a.UC_ARM64_REG_X2, 0 if self.injected else n - 1)
+                self.injected += 1
+        super()._on_svc(mu, num, data)
+
+    def open_delete_all(self):
+        scene = self.scratch + 0xe100
+        self.mu.mem_write(scene, struct.pack('<I', 0x161))
+        self.mu.mem_write(self.cells['clut_native_menu_mid'], struct.pack('<I', 0x5a6))
+        assert self.call('a9clut_hook_menu_route', self.ctrl, scene) == 0x616
+        assert self.word(0) == DELALL
+
+    def result_header(self, offset):
+        return struct.unpack('<I', self.mu.mem_read(self.bias + offset, 4))[0]
+
+
+def refused_metadata(args, saved):
+    h = Faults(args, saved)
+    # The cold manager cannot queue metadata behind an existing storage owner.
+    ticket = h.call('a9clut_worker_submit', ap.REQ_SCAN)
+    assert ticket and h.route() == 0x616 and len(h.registered_jobs) == 1
+    h.finish()
+    assert h.poll(ticket) == 0
+    label = h.rows()[0]
+    assert label == 'Look A', f'completed worker left slot 0 showing {label!r}'
+    h.choose(0, ACTION)
+    assert len(h.registered_jobs) == 1
+
+    h = Faults(args, saved)
+    h.clock_error = True
+    assert h.route() == 0x616 and not h.registered_jobs
+    assert h.rows() == ['(Unavailable)'] * 6
+    h.clock_error = False
+    h.choose(0, SLOTS)  # explicit OK retries; paint doesn't enqueue jobs
+    assert len(h.registered_jobs) == 1 and not h.file_calls and not h.sd_calls
+    h.finish()
+    assert h.rows()[0] == 'Look A'
+    h.choose(0, ACTION)
+    assert h.internal_fs == saved
+
+
+def waits_finish(args, saved):
+    for fault in ('missing_manager', 'sd_read_error', 'short_write'):
+        h = Faults(args, {})
+        h.route()
+        h.finish()
+        h.choose(0, CARD)
+        h.pick_file(0)
+        assert h.word(0) == CONFIRM
+        if fault == 'missing_manager':
+            h.mock_manager = 0
+        elif fault == 'sd_read_error':
+            h.sd_read_error = True
+        else:
+            h.short_write = 'L00.JSON'
+        assert h.hook('confirm_ok', 7) == 1 and h.word(0) == SAVING
+        assert h.routes[-1] == (0, 0x298)
+        if fault != 'missing_manager':
+            h.finish()
+            assert h.injected == (2 if fault == 'short_write' else 1)
+        assert h.hook('wait_tick') == 1 and h.word(0) == SLOTS
+        assert h.routes[-1] == (3, 0x156)
+        assert h.result_header(0x5700f08) == 0x0200ab6f, (fault, hex(h.result_header(0x5700f08)))
+        assert h.rows()[0] == '(Empty)'
+
+    for fault in ('missing_manager', 'short_write', 'no_callback'):
+        h = Faults(args, saved)
+        h.open_delete_all()
+        if fault == 'missing_manager':
+            h.mock_manager = 0
+        elif fault == 'short_write':
+            h.short_write = 'IDX1.BIN'
+        assert h.hook('delall_ok', 6) == 1 and h.word(0) == SAVING
+        assert h.routes == [(0, 0x29a)]
+        if fault == 'short_write':
+            h.finish()
+            assert h.injected == 2
+        elif fault == 'no_callback':
+            assert h.hook('delall_wait_tick') == 1 and h.word(0) == SAVING
+            assert h.routes == [(0, 0x29a)]
+            h.seconds += 15
+        assert h.hook('delall_wait_tick') == 1 and h.word(0) == DELALL
+        assert h.routes[-1] == (4, None)
+        expected = {'missing_manager': 0x0200ab6f, 'short_write': 0x0200ab80, 'no_callback': 0x0200ab81}
+        assert h.result_header(0x5701418) == expected[fault], (fault, hex(h.result_header(0x5701418)))
+        assert h.internal_fs[ROOT + 'L00.JSON'] == saved[ROOT + 'L00.JSON']
+        reopened = Faults(args, h.internal_fs)
+        reopened.route()
+        reopened.finish()
+        assert reopened.rows()[0] == 'Look A'
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--elf', type=Path, help='replay the exact linked AP ELF from the partition build')
+    options = parser.parse_args()
+    sample = ap.m1.look_v2.encode(ap.m1.make_valid_look(name='Look A'))
+    with tempfile.TemporaryDirectory() as tmp:
+        path = options.elf or ap.build_ap_m3_elf(Path(tmp), native_scalars=True, chain_stubs=CHAIN)
+        elf = ap.parse_ap_elf(path)
+        for bias in (0x10000000, 0x40000000):
+            args = (*elf, bias, {'01.json': sample})
+            seed = ap.ApUnicornHarness(*args)
+            assert seed.request(ap.REQ_SCAN) == seed.request(ap.REQ_IMPORT, 0) == 0
+            waits_finish(args, seed.internal_fs)
+            refused_metadata(args, seed.internal_fs)
+            print(f'PASS native AP storage waits and refused metadata recovery at {bias:#x}')
+
+
+if __name__ == '__main__':
+    main()
