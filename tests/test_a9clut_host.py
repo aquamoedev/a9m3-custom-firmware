@@ -10,6 +10,7 @@
 import ctypes
 import hashlib
 import json
+import zlib
 import os
 import struct
 import subprocess
@@ -146,6 +147,8 @@ class StBaseline(ctypes.Structure):
         ("live_blk13", ctypes.c_int16 * 288),
         ("photo_gamma_y", (ctypes.c_uint32 * 129) * 7),
         ("live_gamma_y", ctypes.c_uint32 * 129),
+        ("photo_divisions", (ctypes.c_uint8 * 12) * 7),
+        ("live_divisions", ctypes.c_uint8 * 12),
     ]
 
 class P6cBank(ctypes.Structure):
@@ -380,7 +383,7 @@ def test_p4_json(lib):
     # Oversized > 128 KiB
     expect_err(b" " * (P4_JSON_MAX_BYTES + 1), -2, "oversize")  # P4J_SIZE
 
-    # Bad gamma endpoint (y[128] != 130944)
+    # Bad gamma endpoint (last sample disagrees with the control word)
     doc_g = make_valid_look()
     doc_g["parameters"]["photo"]["gamma"]["records"][0][512] ^= 1
     expect_err(json.dumps(doc_g).encode(), -11, "bad gamma endpoint")  # P4J_NATIVE
@@ -663,6 +666,20 @@ def test_p4_library_and_cache(lib, raw0, raw1):
     print("[PASS] p4_library.c + lut_cache.c passed dual-index, cache hit/fallback, torn-write recovery, pending & 257-limit tests")
 
 
+def variable_gamma_look(doc, photo_ends, live_end):
+    # Same camera-look wire format; the local A7M4 training exporter still
+    # enforces its older fixed endpoint. Use upstream's runtime identity.
+    for branch, ends in [('photo', photo_ends), ('live', [live_end])]:
+        for i, end in enumerate(ends):
+            row = bytearray(doc['parameters'][branch]['gamma']['records'][i])
+            old = struct.unpack_from('<129I', row)
+            struct.pack_into('<129I', row, 0, *((v*end+old[-1]//2)//old[-1] for v in old))
+            struct.pack_into('<I', row, 0x220, end)
+            doc['parameters'][branch]['gamma']['records'][i] = list(row)
+    doc['payload_sha256'] = look_v2.runtime_hash(doc)
+    return json.dumps(doc, ensure_ascii=False, separators=(',', ':')).encode()
+
+
 def test_p6_blend(lib, env1):
     lib.a9clut_materialize_bank.argtypes = [
         ctypes.c_void_p, ctypes.c_uint32, ctypes.POINTER(StBaseline),
@@ -697,26 +714,67 @@ def test_p6_blend(lib, env1):
     # Verify clamping of effective_adj: defaults=[2,-3,4,1,-2,5,3,2] + deltas=[10,-20,0,9,0,0,5,0] -> [9,-9,4,9,-2,5,5,2]
     assert list(bank100.effective_adj) == [9, -9, 4, 9, -2, 5, 5, 2]
 
-    # Blend at strength=50 and strength=10: verify smooth interpolation, monotonicity & grid attenuation
-    bank50 = BankPayload()
-    bank10 = BankPayload()
-    assert lib.a9clut_materialize_bank(env1, len(env1), ctypes.byref(base), 50, deltas, ctypes.byref(bank50)) == 0
-    assert lib.a9clut_materialize_bank(env1, len(env1), ctypes.byref(base), 10, deltas, ctypes.byref(bank10)) == 0
-    for b in (bank50, bank10):
+    # Use valid Gamma records from the upstream variable-endpoint extension.
+    doc = make_valid_look(with_grid=True)
+    raw = variable_gamma_look(doc, [1,4096,130944,131071,262143,4123,130946], 4097)
+    res = P4JsonResult(); ws = ctypes.create_string_buffer(P4_JSON_WORKSPACE_BYTES)
+    assert lib.p4_json_compile(raw, len(raw), ws, len(ws), ctypes.byref(res)) == 0
+    env = bytes(res.envelope[:res.envelope_bytes])
+    assert lib.a9clut_materialize_bank(env, len(env), None, 100, deltas, ctypes.byref(bank100)) == 0
+    for rec, want in zip([*bank100.photo_gamma, bank100.live_gamma],
+                         doc['parameters']['photo']['gamma']['records'] + doc['parameters']['live']['gamma']['records']):
+        assert bytes(rec) == bytes(want) + struct.pack('<I', 2)
+    # A valid transport CRC must not permit a damaged Gamma record. In
+    # particular a failure in the last record must leave the whole bank intact.
+    sentinel = bytes(bank100)
+    for rel, value, count in [(512, 0x40000, 4),(0x220, 2, 4),(0, 1, 4),
+                              (0x210, 1, 1),(0x204, 16, 1),(0x21b, 0x30, 1),(0x224, 1, 1),(508, 0, 4)]:
+        corrupted = bytearray(env); pos = 4772+624+rel
+        corrupted[pos:pos+count] = value.to_bytes(count, 'little')
+        struct.pack_into('<I', corrupted, 104, zlib.crc32(corrupted[128:]))
+        struct.pack_into('<I', corrupted, 108, zlib.crc32(corrupted[:108]))
+        assert lib.a9clut_materialize_bank(bytes(corrupted), len(env), None, 100, deltas, ctypes.byref(bank100)) == -6
+        assert bytes(bank100) == sentinel
+    for target, curve in zip([*base.photo_divisions, base.live_divisions],
+                             [*bank100.photo_gamma, bank100.live_gamma]):
+        target[:] = curve[516:528]
+    # Different but valid sample grid, still exactly 128 intervals. The same
+    # numeric index now represents a different input brightness.
+    base.live_divisions[5], base.live_divisions[6] = base.live_divisions[6], base.live_divisions[5]
+    assert lib.a9clut_materialize_bank(env, len(env), ctypes.byref(base), 50, deltas, ctypes.byref(bank100)) == -8
+    assert bytes(bank100) == sentinel
+    base.live_divisions[:] = bank100.live_gamma[516:528]
+    last = base.live_gamma_y[128]; base.live_gamma_y[128] = 0x40000
+    assert lib.a9clut_materialize_bank(env, len(env), ctypes.byref(base), 50, deltas, ctypes.byref(bank100)) == -1
+    assert bytes(bank100) == sentinel
+    base.live_gamma_y[128] = last
+    banks = []
+    for strength in range(10, 100, 10):
+        b = BankPayload(); banks.append(b)
+        assert lib.a9clut_materialize_bank(env, len(env), ctypes.byref(base), strength, deltas, ctypes.byref(b)) == 0
         for key in ("photo_cc1", "live_cc1", "photo_blk13", "live_blk13"):
             for st, full, actual in zip(getattr(base, key), getattr(bank100, key), getattr(b, key)):
                 num = st * (100-b.strength) + full * b.strength
                 assert actual == ((abs(num) + 50)//100) * (1 if num >= 0 else -1)
-        for c in range(7):
-            rec = bytes(b.photo_gamma[c])
-            ys = struct.unpack_from("<129I", rec, 0)
-            assert ys[0] == 0 and ys[128] == 130944
-            assert all(ys[i] <= ys[i + 1] for i in range(128)), "Blended Gamma broke monotonicity!"
-            assert struct.unpack_from("<I", rec, 0x23C)[0] == 2
-        # Grid values must shrink monotonically with strength
-        assert abs(bank10.photo_grid[50]) <= abs(bank50.photo_grid[50]) <= abs(bank100.photo_grid[50])
-
-    print("[PASS] p6_blend.c strength (10/50/100%), clamping, Gamma monotonicity & A9M3 +0x23C=2 verified")
+        for c, (curve, full, low) in enumerate(zip(
+            [*b.photo_gamma, b.live_gamma], [*bank100.photo_gamma, bank100.live_gamma],
+            [*base.photo_gamma_y, base.live_gamma_y])):
+            full = bytes(full)
+            want = [(x*(100-b.strength) + y*b.strength + 50)//100
+                    for x, y in zip(low, struct.unpack_from('<129I', full))]
+            actual = struct.unpack_from('<129I', bytes(curve))
+            assert actual[-1] == want[-1], (c, b.strength, actual[-1], want[-1])
+            assert list(actual) == want
+            reference = bytearray(full)
+            struct.pack_into('<129I', reference, 0, *want)
+            struct.pack_into('<I', reference, 0x220, want[-1])
+            assert bytes(curve) == reference
+    for field in ('photo_grid', 'live_grid'):
+        for i, full in enumerate(getattr(bank100, field)):
+            for b in banks:
+                expected = ((abs(full)*b.strength+50)//100) * (-1 if full < 0 else 1)
+                assert getattr(b, field)[i] == expected
+    print('[PASS] Eight variable-endpoint Gamma records at all ten strengths; validation before publication')
 
 
 def test_cache_core_multithreaded(lib):

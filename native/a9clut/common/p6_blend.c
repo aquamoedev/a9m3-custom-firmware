@@ -1,13 +1,10 @@
 #include "p6_blend.h"
+#include "look_gamma.h"
 #include "cache_common.h"
 #include <stddef.h>
 
 static int16_t rd_i16(const uint8_t *p) {
     return (int16_t)((uint16_t)p[0] | ((uint16_t)p[1] << 8));
-}
-static uint32_t rd_u32(const uint8_t *p) {
-    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
-           ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
 }
 static void wr_u32(uint8_t *p, uint32_t v) {
     p[0] = (uint8_t)v;
@@ -74,27 +71,13 @@ static void materialize_gamma_rec(const uint8_t src572[572],
                                   uint8_t dst576[576]) {
     cache_copy(dst576, src572, 572u);
     if (strength < 100u && base_y != NULL) {
-        uint32_t y_first = rd_u32(src572);
-        uint32_t y_last  = rd_u32(src572 + 128u * 4u);
-        uint32_t prev = y_first;
-        wr_u32(dst576, y_first);
-        for (uint32_t i = 1u; i < 128u; i++) {
-            uint32_t cy = rd_u32(src572 + i * 4u);
-            uint32_t by = base_y[i];
-            /* Pure 32-bit endpoint rescaling (18-bit y <= 262143 -> by*(y_last>>4) < 2^31) */
-            uint32_t b128 = base_y[128];
-            if (b128 >= 32u && b128 != y_last) {
-                uint32_t num_s = by * (y_last >> 4) + (b128 >> 5);
-                by = num_s / (b128 >> 4);
-            }
-            /* Pure 32-bit blend: 262143 * 100 + 50 = 26,214,350 << 2^32 */
-            uint32_t y = (by * (100u - strength) + cy * strength + 50u) / 100u;
-            if (y < prev) y = prev;
-            if (y > y_last) y = y_last;
-            wr_u32(dst576 + i * 4u, y);
-            prev = y;
+        /* Baseline and authored samples describe the same X positions. Blend
+         * actual Y values, including the highlight endpoint, on this scale. */
+        for (unsigned i = 0; i < 129; ++i) {
+            uint32_t y = (base_y[i] * (100u-strength) + look_gamma_word(src572+4*i) * strength + 50u) / 100u;
+            wr_u32(dst576 + 4*i, y);
         }
-        wr_u32(dst576 + 128u * 4u, y_last);
+        cache_copy(dst576 + 0x220, dst576 + 512, 4);
     }
     /* Mandatory A9M3 adaptation: 0x483A0A actively reads [gamma_rec + 0x23C] (stock = 2) */
     wr_u32(dst576 + 0x23Cu, A9CLUT_CP_GAMMA_TAIL_VALUE);
@@ -112,6 +95,21 @@ int32_t a9clut_materialize_bank(const uint8_t *env, uint32_t env_bytes,
     const uint8_t *photo = env + A9CLUT_P3_PHOTO_OFF;
     const uint8_t *live  = env + A9CLUT_P3_LIVE_OFF;
     uint32_t has_grid    = (env_bytes == A9CLUT_P3_FULL_BYTES) ? 1u : 0u;
+
+    /* Validate all eight records before changing any bytes of the destination.
+     * A checksum protects the transfer, not the numeric contents of a curve. */
+    for (unsigned c = 0; c < 8; ++c) {
+        const uint8_t *src = c == 7 ? live + A9CLUT_BR_GAMMA_OFF : photo + A9CLUT_BR_GAMMA_OFF + c*572u;
+        if (!look_gamma_valid(src, c == 7 ? 6u : c, c == 7)) return A9CLUT_ST_FORMAT;
+        if (strength < 100u) {
+            const uint32_t *y = c == 7 ? base->live_gamma_y : base->photo_gamma_y[c];
+            const uint8_t *div = c == 7 ? base->live_divisions : base->photo_divisions[c];
+            if (!cache_equal(div, src + 516, 12u)) return A9CLUT_ST_NOT_READY;
+            if (y[0] || !y[128]) return A9CLUT_ST_BAD_ARG;
+            for (unsigned i = 1; i < 129; ++i)
+                if (y[i] < y[i-1] || y[i] > 0x3ffffu) return A9CLUT_ST_BAD_ARG;
+        }
+    }
 
     /* 1. CC1 coefficients (24 int16 per branch) */
     for (uint32_t i = 0; i < 24u; i++) {

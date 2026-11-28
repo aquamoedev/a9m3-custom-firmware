@@ -1,4 +1,5 @@
 #include "p4_json.h"
+#include "look_gamma.h"
 #include "a9clut_proto.h"
 #include "cache_common.h"
 #include <stddef.h>
@@ -36,10 +37,6 @@ static int str_eq_lit(const char *s, uint32_t slen, const char *lit) {
 static void wr_le16(uint8_t *p, uint16_t v) {
     p[0] = (uint8_t)v;
     p[1] = (uint8_t)(v >> 8);
-}
-static uint32_t rd_le32(const uint8_t *p) {
-    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
-           ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
 }
 static int16_t rd_le16s(const uint8_t *p) {
     return (int16_t)((uint16_t)p[0] | ((uint16_t)p[1] << 8));
@@ -260,85 +257,6 @@ static int validate_text_policy(const uint8_t *p, uint32_t n, uint32_t max_bytes
         if (cp != ' ' && cp != '\t' && cp != '\n' && cp != '\r') has_nonblank = 1;
     }
     if (require_nonblank && !has_nonblank) return 0;
-    return 1;
-}
-
-/* ---------- Approved Gamma Profiles (photo_profiles.json + LIVE_PROFILE) ---------- */
-typedef struct {
-    uint8_t  ctx_lo;
-    uint8_t  ctx_hi;
-    uint32_t y_last;
-    uint8_t  meta20[20]; /* bytes 0x210..0x223; bytes 0x224..0x23B are all zero */
-} approved_gamma_profile;
-
-static const approved_gamma_profile PHOTO_PROFILES[4] = {
-    { 0, 5, 130944u, { 0,0,0,0, 0,0,0,0, 0x10,0x00,0x01,0x30, 0x03,0,0,0, 0x80,0xff,0x01,0x00 } }, /* FL2 photo ctx0..5 */
-    { 6, 6, 130944u, { 0,0,0,0, 0,0,0,0, 0x10,0x00,0x01,0x30, 0x06,0,0,0, 0x80,0xff,0x01,0x00 } }, /* FL2 photo ctx6    */
-    { 0, 5, 130945u, { 0,0,0,0, 0,0,0,0, 0x10,0x00,0x01,0x31, 0x03,0,0,0, 0x81,0xff,0x01,0x00 } }, /* FL3 photo ctx0..5 */
-    { 6, 6, 130945u, { 0,0,0,0, 0,0,0,0, 0x10,0x00,0x01,0x31, 0x06,0,0,0, 0x81,0xff,0x01,0x00 } }, /* FL3 photo ctx6    */
-};
-
-static const approved_gamma_profile LIVE_PROFILE_SPEC = {
-    6, 6, 122844u, { 0,0,0,0, 0,0,0,0, 0x10,0x00,0x01,0x32, 0x06,0,0,0, 0xdc,0xdf,0x01,0x00 }     /* FL2 live ctx6 */
-};
-
-static int validate_gamma_record(const uint8_t rec[572], uint32_t ctx, int is_live) {
-    static const uint32_t WIDTHS[12] = { 32,32,64,128,256,512,1024,2048,4096,8192,16384,32768 };
-    static const uint32_t STARTS[12] = { 0,32,64,128,256,512,1024,2048,4096,8192,16384,32768 };
-
-    /* 1. Validate divisions[12] at +0x204..+0x20F */
-    uint32_t total_intervals = 0;
-    uint32_t prev_x = 0;
-    for (uint32_t s = 0; s < 12u; s++) {
-        uint8_t n = rec[0x204u + s];
-        if (n > 15u) return 0;
-        uint32_t cnt = 1u << n;
-        uint32_t step = WIDTHS[s] >> n;
-        if (step == 0u) return 0;
-        total_intervals += cnt;
-        for (uint32_t k = 1u; k <= cnt; k++) {
-            uint32_t x = STARTS[s] + step * k;
-            if (x > 65535u) x = 65535u;
-            if (x <= prev_x) return 0;
-            prev_x = x;
-        }
-    }
-    if (total_intervals != 128u || prev_x != 65535u) return 0;
-
-    /* 2. Validate 44-byte metadata at +0x210..+0x23B */
-    const uint8_t *meta = rec + 0x210u;
-    for (uint32_t i = 20u; i < 44u; i++) {
-        if (meta[i] != 0u) return 0;
-    }
-    uint32_t expected_y_last = 0;
-    int matched = 0;
-    if (is_live) {
-        if (ctx == 6u && mem_eq(meta, LIVE_PROFILE_SPEC.meta20, 20)) {
-            expected_y_last = LIVE_PROFILE_SPEC.y_last;
-            matched = 1;
-        }
-    } else {
-        for (uint32_t p = 0; p < 4u; p++) {
-            if (ctx >= PHOTO_PROFILES[p].ctx_lo && ctx <= PHOTO_PROFILES[p].ctx_hi &&
-                mem_eq(meta, PHOTO_PROFILES[p].meta20, 20)) {
-                expected_y_last = PHOTO_PROFILES[p].y_last;
-                matched = 1;
-                break;
-            }
-        }
-    }
-    if (!matched) return 0;
-
-    /* 3. Validate 129 monotone unsigned 18-bit y values & endpoints */
-    uint32_t prev_y = 0;
-    for (uint32_t i = 0; i < 129u; i++) {
-        uint32_t y = rd_le32(rec + i * 4u);
-        if (y > 0x3FFFFu) return 0;
-        if (i == 0u && y != 0u) return 0;
-        if (i > 0u && y < prev_y) return 0;
-        if (i == 128u && y != expected_y_last) return 0;
-        prev_y = y;
-    }
     return 1;
 }
 
@@ -851,7 +769,7 @@ static int32_t parse_gamma_obj(p4j_ws *w, uint8_t *out, uint32_t n_records, int 
                 if ((rc = expect_ch(w, ']')) != P4J_OK) return rc;
                 w->depth--;
                 uint32_t ctx = is_live ? 6u : r;
-                if (!validate_gamma_record(rec, ctx, is_live)) return P4J_NATIVE;
+                if (!look_gamma_valid(rec, ctx, is_live)) return P4J_NATIVE;
             }
             if ((rc = expect_ch(w, ']')) != P4J_OK) return rc;
             w->depth--;

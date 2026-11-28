@@ -53,12 +53,13 @@ class APWithCP(ap.ApUnicornHarness):
 
 def main():
     doc = ap.m1.make_valid_look(with_grid=True, name='Photo vs live')
+    raw = ap.m1.variable_gamma_look(doc, [131071, 120003, 262143, 10500, 4096, 131071, 130946], 124000)
     with tempfile.TemporaryDirectory() as td, ExitStack() as cleanup:
         root = Path(td)
         peer = cp.CpUnicornHarness(*cp.inspect_elf(cp.build_cp_elf(root)), synthetic_gamma=True)
         peer.call(peer.syms['a9clut_cp_boot_init'])
         host = APWithCP(*ap.parse_ap_elf(ap.build_ap_m3_elf(root)), 0x10000000,
-                        {'01.json': ap.m1.look_v2.encode(doc)})
+                        {'01.json': raw})
         host.peer = peer
         assert host.call('a9clut_ap_backend_init') == 0
 
@@ -205,10 +206,11 @@ def main():
         # Check what a delayed consumer would actually read, not only its ID.
         gamma_base = peer.syms['a9clut_gamma_table']
         for bnum, source in [(0,other),(1,doc)]:
-            for row, key, col in [(52+2*bnum, 'photo', 0),(53+2*bnum,'live',6)]:
-                ptr, = struct.unpack('<I', peer.mu.mem_read(gamma_base+(row*7+col)*4,4))
-                expected_record = bytes(source['parameters'][key]['gamma']['records'][0])
-                assert bytes(peer.mu.mem_read(ptr,576)) == expected_record + struct.pack('<I',2)
+            for key, row in [('photo', 52+2*bnum), ('live', 53+2*bnum)]:
+                for col in range(7):
+                    ptr, = struct.unpack('<I', peer.mu.mem_read(gamma_base+(row*7+col)*4,4))
+                    expected_record = bytes(source['parameters'][key]['gamma']['records'][col if key == 'photo' else 0])
+                    assert bytes(peer.mu.mem_read(ptr,576)) == expected_record + struct.pack('<I',2)
         host.bad_identity_op = cp.OP_SELECT
         host.rpc_log.clear()
         assert request(ap.REQ_PREVIEW, 1) < 0, 'wrong marker accepted as active'

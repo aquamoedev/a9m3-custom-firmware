@@ -29,7 +29,8 @@ typedef struct {
 } a9clut_bank_payload;
 
 /* Complete photo and live ST endpoints. Never substitute zero-filled fields
- * for unknown calibration. The experimental CP has no complete source yet. */
+ * for unknown calibration. Gamma Y samples must already be on each authored
+ * record's X grid. The experimental CP has no complete reference yet. */
 typedef struct {
     int16_t  photo_cc1[24];
     int16_t  live_cc1[24];
@@ -37,6 +38,8 @@ typedef struct {
     int16_t  live_blk13[3 * 16 * 6];
     uint32_t photo_gamma_y[7][129];
     uint32_t live_gamma_y[129];
+    uint8_t  photo_divisions[7][12];
+    uint8_t  live_divisions[12];
 } a9clut_st_baseline;
 
 /* Validate a P3 envelope (magic, ABI, lengths, header & payload CRCs). Returns 0 on OK. */
