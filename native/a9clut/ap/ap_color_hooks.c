@@ -30,20 +30,26 @@ static uint32_t word_le(const uint8_t *p) {
 __attribute__((retain)) void a9clut_enter_still_settings(void *settings, void *result) {
     static const int8_t lo[8] = {-9,-9,-9,0,-9,0,1,0}, hi[8] = {9,9,9,9,9,9,5,9};
     uint8_t *p = settings, saved[8];
+    if (!p || word_le(p+0xf0) == 0x10u || word_le(p+0xf4) != 0u) goto unmodified;
+#ifdef A9CLUT_NATIVE_SCALARS
+    int16_t values[8];
+    if (!a9clut_saved_still_values(values)) goto unmodified;
+#else
     a9clut_frame_look look;
-    if (!p || word_le(p+0xf0) == 0x10u || word_le(p+0xf4) != 0u ||
-        !a9clut_ap_frame_look(&look)) goto unmodified;
+    if (!a9clut_ap_frame_look(&look)) goto unmodified;
+    const int16_t *values = look.values;
+#endif
     int uses_table = word_le(p+0x728) == 1u && (p[0x82c] & 1u);
     uint32_t idx = uses_table ? word_le(p+0x830) : 0;
     if (uses_table && idx > 21u) goto unmodified;
     unsigned first = uses_table && idx < 6u ? 1u : 0u;
     for (unsigned i=first; i<8u; ++i) {
         int orig = lo[i] < 0 ? (int)(int8_t)p[0x6a4+i] : (int)p[0x6a4+i];
-        if (look.values[i]<lo[i] || look.values[i]>hi[i] || orig<lo[i] || orig>hi[i]) goto unmodified;
+        if (values[i]<lo[i] || values[i]>hi[i] || orig<lo[i] || orig>hi[i]) goto unmodified;
     }
     for (unsigned i=first; i<8u; ++i) {
         saved[i] = p[0x6a4+i];
-        p[0x6a4+i] = (uint8_t)look.values[i];
+        p[0x6a4+i] = (uint8_t)values[i];
     }
     clut_orig_still_batch_entry(settings, result);
     for (unsigned i=first; i<8u; ++i) p[0x6a4+i] = saved[i];

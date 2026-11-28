@@ -87,6 +87,9 @@ typedef struct {
     uint64_t     active_generation;
     uint32_t     metadata_valid;    /* a verified snapshot, including a genuinely empty one */
     char         cached_names[P4L_SLOTS][sizeof(((p4l_identity *)0)->name)];
+#ifdef A9CLUT_NATIVE_SCALARS
+    uint32_t cached_generation;
+#endif
 } a9clut_ap_state;
 
 a9clut_ap_state *a9clut_ap_get_state(void);
@@ -194,7 +197,7 @@ enum a9clut_ui_mode {
 enum a9clut_ui_transition {
     A9CLUT_UI_IDLE, A9CLUT_UI_NAVIGATING, A9CLUT_UI_CLOSING, A9CLUT_UI_PRESENTING
 };
-enum a9clut_selector_status { A9CLUT_SEL_READY, A9CLUT_SEL_LOADING, A9CLUT_SEL_FAILED };
+enum a9clut_selector_status { A9CLUT_SEL_READY, A9CLUT_SEL_LOADING, A9CLUT_SEL_FAILED, A9CLUT_SEL_SAVING, A9CLUT_SEL_SAVED, A9CLUT_SEL_SAVE_FAILED };
 
 typedef struct {
     uint32_t     mode;
@@ -221,6 +224,9 @@ typedef struct {
     uint32_t     metadata_ticket;
     uint32_t     entry_rpc_seq;     /* storage-only work does not disturb the runtime look */
     char         focused_name[sizeof(((p4l_identity *)0)->name)];
+#ifdef A9CLUT_NATIVE_SCALARS
+    uint32_t shown_generation, save_ticket;
+#endif
 } a9clut_ui_state;
 
 a9clut_ui_state *a9clut_ui_get_state(void);

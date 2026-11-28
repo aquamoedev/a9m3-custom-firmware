@@ -255,7 +255,7 @@ def write_chain_ld(csnd_syms: dict[str, int], chain_ld: Path) -> None:
     chain_ld.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
-def compile_a9clut_ap(chain_ld: Path | None = None, *, library_only: bool = False) -> tuple[Path, dict[str, int]]:
+def compile_a9clut_ap(chain_ld: Path | None = None, *, library_only: bool = False, native_scalars: bool = False) -> tuple[Path, dict[str, int]]:
     srcs = [
         CLUT_DIR / "common" / "p4_json.c",
         CLUT_DIR / "common" / "p4_library.c",
@@ -268,9 +268,11 @@ def compile_a9clut_ap(chain_ld: Path | None = None, *, library_only: bool = Fals
         CLUT_DIR / "ap" / "ap_ui_dispatch.c",
         CLUT_DIR / "ap" / "ap_control_hooks.S",
     ]
-    out_elf = CLUT_DIR / "ap" / ("a9clut_library.elf" if library_only else "a9clut_ap.elf")
+    if native_scalars and library_only: raise ValueError("select only one AP profile")
+    out_elf = CLUT_DIR / "ap" / ("a9clut_library.elf" if library_only else
+                                 "a9clut_scalars.elf" if native_scalars else "a9clut_ap.elf")
     script = CLUT_DIR / "ap" / "ap_layout.ld"
-    if library_only:
+    if library_only or native_scalars:
         # EXTERN roots for the full transport must not introduce undefined symbols.
         text = script.read_text(encoding="utf-8")
         for name in ("ipc_ping", "ipc_upload", "ipc_select", "ipc_off"):
@@ -292,6 +294,7 @@ def compile_a9clut_ap(chain_ld: Path | None = None, *, library_only: bool = Fals
         f"-I{CLUT_DIR / 'common'}",
         f"-I{CLUT_DIR / 'ap'}",
         *(["-DA9CLUT_LIBRARY_ONLY=1", "-Wl,--no-undefined"] if library_only else []),
+        *(["-DA9CLUT_NATIVE_SCALARS=1", "-Wl,--no-undefined"] if native_scalars else []),
         *ld_args,
         "-Wl,-z,max-page-size=0x1000",
         "-Wl,--gc-sections", "-Wl,-Bsymbolic",
@@ -487,7 +490,7 @@ def extract_module_blobs(
 def patch_appfw_combined(
     csnd_elf: Path, csnd_syms: dict[str, int],
     clut_elf: Path, clut_syms: dict[str, int],
-    out_so: Path, *, library_only: bool = False,
+    out_so: Path, *, library_only: bool = False, native_scalars: bool = False,
 ) -> dict:
     stock = STOCK_APPFW.read_bytes()
     sha_in = hashlib.sha256(stock).hexdigest()
@@ -672,9 +675,10 @@ def patch_appfw_combined(
         0x52741E0: csnd_syms["a9_aux_act_aux1"],
     }
 
-    if library_only:
+    if library_only or native_scalars:
         rela_updates[0x5494AA8] = csnd_syms["a9_hook_snd_init_worker"]
         rela_updates[0x5459268] = csnd_syms["a9_hook_sequence_power_on"]
+    if library_only:
         del rela_updates[0x5435C60], rela_updates[0x5435CC8]
     updated_seen = set()
     rel_count = STOCK_RELA_SZ // 24
@@ -929,7 +933,14 @@ UXC_SHORT_EN = {
     0xAB6F: "Storage error.", 0xAB80: "Result unknown. Check library.",
 }
 
-def patch_uxc_bank(raw: bytes, is_zh: bool) -> bytes:
+SCALAR_LABELS = {
+    0xAB5E: ("照片原生微调", "Still Photo Adjustments"),
+    0xAB5F: ("从配方保存八项原生微调；重新进入照片模式时用于 ST。", "Save eight adjustments from a look for ST on still-mode entry."),
+    0xAB60: ("选择/微调色彩", "Select / Adjust Look"),
+    0xAB61: ("仅应用八项原生参数；LUT 曲线及强度不应用。", "Eight controls only. LUT curves and strength are not applied."),
+    0xAB66: ("LUT 强度（仅保存）", "LUT strength (stored only)"),
+}
+def patch_uxc_bank(raw: bytes, is_zh: bool, *, native_scalars=False) -> bytes:
     if len(raw) < 16 or raw[:4] != b"uxc\x07":
         raise ValueError("Not an indexed uxc\\x07 bank")
     cnt, rem = divmod(struct.unpack_from("<I", raw, 12)[0], 0x1001)
@@ -955,6 +966,11 @@ def patch_uxc_bank(raw: bytes, is_zh: bool) -> bytes:
             if offs[idx] != 0xffff:
                 raise ValueError(f"UXC ID {sid:#x} already in use")
             txt = zh if is_zh else UXC_SHORT_EN.get(sid & 0xffff, en) if compact else en
+            if native_scalars and (sid & 0xffff) in SCALAR_LABELS:
+                cn, english = SCALAR_LABELS[sid & 0xffff]
+                txt = cn if is_zh else english
+                if compact and not is_zh:
+                    txt = {0xab5f:"ST: still entry only.",0xab61:"8 controls; no LUT."}.get(sid & 0xffff,txt)
             data = struct.pack("<I", sid) + txt.encode("utf-8") + bytes(1)
             items.append((idx, data + bytes(-len(data) % 4)))
         return items
@@ -992,7 +1008,7 @@ def patch_uxc_bank(raw: bytes, is_zh: bool) -> bytes:
     return bytes(hdr) + idx_bytes + bytes(body)
 
 
-def patch_all_uxc(out_app_dir: Path, *, expected_hashes: dict[str, str] | None = None) -> int:
+def patch_all_uxc(out_app_dir: Path, *, expected_hashes: dict[str, str] | None = None, native_scalars=False) -> int:
     out_app_dir.mkdir(parents=True, exist_ok=True)
     count = 0
     for src in sorted(STOCK_APP_DIR.glob("string_*_*.uxc")):
@@ -1000,7 +1016,7 @@ def patch_all_uxc(out_app_dir: Path, *, expected_hashes: dict[str, str] | None =
         if not (name.endswith("_horizontal.uxc") or name.endswith("_vertical.uxc")):
             continue
         is_zh = ("simplifiedchinese" in name) or ("traditionalchinese" in name)
-        payload = patch_uxc_bank(src.read_bytes(), is_zh)
+        payload = patch_uxc_bank(src.read_bytes(), is_zh, native_scalars=native_scalars)
         if expected_hashes is not None:
             expected_hashes[name] = hashlib.sha256(payload).hexdigest()
         (out_app_dir / name).write_bytes(payload)

@@ -103,7 +103,10 @@ def package(out):
         or 'cp_image' not in manifest or manifest['cp_image'] is not None
         or manifest.get('lens_unlock') is not False):
         raise ValueError('expected the ILCE-9M3 4.00 AP-only library profile')
-    image = out/'nflasha15_ap_library.bin'
+    native_scalars = manifest.get('native_still_controls',False)
+    if not isinstance(native_scalars,bool): raise ValueError('invalid AP profile')
+    if native_scalars != ('clut_enter_still' in manifest['appFw']['symbols']): raise ValueError('AP settings hook and profile disagree')
+    image = out/('nflasha15_native_controls.bin' if native_scalars else 'nflasha15_ap_library.bin')
     meta = out/'partition.json'
     if image.exists() or meta.exists(): raise FileExistsError('partition build already exists')
     if not BASE.is_file() or BASE.stat().st_size != 847249408 or sha(BASE)!=BASE_SHA: raise ValueError('unexpected partition baseline')
@@ -117,7 +120,7 @@ def package(out):
                  'bytes':img.stat().st_size,'sha256':sha(img),'base_sha256':BASE_SHA,
                  'appfw_sha256':manifest['appFw']['sha256_out'],'verified_uxc':len(banks),
                  'updated_uxc':sum(path in changed for path,_ in banks),'e2fsck_exit':0,
-                 'photo_lut':False,'viewfinder_lut':False,'cp_image':None,'lens_unlock':False,
+                 'native_still_controls':native_scalars,'photo_lut':False,'viewfinder_lut':False,'cp_image':None,'lens_unlock':False,
                  'device_tested':False}
         pending=Path(d)/'partition.json'
         pending.write_text(json.dumps(payload,indent=2)+'\n',encoding='utf-8')

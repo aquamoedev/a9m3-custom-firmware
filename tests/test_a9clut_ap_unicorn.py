@@ -42,7 +42,7 @@ OP_PING, OP_BEGIN, OP_WRITE, OP_COMMIT, OP_SELECT, OP_OFF, OP_ABORT, OP_STATUS =
 REQ_BOOT_RESTORE, REQ_PREVIEW, REQ_COMMIT, REQ_OFF, REQ_SCAN, REQ_IMPORT, REQ_DELETE, REQ_QUIESCE = 1, 2, 3, 4, 5, 6, 7, 8
 
 
-def build_ap_m3_elf(tmpdir: Path, *, library_only=False, chain_stubs=()) -> Path:
+def build_ap_m3_elf(tmpdir: Path, *, library_only=False, native_scalars=False, chain_stubs=()) -> Path:
     srcs = [
         AP_DIR / "ap_control_hooks.S",
         AP_DIR / "ap_sd_ports.c",
@@ -55,11 +55,11 @@ def build_ap_m3_elf(tmpdir: Path, *, library_only=False, chain_stubs=()) -> Path
         COMMON / "lut_cache.c",
         COMMON / "p6_blend.c",
     ]
-    out_elf = tmpdir / ("library-only.elf" if library_only else "a9clut_ap_m3.elf")
+    out_elf = tmpdir / ("library-only.elf" if library_only else "native-scalars.elf" if native_scalars else "a9clut_ap_m3.elf")
     layout = AP_DIR / 'ap_layout.ld'
-    if library_only or chain_stubs:
+    if library_only or native_scalars or chain_stubs:
         lines = layout.read_text(encoding='utf-8').splitlines()
-        if library_only:
+        if library_only or native_scalars:
             lines = [s for s in lines if not s.strip().startswith('a9clut_ap_ipc_')]
         layout = out_elf.with_suffix('.ld')
         layout.write_text('\n'.join([*(f'{name} = {addr:#x};' for name, addr in chain_stubs),
@@ -72,6 +72,7 @@ def build_ap_m3_elf(tmpdir: Path, *, library_only=False, chain_stubs=()) -> Path
         "-Wall", "-Wextra", "-Werror", "-std=c11",
         f"-I{COMMON}", f"-I{AP_DIR}",
         *(["-DA9CLUT_LIBRARY_ONLY=1", "-Wl,--no-undefined"] if library_only else []),
+        *(["-DA9CLUT_NATIVE_SCALARS=1", "-Wl,--no-undefined"] if native_scalars else []),
         f"-Wl,-T,{layout}",
         "-Wl,-z,max-page-size=0x1000",
         "-Wl,-Bsymbolic", "-shared", "-nostdlib",

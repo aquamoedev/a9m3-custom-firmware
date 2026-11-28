@@ -33,6 +33,25 @@ static inline void ap_unlock(void) {
     __atomic_store_n(&g_a9clut_ap.lock, 0u, __ATOMIC_RELEASE);
 }
 
+static uint32_t power_session(void) {
+    return __atomic_load_n(&g_a9clut_ap.cp_session, __ATOMIC_ACQUIRE);
+}
+#ifdef A9CLUT_NATIVE_SCALARS
+/* A cold start must never read storage on the mode or shooting thread.
+ * Publish only a verified saved slot; moving the cursor is not activation. */
+int a9clut_saved_still_values(int16_t out[8]) {
+    uint32_t expected = 0;
+    if (!__atomic_compare_exchange_n(&g_a9clut_ap.lock, &expected, 1u, 0,
+                                     __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) return 0;
+    uint32_t slot = g_a9clut_ap.cached_committed_slot;
+    int ready = g_a9clut_ap.initialized && g_a9clut_ap.metadata_valid &&
+        slot < P4L_SLOTS && (g_a9clut_ap.cached_mask & (1u << slot));
+    if (ready) a9clut_compute_effective_adj(g_a9clut_ap.cached_defaults[slot],
+                                           g_a9clut_ap.cached_settings[slot].delta, out);
+    ap_unlock();
+    return ready;
+}
+#else
 /* Take a consistent copy without waiting or performing I/O. The
  * ordinary still-mode entry may consume it; it is not a per-exposure callback. */
 int a9clut_ap_frame_look(a9clut_frame_look *out) {
@@ -57,9 +76,6 @@ static uint32_t next_seq(void) {
     return s ? s : __atomic_add_fetch(&g_a9clut_ap.rpc_seq, 1u, __ATOMIC_ACQ_REL);
 }
 
-static uint32_t power_session(void) {
-    return __atomic_load_n(&g_a9clut_ap.cp_session, __ATOMIC_ACQUIRE);
-}
 static int32_t rpc_call(const void *req, size_t req_len, a9clut_rpc_reply *rep, uint32_t session) {
     if (session != power_session()) return A9CLUT_ST_NOT_READY;
     const a9clut_rpc_req_hdr *hdr = (const a9clut_rpc_req_hdr *)req;
@@ -257,6 +273,8 @@ int32_t a9clut_ap_ipc_upload(const p4_json_result *res, const p6_settings *st,
     return upload_in_session(res, st, activate, out_bank, out_marker, out_gen, power_session());
 }
 
+#endif
+
 /* ---------- Backend Initialization & Worker State Machine ---------- */
 
 static int32_t sync_meta_from(p4l_context *ctx) {
@@ -264,6 +282,9 @@ static int32_t sync_meta_from(p4l_context *ctx) {
     int32_t rc = ctx->ready ? p4_library_snapshot_defaults(ctx, &g_ap_snap_buf, defaults) : P4L_UNCERTAIN;
     ap_lock();
     if (rc == P4L_OK) {
+#ifdef A9CLUT_NATIVE_SCALARS
+        g_a9clut_ap.cached_generation = g_ap_snap_buf.generation;
+#endif
         for (uint32_t i = 0u; i < P4L_SLOTS; i++) {
             g_a9clut_ap.cached_settings[i] = g_ap_snap_buf.settings[i];
             cache_copy(g_a9clut_ap.cached_defaults[i], defaults[i], sizeof(defaults[i]));
@@ -282,6 +303,9 @@ static int32_t sync_meta_from(p4l_context *ctx) {
 
 /* Copy one published UI row together. No storage calls and no CP traffic. */
 static void copy_slot_locked(a9clut_ui_state *ui, uint32_t slot) {
+#ifdef A9CLUT_NATIVE_SCALARS
+    ui->shown_generation = g_a9clut_ap.cached_generation;
+#endif
     ui->occupied_mask = g_a9clut_ap.cached_mask;
     if (slot < P4L_SLOTS && (ui->occupied_mask & (1u << slot))) {
         ui->edit_settings = g_a9clut_ap.cached_settings[slot];
@@ -465,7 +489,13 @@ int32_t a9clut_ap_backend_init(void) {
     return backend_init(0);
 }
 
-static int32_t apply_slot_to_cp(uint32_t slot, const p6_settings *st, int is_commit, uint32_t session) {
+static int32_t apply_slot(uint32_t slot, const p6_settings *st, int is_commit, uint32_t session) {
+#ifdef A9CLUT_NATIVE_SCALARS
+    p4l_context *ctx = g_a9clut_ap.lib_ctx;
+    if (!is_commit || session != power_session() || !ctx->ready) return P4L_CANCELED;
+    if (slot >= P4L_SLOTS || !(ctx->current.mask & (1u << slot))) return P4L_NOTFOUND;
+    return p6_library_commit(ctx, slot, &ctx->current.slot[slot].id, st);
+#else
     p4l_snapshot *snap = &g_ap_snap_buf;
     if (p4_library_snapshot(g_a9clut_ap.lib_ctx, snap) != P4L_OK) return P4L_IO;
     if (slot >= P4L_SLOTS || !(snap->mask & (1u << slot))) return P4L_NOTFOUND;
@@ -520,10 +550,14 @@ static int32_t apply_slot_to_cp(uint32_t slot, const p6_settings *st, int is_com
     ap_unlock();
     if (is_commit) return p6_library_commit(g_a9clut_ap.lib_ctx, slot, &snap->slot[slot].id, &eff_st);
     return p4_library_set_preview(g_a9clut_ap.lib_ctx, &snap->slot[slot].id);
+#endif
 }
 
 uint32_t a9clut_worker_submit(uint32_t kind, uint32_t slot, uint32_t cand_or_mask,
                               uint32_t card_idx, const p6_settings *st) {
+#ifdef A9CLUT_NATIVE_SCALARS
+    if (kind == A9CLUT_REQ_PREVIEW || kind == A9CLUT_REQ_REVERT || kind == A9CLUT_REQ_QUIESCE) return 0;
+#endif
     if (kind < A9CLUT_REQ_PREVIEW || kind > A9CLUT_REQ_IMPORT_EMPTY) return 0;
     uint32_t session = power_session();
     uint64_t now = now_seconds();
@@ -581,6 +615,9 @@ uint32_t a9clut_worker_submit(uint32_t kind, uint32_t slot, uint32_t cand_or_mas
 /* Runtime selection and saved selection change at different points. Only
  * publish OFF locally after the peer confirms, even if a later disk write fails. */
 static int32_t stop_runtime(uint32_t session) {
+#ifdef A9CLUT_NATIVE_SCALARS
+    return session == power_session() ? P4L_OK : P4L_CANCELED;
+#else
     if (off_in_session(session) != A9CLUT_ST_OK) {
         __atomic_store_n(&g_a9clut_ap.cp_synced, 0u, __ATOMIC_RELEASE);
         return P4L_UNCERTAIN;
@@ -592,6 +629,7 @@ static int32_t stop_runtime(uint32_t session) {
     g_a9clut_ap.active_generation = 0;
     ap_unlock();
     return P4L_OK;
+#endif
 }
 
 /* A running write retains ownership if the UI times out. No retry or
@@ -636,6 +674,10 @@ static int32_t run_request(a9clut_worker_req req) {
         rc = sync_meta_from(ctx);
         if (rc != P4L_OK) return rc;
     }
+#ifdef A9CLUT_NATIVE_SCALARS
+    if ((req.kind == A9CLUT_REQ_COMMIT || req.kind == A9CLUT_REQ_OFF) &&
+        req.candidate_idx != ctx->current.generation) return P4L_CHANGED;
+#endif
     switch (req.kind) {
     case A9CLUT_REQ_METADATA:
         /* First init/recovery already published the snapshot. No preview,
@@ -647,7 +689,7 @@ static int32_t run_request(a9clut_worker_req req) {
         if (slot == P4L_OFF_SLOT) {
             rc = stop_runtime(req.session);
         } else {
-            rc = apply_slot_to_cp(slot, &ctx->current.settings[slot], 0, req.session);
+            rc = apply_slot(slot, &ctx->current.settings[slot], 0, req.session);
         }
         if (rc == P4L_OK) rc = p4_library_set_preview(ctx, NULL);
         break;
@@ -662,7 +704,7 @@ static int32_t run_request(a9clut_worker_req req) {
             rc = stop_runtime(req.session);
             if (rc == P4L_OK) rc = p4_library_set_preview(g_a9clut_ap.lib_ctx, NULL);
         } else {
-            rc = apply_slot_to_cp(req.slot, req.use_saved_settings ? NULL : &req.settings, 0, req.session);
+            rc = apply_slot(req.slot, req.use_saved_settings ? NULL : &req.settings, 0, req.session);
         }
         break;
     }
@@ -672,7 +714,7 @@ static int32_t run_request(a9clut_worker_req req) {
             rc = stop_runtime(req.session);
             if (rc == P4L_OK) rc = p6_library_commit(g_a9clut_ap.lib_ctx, P4L_OFF_SLOT, NULL, NULL);
         } else {
-            rc = apply_slot_to_cp(req.slot, req.use_saved_settings ? NULL : &req.settings, 1, req.session);
+            rc = apply_slot(req.slot, req.use_saved_settings ? NULL : &req.settings, 1, req.session);
         }
         sync_meta_from(g_a9clut_ap.lib_ctx);
         break;
@@ -706,7 +748,9 @@ static int32_t run_request(a9clut_worker_req req) {
 
     case A9CLUT_REQ_QUIESCE:
         a9clut_hook_power_quiesce();
+#ifndef A9CLUT_NATIVE_SCALARS
         invalidate_cp_cache();
+#endif
         rc = P4L_OK;
         break;
 

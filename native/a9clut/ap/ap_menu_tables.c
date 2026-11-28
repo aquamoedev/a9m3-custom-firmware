@@ -168,6 +168,10 @@ void a9clut_menu_select_setter(uint32_t val) {
         }
         return;
     }
+#ifdef A9CLUT_NATIVE_SCALARS
+    /* Only an explicit confirmation in the local selector changes storage. */
+    return;
+#endif
     if (val == 0u || val > P4L_SLOTS) {
         (void)a9clut_worker_submit(A9CLUT_REQ_OFF, P4L_OFF_SLOT, 0u, 0u, NULL);
     } else {

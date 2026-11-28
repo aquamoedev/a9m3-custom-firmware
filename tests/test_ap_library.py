@@ -56,17 +56,28 @@ def test_image(out):
     sound = (ROOT/'output/a9m3-custom-sounds/lib/appFw.so').read_bytes()
     info = json.loads((out/'build-manifest.json').read_text())
     assert info['cp_image'] is None and not info['live_lut']
+    scalar = info.get('native_still_controls',False)
     # Compare final bytes with the pre-LUT AP, including the dynamic relocation addends.
-    for va in (0x31C9590, 0x32C9994, 0x32C79D4, 0x1903C84, 0x1F60FBC, 0x1F61A4C, 0x1F61B94, 0x1EC4598, 0x1EC4F34):
+    for va in (0x32C9994, 0x32C79D4, *(() if scalar else (0x31C9590,0x1903C84,0x1F60FBC,0x1F61A4C,0x1F61B94,0x1EC4598,0x1EC4F34))):
         assert raw[va:va+4] == sound[va:va+4], hex(va)
     slots = (0x5494AA8, 0x5459268, 0x5435C60, 0x5435CC8)
     def values(img):
         n, = struct.unpack_from('<Q', img, next(i+8 for i in range(b.STOCK_DYNAMIC_OFF, b.STOCK_DYNAMIC_OFF+b.STOCK_DYNAMIC_SZ,16) if struct.unpack_from('<q',img,i)[0] == b.DT_RELASZ))
         return {addr: (add,struct.unpack_from('<Q',img,b.va_to_file_off(addr))[0]) for addr,typ,add in struct.iter_unpack('<QQq',memoryview(img)[b.STOCK_RELA_OFF:b.STOCK_RELA_OFF+n]) if addr in slots}
-    assert len(values(raw)) == 4 and values(raw) == values(sound)
+    actual, baseline = values(raw), values(sound)
+    assert len(actual)==len(baseline)==4
+    if scalar:
+        assert actual[slots[0]]==baseline[slots[0]] and actual[slots[1]]==baseline[slots[1]]
+        for addr,key in zip(slots[2:],("clut_c6_dispatch","clut_c7_dispatch")):
+            v=int(info['appFw']['symbols'][key],16)
+            assert actual[addr]==(v,v)
+        sym=int(info['appFw']['symbols']['clut_enter_still'],16)
+        assert raw[0x31C9590:0x31C9594]==b.encode_arm64_b(0x31C9590,sym,True)
+    else:
+        assert actual==baseline
     sub = b.CLUT_RW_OFF + int(info['appFw']['symbols']['clut_manage_subpage'],16) - b.CLUT_RW_VA
-    assert struct.unpack_from('<I',raw,sub+0x5c)[0] == 2
-    assert tuple(struct.unpack_from('<Q',raw,sub+o)[0] for o in (0x68,0x78,0x88)) == (0x5a5,0x5a6,0)
+    assert struct.unpack_from('<I',raw,sub+0x5c)[0] == (3 if scalar else 2)
+    assert tuple(struct.unpack_from('<Q',raw,sub+o)[0] for o in (0x68,0x78,0x88)) == ((0x5a4,0x5a5,0x5a6) if scalar else (0x5a5,0x5a6,0))
 
 
 def run(bias):

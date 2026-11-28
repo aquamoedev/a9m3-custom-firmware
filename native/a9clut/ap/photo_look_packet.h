@@ -10,6 +10,7 @@ typedef struct {
 } a9clut_frame_look;
 _Static_assert(sizeof(a9clut_frame_look) == 32, "look snapshot layout");
 
+int a9clut_saved_still_values(int16_t out[8]);
 int a9clut_ap_frame_look(a9clut_frame_look *out);
 
 /* Both layouts are offline fixtures. Capture is one stock 0xA50 object;
