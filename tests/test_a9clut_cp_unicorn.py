@@ -183,7 +183,7 @@ class CpUnicornHarness:
         def record(mu, address, size, name):
             self.call_sp.setdefault(name, set()).add(mu.reg_read(A.UC_ARM_REG_SP) % 8)
         for name in ("a9clut_cp_boot_init", "a9clut_cp_rpc_dispatch", "a9clut_cp_cc1_gate",
-                     "a9clut_cp_blk13_gate", "a9clut_cp_gamma_gate", "a9clut_cp_set_custom_grid"):
+                     "a9clut_cp_blk13_gate", "a9clut_cp_set_custom_grid"):
             entry = syms[name] & ~1
             self.mu.hook_add(uc.UC_HOOK_CODE, record, name, begin=entry, end=entry)
 
@@ -198,7 +198,6 @@ class CpUnicornHarness:
             0x007AB8BC: ("stock_cc1_photo", False),
             0x007ABC14: ("stock_cc1_live", False),
             0x007AB66A: ("stock_blk13", False),
-            0x00482C28: ("stock_gamma", False),
             0x00245B80: ("stock_grid405", False),
             0x00259B64: ("stock_makernote", False),
         }
@@ -256,7 +255,7 @@ class CpUnicornHarness:
                                         A.UC_ARM_REG_R4, A.UC_ARM_REG_R5, A.UC_ARM_REG_R6, A.UC_ARM_REG_R7], regs[:8]):
                     mu.reg_write(reg_id, val)
                 mu.reg_write(A.UC_ARM_REG_LR, regs[8])
-            elif name in ("stock_ipc", "stock_cc1_photo", "stock_cc1_live", "stock_gamma"):
+            elif name in ("stock_ipc", "stock_cc1_photo", "stock_cc1_live"):
                 # Pop {r8,sb,fp} + {r4-r7,lr} pushed by gate fallthrough
                 sp = mu.reg_read(A.UC_ARM_REG_SP)
                 regs = struct.unpack("<8I", mu.mem_read(sp, 32))
@@ -401,19 +400,6 @@ def main():
             exp_mat.extend(m1.native_codec.expand_matrix(doc_grid["parameters"]["photo"]["matrices"]["values"][e][5], [1024, 2048, 1536]))
         assert got_mat == exp_mat, f"Block13 mismatch:\n{got_mat}\n{exp_mat}"
 
-        # 6. Replay Gamma Selector Gate (0x482C20): photo -> 52, live -> 53, stock -> fallthrough
-        cfg_p = h.SCRATCH + 0x2600
-        r1_p, r2_p = h.SCRATCH + 0x2640, h.SCRATCH + 0x2644
-        h.mu.mem_write(cfg_p, struct.pack("<4I", 0xC0, 0, 0, 0xFF))
-        h.call(syms["a9clut_gate_gamma"], cfg_p, 0, 0, r1_p, stack_words=(r2_p,), thumb=True)
-        assert struct.unpack("<I", h.mu.mem_read(r1_p, 4))[0] == 52
-        h.call(syms["a9clut_gate_gamma"], cfg_p, 1, 0, r1_p, stack_words=(r2_p,), thumb=True)
-        assert struct.unpack("<I", h.mu.mem_read(r1_p, 4))[0] == 53
-        h.mu.mem_write(cfg_p, struct.pack("<4I", 0x05, 0, 0, 0xFF))
-        h.stock_fallthroughs.clear()
-        h.call(syms["a9clut_gate_gamma"], cfg_p, 0, 0, r1_p, stack_words=(r2_p,), thumb=True)
-        assert h.stock_fallthroughs == ["stock_gamma"]
-
         # 7. Replay 405-Grid Producer Gate (0x245B78)
         fp_p = h.SCRATCH + 0x2700
         sl_p = h.SCRATCH + 0x2720
@@ -444,7 +430,7 @@ def main():
         assert h.mu.mem_read(mn_inner + 0x3F, 1)[0] == 0xC0, "MakerNote hook must restore 0xC0!"
 
         required = {"a9clut_cp_boot_init", "a9clut_cp_rpc_dispatch", "a9clut_cp_cc1_gate",
-                    "a9clut_cp_blk13_gate", "a9clut_cp_gamma_gate", "a9clut_cp_set_custom_grid",
+                    "a9clut_cp_blk13_gate", "a9clut_cp_set_custom_grid",
                     "stock_makernote_entry"}
         assert h.call_sp == {name: {0} for name in required}, f"misaligned or missing calls: {h.call_sp}"
 

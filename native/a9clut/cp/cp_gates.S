@@ -154,32 +154,6 @@ a9clut_gate_blk13:
     movt    r12, #0x007A
     bx      r12
 
-/* ---------- Hook 5: Gamma Row Selector @ 0x00482C20 ----------
- * Displaced 8 bytes @ 0x482C20..0x482C28:
- *   f0 b5 / 03 af / 2d e9 00 0b
- * Resume target: 0x00482C29 (Thumb-2). */
-    .global a9clut_gate_gamma
-    .type a9clut_gate_gamma, %function
-    .thumb_func
-a9clut_gate_gamma:
-    push    {r0-r4, lr}
-    ldr     r12, [sp, #24]          /* 5th arg out_row2 on caller stack */
-    sub     sp, #8
-    str     r12, [sp, #0]
-    bl      a9clut_cp_gamma_gate
-    add     sp, #8
-    cmp     r0, #0
-    beq     1f
-    pop     {r0-r4, pc}
-1:
-    pop     {r0-r4, lr}
-    push    {r4, r5, r6, r7, lr}
-    add     r7, sp, #0x0c
-    push.w  {r8, sb, fp}
-    movw    r12, #0x2C29
-    movt    r12, #0x0048
-    bx      r12
-
 /* ---------- Hook 6: 405-Grid Producer @ 0x00245B78 ----------
  * Checks color_id = [[r1+8]+4] using r12 ONLY + pointer guards (zero reg clobber).
  * Displaced 8 bytes @ 0x245B78..0x245B80:

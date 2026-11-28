@@ -132,31 +132,6 @@ int32_t a9clut_cp_blk13_gate(int16_t *out, uint32_t group, void *ctx, uint32_t c
     return 1;
 }
 
-/* ---------- Consumer Gate 3: Gamma Row Selector (0x482C20) ---------- */
-int32_t a9clut_cp_gamma_gate(const void *cfg, uint32_t is_live, uint32_t flag,
-                             uint32_t *out_row1, uint32_t *out_row2) {
-    (void)flag;
-    if (!g_a9clut_cp.initialized || !cfg || !out_row1 || !out_row2)
-        return 0;
-
-    /* Stock 0x482C58 checks cfg[+0xC] (if != 0xFF uses PP/CL table, else cfg[+0x0]) */
-    const uint32_t *w = (const uint32_t *)cfg;
-    uint32_t style = (w[3] != 0xFFu) ? w[3] : w[0];
-    if (!a9clut_is_custom_marker(style))
-        return 0;
-
-    uint32_t bank_idx = a9clut_marker_to_bank(style);
-    p6c_lease lease = { 0, 0, 0 };
-    if (p6c_acquire_current(&g_a9clut_cp.cache, bank_idx, &lease) != P6C_OK)
-        return 0;
-
-    uint32_t row = A9CLUT_CP_GAMMA_STOCK_ROWS + bank_idx * 2u + (is_live ? 1u : 0u);
-    *out_row1 = row;
-    *out_row2 = row;
-    (void)p6c_release(&g_a9clut_cp.cache, &lease);
-    return 1;
-}
-
 /* ---------- Consumer Gate 4: 405-Grid Producer (0x245B78) ---------- */
 void a9clut_cp_set_custom_grid(void *fp, uint8_t *desc, uint32_t color_id) {
     /* The entry wrapper handles stock styles separately. It passes the actual

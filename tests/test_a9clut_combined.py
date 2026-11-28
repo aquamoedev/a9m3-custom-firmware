@@ -232,13 +232,20 @@ def audit_cpapp(manifest: dict) -> None:
 
     assert raw[0x248E94 - BASE:0x248E9C - BASE] == bytes.fromhex("d0b502afd0e9003e")
 
-    # 3. 7 a9clut Thumb-2 entry points
+    # The Gamma mapping column is not an image-path flag; the original mapper
+    # must be preserved through both output stores and their native bounds.
+    region = slice(0x482C20-BASE,0x482E54-BASE)
+    with builder.STOCK_CPAPP.open('rb') as f:
+        f.seek(region.start)
+        assert raw[region] == f.read(region.stop-region.start)
+    assert manifest['cpapp']['factory_gamma_mapper_preserved']
+
+    # 3. Remaining a9clut Thumb-2 entry points
     gates = [
         (0x0038E2AC, "a9clut_gate_ipc",       "b.w"),
         (0x007AB8B4, "a9clut_gate_cc1_photo", "b.w"),
         (0x007ABC0C, "a9clut_gate_cc1_live",  "b.w"),
         (0x007AB662, "a9clut_gate_blk13",     "b.w"),
-        (0x00482C20, "a9clut_gate_gamma",     "b.w"),
         (0x00245B78, "a9clut_gate_grid405",   "b.w"),
         (0x00259B5C, "a9clut_gate_makernote", "b.w"),
     ]
@@ -263,10 +270,10 @@ def audit_cpapp(manifest: dict) -> None:
         assert iw.mnemonic == "movw" and iw.op_str == f"{reg}, #{hex(gtbl & 0xFFFF)}"
         assert it.mnemonic == "movt" and it.op_str == f"{reg}, #{hex((gtbl >> 16) & 0xFFFF)}"
 
-    # 5. 3 widened Gamma row bounds checks == cmp r0, #0xb2
-    for c_va in (0x00482D52, 0x00482D6E, 0x00B70C9C):
-        ic = list(md_th.disasm(raw[c_va - BASE:c_va - BASE + 2], c_va))[0]
-        assert ic.mnemonic == "cmp" and ic.op_str == "r0, #0xb2"
+    # 5. Only the separate extended-table reader uses the extended row limit.
+    c_va = 0x00B70C9C
+    ic = list(md_th.disasm(raw[c_va - BASE:c_va - BASE + 2], c_va))[0]
+    assert ic.mnemonic == "cmp" and ic.op_str == "r0, #0xb2"
 
     print(f"[PASS] Combined cpapp-b.bin Capstone audit (a9csnd + a9clut ZERO overlap, gamma_tbl={hex(gtbl)})")
 

@@ -846,14 +846,13 @@ def patch_cpapp_combined(
     assert out[post_off:post_off + 8] == bytes.fromhex("000094e530ff2fe1")
     out[post_off:post_off + 4] = encode_arm32_bl(0x00108758, clut_cp_syms["a9clut_post_mmu_init"])
 
-    # --- C. Patch 7 Thumb-2 entry points; preserve the native selector and capture copy ---
+    # Preserve the native color and Gamma row selectors and the capture copy.
     cp_gate_specs = [
         # (site_va, expected_8_bytes_hex, target_sym)
         (0x0038E2AC, "f0b503af2de9000b", "a9clut_gate_ipc"),
         (0x007AB8B4, "f0b503af2de9000b", "a9clut_gate_cc1_photo"),
         (0x007ABC0C, "f0b503af2de9000b", "a9clut_gate_cc1_live"),
         (0x007AB662, "f0b503af2de9000f", "a9clut_gate_blk13"),
-        (0x00482C20, "f0b503af2de9000b", "a9clut_gate_gamma"),
         (0x00245B78, "f0b503af2de9000f", "a9clut_gate_grid405"),
         (0x00259B5C, "f0b503af2de9000f", "a9clut_gate_makernote"),
     ]
@@ -884,11 +883,11 @@ def patch_cpapp_combined(
         out[w_off:w_off + 4] = encode_thumb_movw(rd, lo16)
         out[t_off:t_off + 4] = encode_thumb_movt(rd, hi16)
 
-    # --- E. Widen 3 Gamma row bounds checks: cmp r0, #0x34 (52) -> cmp r0, #0xB2 (178) ---
-    for c_va in (0x00482D52, 0x00482D6E, 0x00B70C9C):
-        c_off = c_va - CP_LOAD_BASE
-        assert out[c_off:c_off + 2] == b"\x34\x28", f"Gamma cmp mismatch @ {hex(c_va)}"
-        out[c_off:c_off + 2] = b"\xb2\x28"
+    # The separate extended-table reader may see published rows. The stock
+    # mapper must keep its own original bounds for BOTH native row results.
+    c_off = 0x00B70C9C - CP_LOAD_BASE
+    assert out[c_off:c_off + 2] == b"\x34\x28", "unexpected extended-table reader bounds"
+    out[c_off:c_off + 2] = b"\xb2\x28"
 
     # The selector emits a native pair of modes and also updates flags.
     # The snapshot copy does not need a hook while tables stay immutable.
@@ -899,6 +898,9 @@ def patch_cpapp_combined(
         off, original = site - CP_LOAD_BASE, bytes.fromhex(expected)
         if stock_cp[off:off+8] != original or out[off:off+8] != original:
             raise ValueError(f"expected the original {label} in input and output")
+    mapping = slice(0x482C20-CP_LOAD_BASE, 0x482E54-CP_LOAD_BASE)
+    if out[mapping] != stock_cp[mapping]:
+        raise ValueError("factory Gamma mapping, overrides and both row checks must be preserved")
     sha_in = hashlib.sha256(stock_cp).hexdigest()
     if sha_in != STOCK_CPAPP_SHA:
         raise ValueError("CP input is not the ILCE-9M3 4.00 factory component")
@@ -917,7 +919,8 @@ def patch_cpapp_combined(
         "clut_rw_va": hex(CP_CLUT_RW_VA),
         "clut_rw_bytes": rw_bytes_used,
         "gamma_table_va": hex(gamma_tbl_va),
-        "gates_patched": len(cp_gate_specs) + 2,  # pre_mmu + post_mmu + 7 clut gates
+        "factory_gamma_mapper_preserved": True,
+        "gates_patched": len(cp_gate_specs) + 2,
     }
 
 
