@@ -5,7 +5,7 @@
 #define DESCRIPTOR 0x343cu
 #define INDEX_MASK 511u
 #define SERIAL_MAX (UINT32_MAX >> 9)
-enum { VACANT = 0, UNBOUND = 1, STOCK = 2 };
+enum { VACANT = 0, UNBOUND = 1, STOCK = 2, PENDING_STOCK = 3, PENDING_BASE = 0x40 };
 _Static_assert(A9PHOTO_MAX_SLOTS <= INDEX_MASK + 1, "ticket index width");
 
 /* A cell is serial:24 | state:8. A ticket is serial:23 | pool index:9.
@@ -38,25 +38,53 @@ static int valid(const a9photo_book *b, uint32_t t) {
     return b && (t >> 9) && (t & INDEX_MASK) < b->count;
 }
 
-int a9photo_bind_st(a9photo_book *b, uint32_t t) {
-    if (!valid(b, t) || !g_a9clut_cp.initialized) return 0;
-    uint32_t marker = __atomic_load_n(&g_a9clut_cp.active_marker, __ATOMIC_ACQUIRE);
-    if (marker && !a9clut_is_custom_marker(marker)) return 0;
-    uint32_t serial = (t >> 9) << 8, expected = serial | UNBOUND;
-    return __atomic_compare_exchange_n(&b->cell[t & INDEX_MASK], &expected,
-            serial | (marker ? marker : STOCK), 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+static int matches(const a9photo_book *b, uint32_t t, uint32_t address, uint32_t offset) {
+    return valid(b, t) && address == b->base + (t & INDEX_MASK) * STRIDE + offset;
 }
 
-const a9clut_bank_payload *a9photo_lookup(const a9photo_book *b, uint32_t t, uint32_t d) {
-    if (!valid(b, t)) return 0;
-    uint32_t i = t & INDEX_MASK;
-    if (d != b->base + i * STRIDE + DESCRIPTOR) return 0;
-    uint32_t w = __atomic_load_n(&b->cell[i], __ATOMIC_ACQUIRE);
+int a9photo_created(a9photo_book *b, uint32_t t, uint32_t task) {
+    if (!matches(b, t, task, 0) || !g_a9clut_cp.initialized) return 0;
+    uint32_t marker = __atomic_load_n(&g_a9clut_cp.active_marker, __ATOMIC_ACQUIRE);
+    if (marker && !a9clut_is_custom_marker(marker)) return 0;
+    uint32_t pending = marker ? PENDING_BASE + a9clut_marker_to_bank(marker) : PENDING_STOCK;
+    uint32_t serial = (t >> 9) << 8, expected = serial | UNBOUND;
+    return __atomic_compare_exchange_n(&b->cell[t & INDEX_MASK], &expected,
+                                      serial | pending, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+}
+
+int a9photo_bind_st(a9photo_book *b, uint32_t t, uint32_t task) {
+    if (!matches(b, t, task, 0)) return 0;
+    uint32_t *cell = &b->cell[t & INDEX_MASK];
+    uint32_t old = __atomic_load_n(cell, __ATOMIC_ACQUIRE), tag = old & 255u;
+    if ((old >> 8) != (t >> 9)) return 0;
+    uint32_t next;
+    if (tag == PENDING_STOCK) next = STOCK;
+    else if (tag >= PENDING_BASE && tag < PENDING_BASE + P6C_BANKS)
+        next = a9clut_bank_to_marker(tag - PENDING_BASE);
+    else return 0;
+    return __atomic_compare_exchange_n(cell, &old, (old & ~255u) | next, 0,
+                                       __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+}
+
+static const a9clut_bank_payload *payload(const a9photo_book *b, uint32_t t) {
+    uint32_t w = __atomic_load_n(&b->cell[t & INDEX_MASK], __ATOMIC_ACQUIRE);
     uint32_t marker = w & 255u;
     if ((w >> 8) != (t >> 9) || !a9clut_is_custom_marker(marker)) return 0;
     /* Published payloads (also their embedded grids) are immutable until CP
      * reset. Their release publication happens-before binding this ticket. */
     return g_a9clut_cp.bank_pool[a9clut_marker_to_bank(marker)];
+}
+
+const a9clut_bank_payload *a9photo_lookup(const a9photo_book *b, uint32_t t, uint32_t d) {
+    return matches(b, t, d, DESCRIPTOR) ? payload(b, t) : 0;
+}
+
+int a9photo_pqd_sources(const a9photo_book *b, uint32_t t, uint32_t p, const uint8_t *sources[7]) {
+    if (!sources || !matches(b, t, p, 0x20u)) return 0;
+    const a9clut_bank_payload *bp = payload(b, t);
+    if (!bp) return 0;
+    for (unsigned i = 0; i < 7; i++) sources[i] = bp->photo_gamma[i];
+    return 1;
 }
 
 int a9photo_return(a9photo_book *b, uint32_t t) {

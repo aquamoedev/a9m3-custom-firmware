@@ -35,10 +35,8 @@ def check_payload(peer, ptr, look):
         assert bytes(rec) == photo[start:start + 572] + struct.pack('<I', 2)
 
 
-def check_gamma_work(vm, peer, ptr, look):
+def check_gamma_work(vm, peer, pointers, look):
     """Supply native direct-mode input from this *owner*, after global Off."""
-    start = ptr + ap.m1.BankPayload.photo_gamma.offset
-    pointers = [start + i*576 for i in range(7)]
     vm.mu.mem_write(vm.TEST_TABLE, struct.pack('<7I', *pointers))
     for col, record in enumerate(pointers):
         vm.import_record(record, bytes(peer.mu.mem_read(record, 576)))
@@ -78,6 +76,17 @@ def main():
         ta, tb, tc = base, base+489*STRIDE, base+STRIDE
         def lookup(ticket, task):
             return call('lookup', ticket, task + DESC)
+        def pqd(ticket, p, present):
+            out = book+0x1200
+            sentinel = bytes(range(32))
+            peer.mu.mem_write(out-2, sentinel)
+            assert bool(call('pqd_sources', ticket, p, out)) == present
+            data = bytes(peer.mu.mem_read(out-2, 32))
+            if not present:
+                assert data == sentinel
+                return ()
+            assert data[:2] == sentinel[:2] and data[-2:] == sentinel[-2:]
+            return struct.unpack('<7I', data[2:-2])
         def cc1(ticket, task, look):
             ctx, out = book+0x1000, book+0x1100
             peer.mu.mem_write(ctx, struct.pack('<III', 0, task+DESC, 0))
@@ -98,40 +107,50 @@ def main():
         select(0)
         a = call('take', ta)
         assert a and not call('take', ta) and not lookup(a, ta)
-        assert call('bind_st', a) and not call('configure', base, 2)
+        assert not call('bind_st', a, ta) and not call('created', a, tb)
+        assert call('created', a, ta) and not call('configure', base, 2)
         select(1)
         b = call('take', tb)
-        assert b and b != a and call('bind_st', b)
-        assert not call('bind_st', a)
+        assert b and b != a and call('created', b, tb)
+        assert not call('created', a, ta) and not call('bind_st', a, tb)
+        assert not lookup(a, ta) and not lookup(b, tb)
         assert not lookup(a, tb) and not lookup(b, ta)
         assert not call('lookup', a, ta+0x341c)
         assert host.request(ap.REQ_OFF) == 0
+        # Both ordinary objects are classified only now, after Off. Neither
+        # late ST decision can consult the current menu choice.
+        assert call('bind_st', b, tb) and call('bind_st', a, ta)
+        assert not call('bind_st', a, ta)
         unbound = call('take', tc)
-        assert unbound and not lookup(unbound, tc)
+        assert unbound and not call('bind_st', unbound, tc) and not lookup(unbound, tc)
         vm = FactoryWork()
         for ticket, task, look in [(b, tb, 1), (a, ta, 0), (b, tb, 1), (a, ta, 0)]:
             ptr = lookup(ticket, task)
             check_payload(peer, ptr, looks[look])
             cc1(ticket, task, looks[look])
-            check_gamma_work(vm, peer, ptr, looks[look])
+            check_gamma_work(vm, peer, pqd(ticket, task+0x20, True), looks[look])
+        pqd(a, tb+0x20, False)
+        pqd(a, ta+DESC, False)
         cc1(a, tb, None)
         cc1(unbound, tc, None)
         assert call('return', a) and not lookup(a, ta) and not call('return', a)
         off = call('take', ta)
-        assert off and off != a and call('bind_st', off)
+        assert off and off != a and call('created', off, ta)
         select(0)
-        assert not call('bind_st', off) and not lookup(off, ta)
+        assert call('bind_st', off, ta) and not lookup(off, ta)
         assert not lookup(unbound, tc)
         cc1(off, ta, None)
         cc1(a, ta, None)
-        assert not call('bind_st', a) and not call('return', a)
+        pqd(a, ta+0x20, False)
+        pqd(off, ta+0x20, False)
+        assert not call('created', a, ta) and not call('bind_st', a, ta) and not call('return', a)
         check_payload(peer, lookup(b, tb), looks[1])
         for t in (off, unbound, b):
             assert call('return', t)
         assert call('configure', 0, 0) and not lookup(b, tb)
         assert call('configure', base, 2)
         newer = call('take', ta)
-        assert newer not in (0, off, a) and call('bind_st', newer)
+        assert newer not in (0, off, a) and call('created', newer, ta) and call('bind_st', newer, ta)
         assert not lookup(a, ta) and not lookup(off, ta)
         check_payload(peer, lookup(newer, ta), looks[0])
         assert call('return', newer)
@@ -139,7 +158,7 @@ def main():
         # make any prior ticket valid through arithmetic wraparound.
         peer.mu.mem_write(book + 8, struct.pack('<I', (0x7fffff-1) << 8))
         last = call('take', ta)
-        assert last and call('bind_st', last) and call('return', last)
+        assert last and call('created', last, ta) and call('bind_st', last, ta) and call('return', last)
         assert call('configure', base+STRIDE, 2) and not call('take', base+STRIDE)
         assert not lookup(last, base+STRIDE)
     print('[PASS] ACROS / Velvia / Off: interleaved owners retain matrix and grid, write their own '
