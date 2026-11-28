@@ -10,15 +10,38 @@ typedef struct {
     uint32_t cell[A9PHOTO_MAX_SLOTS];
 } a9photo_book;
 
-/* One zero-initialized book per CP session; retain its serials across pool
- * activations. Serialize first use and changes of pool geometry at quiescence.
- * Only the ordinary 0x4C2CB8 continuation calls this: task is its allocation
- * (R6), image is its Image::Create result (R0), snapshot_matched is 1 only
- * if the source passed the 0xBA78CE comparison in this construction.
- * Copy/Share never call this. Returns the new ticket, or zero without
- * registering. ST classification is separate. */
-uint32_t a9photo_ordinary_image_acquired(a9photo_book *book, uint32_t task,
-                                        uint32_t image, int snapshot_matched);
+/* Private to one live ordinary creation frame. Never share between frames,
+ * save after unwind, or reuse without begin (which also clears on failure). */
+typedef struct {
+    uint32_t outer_sp, task, phase, request_id, snapshot_id;
+} a9photo_creation;
+
+/* Values captured before executing CMP at 0xBA78CE, using its native SP
+ * before any bridge saves. The saved words are copied by the site adapter,
+ * not read via an address passed to this API. */
+typedef struct {
+    uint32_t sp, lr, saved_r4, saved_lr; /* [SP+8], [SP+0x14] */
+    uint32_t init_lr, creation_lr;       /* [SP+0x64], [SP+0x9C] */
+    uint32_t r0, r3;                    /* request ID, snapshot ID */
+} a9photo_snapshot_site;
+
+/* At 0x4C12A8: native SP, [SP+0x34] (return to the ordinary outer frame),
+ * and R0 (pool take result). Start a fresh scope even for a failed take. */
+int a9photo_ordinary_creation_begin(a9photo_creation *creation, uint32_t alloc_sp,
+                                    uint32_t creation_lr, uint32_t task);
+/* Observe only the first matching caller/frame/task at 0xBA78CE. Returns 1
+ * for equal captured operands; a genuine mismatch cannot be retried. */
+int a9photo_ordinary_snapshot_observed(a9photo_creation *creation,
+                                       const a9photo_snapshot_site *site);
+/* Only at 0x4C2CB8: native SP, R6, R0 and the task word of the successful
+ * Image (observed by the adapter on the native path; zero on failure).
+ * This consumes the outer frame's evidence once, even on failure. Copy/Share
+ * do not call this. Returns a ticket, or zero. ST classification is separate.
+ * Retain the zero-initialized book's serials across pool activations; serialize
+ * first use and geometry changes at quiescence. */
+uint32_t a9photo_ordinary_image_acquired(a9photo_book *book, a9photo_creation *creation,
+                                        uint32_t outer_sp, uint32_t task,
+                                        uint32_t image, uint32_t image_task);
 /* Only the ordinary zero-reference return path calls this, after 0x4C1688
  * and before publishing task on the native free list at 0xBA8EA8. The native
  * caller must still own the slot exclusively. Returns whether it cleared a record. */

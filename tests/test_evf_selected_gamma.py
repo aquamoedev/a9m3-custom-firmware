@@ -72,6 +72,9 @@ class Scenario:
         self.vm.mu.mem_write(native.SLOTS[0]+native.META, meta.raw)
         self.job = self.cp.SCRATCH+0xb000
         self.stock = self.factory.stock[STOCK_RECORD-native.BASE:STOCK_RECORD-native.BASE+576]
+        # The CP harness normally uses a synthetic table. Both emulators
+        # must see the very same record at the address returned by stock.
+        self.cp.mu.mem_write(STOCK_RECORD,self.stock)
 
     def call(self, name, *args, **kwargs):
         return self.cp.call(self.cp.syms['a9evf_'+name],*args,**kwargs)
@@ -112,7 +115,8 @@ class Scenario:
         return block[:12]+struct.pack('<II',native.Y,WORK+0x22c)+block[20:],meta
 
     def refresh(self, look, action, *, eligible=True, dirty=False, during=None,
-                late=None, corrupt=None, publish=True, qualify=True):
+                late=None, corrupt=None, publish=True, qualify=True, accept_rebuild=True,
+                damage_at_return=None):
         vm=self.vm
         active=self.active()
         src,dst=native.SLOTS[active],native.SLOTS[active^1]
@@ -126,30 +130,55 @@ class Scenario:
         if during is not None: during()
         guards=vm.guards()
         if action==2:
-            calls=[]
-            def resolve(phase,work,original_bytes):
-                assert work==dst+WORK and original_bytes==self.stock
-                original=STOCK_RECORD
-                # A different work object is never a source for this job.
-                assert self.call('record',self.job,src+WORK,original,phase,stack_words=(1,))==original
-                chosen=self.call('record',self.job,work,original,phase,stack_words=(1,))
-                calls.append(phase)
-                if look is None:
-                    assert chosen==original
-                    return None
-                data=bytes(self.cp.mu.mem_read(chosen,576))
-                assert data==self.records[look]
-                return data
+            events=[]
+            def observe(event,work,first,second):
+                assert work==dst+WORK
+                # Another callback's veto must not be attributed to this job.
+                self.call('observe',self.job,src+WORK,5,0,stack_words=(0,))
+                self.call('observe',self.job,work,event,first,stack_words=(second,))
+                events.append((event, first, second))
             work,meta=self.factory.rebuild(active_bank=active,late_override=late,
-                                            record_resolver=resolve)
-            assert calls==[1,2]
+                                            observer=observe)
+            positive=[(1,STOCK_RECORD,0),(2,STOCK_RECORD,STOCK_RECORD),
+                      (3,STOCK_RECORD,0),(4,STOCK_RECORD,0)]
+            assert [e for e in events if e[0]!=5]==positive
+            assert any(e[0]==5 for e in events)==(late is not None)
             assert all(read.original_address==STOCK_RECORD for read in work.record_reads)
-            expect=self.records[look] if look is not None else self.stock
-            assert work.direct_y==struct.unpack_from('<129I',expect)
-            assert work.y==struct.unpack_from('<129I',late if late is not None else expect)
+            assert work.direct_y==struct.unpack_from('<129I',self.stock)
+            assert work.y==struct.unpack_from('<129I',late if late is not None else self.stock)
             assert (meta.main_row,meta.column)==(0,6)
             vm.mu.mem_write(dst+native.GAMMA,work.raw)
             vm.mu.mem_write(dst+native.META,meta.raw)
+            original=vm.banks()
+            self.mirror()
+            if damage_at_return is not None:
+                assert not accept_rebuild
+                addr=dst+damage_at_return
+                before=bytes(self.cp.mu.mem_read(addr,1))
+                altered=bytearray(original[active^1])
+                altered[damage_at_return]^=1
+                self.cp.mu.mem_write(addr,bytes([altered[damage_at_return]]))
+                assert not self.call('after_rebuild',self.job)
+                assert bytes(self.cp.mu.mem_read(dst,native.STRIDE))==altered
+                assert bytes(self.cp.mu.mem_read(src,native.STRIDE))==original[active]
+                # Repairing the snapshot after its callback ended cannot
+                # make this already rejected invocation eligible again.
+                self.cp.mu.mem_write(addr,before)
+            assert bool(self.call('after_rebuild',self.job))==accept_rebuild
+            assert not self.call('after_rebuild',self.job)
+            expected=list(original)
+            if accept_rebuild and look is not None:
+                # Independent oracle: rebuild from the recipe with unmodified
+                # factory instructions; compare every byte of both banks.
+                derived,companion=self.factory.rebuild(self.records[look],active_bank=active)
+                bank=bytearray(expected[active^1])
+                bank[native.GAMMA:native.GAMMA+len(derived.raw)]=derived.raw
+                bank[native.META:native.META+len(companion.raw)]=companion.raw
+                expected[active^1]=bytes(bank)
+            for va,wanted in zip(native.SLOTS,expected,strict=True):
+                actual=bytes(self.cp.mu.mem_read(va,native.STRIDE))
+                assert actual==wanted
+                if va==dst: vm.mu.mem_write(va,actual)
         else:
             assert action in (1,3) and not native_dirty
             ahead=vm.outputs(src)
@@ -226,16 +255,22 @@ def main(directory=None):
         assert s.refresh(0,2)==a
         s.refresh(0,2,dirty=True)
         s.select(1)
-        s.refresh(1,2,late=s.records[0],qualify=False)
-        assert s.refresh(1,2)==b
+        # Even a late write of byte-identical factory or requested Y values
+        # vetoes custom delivery. Comparing just Y values cannot detect it.
+        for late in (s.records[0],s.records[1],s.stock):
+            s.refresh(1,2,dirty=True,late=late,qualify=False,accept_rebuild=False)
+            assert s.refresh(1,2)==b
         assert s.refresh(None,2,eligible=False)==stock
         assert s.refresh(None,1,eligible=False)==stock
         assert s.refresh(1,2)==b
         # Do not label a claimed rebuild if its final Y agrees but its X or
         # divisions are different when the producer reaches ready.
-        for offset in (WORK+0x28+4,WORK+0x22c):
+        for offset in (WORK+0x28+4,WORK+0x22c,native.META+0x15):
             s.refresh(1,2,dirty=True,corrupt=offset,qualify=False)
             s.refresh(1,2)
+        s.refresh(1,2,dirty=True,damage_at_return=native.META+0x10,
+                  accept_rebuild=False,qualify=False)
+        assert s.refresh(1,2)==b
         # Enter with a stock copy that still points back to the other
         # slot. Only a byte-identical priming copy can preserve its live data.
         assert s.refresh(1,1)==b
@@ -264,8 +299,8 @@ def main(directory=None):
         s.cp.mu.mem_write(native.PARAMS,b'\0')
         assert s.call('begin',1,s.job+0x80)==2
         assert not s.call('finish',s.job,0) and not s.call('finish',s.job+0x80,0)
-        s.refresh(1,2,qualify=False)
-        s.refresh(1,2,qualify=False)
+        s.refresh(1,2,qualify=False,accept_rebuild=False)
+        s.refresh(1,2,qualify=False,accept_rebuild=False)
     print('[PASS] Ordinary EVF: menu A/B/Off, native Gamma rebuild, slot-local Y/division pointers '
           'through copy, pre-publication reads, native-alias priming, late override and overlap')
 

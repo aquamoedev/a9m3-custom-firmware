@@ -10,6 +10,12 @@
 #define POOL_BASE 0x10u
 #define TASK_REFS 0x04u
 enum { VACANT = 0, STOCK = 2, PENDING_STOCK = 3, PENDING_BASE = 0x40 };
+enum { CREATION_OPEN = 1, CREATION_COMPARED = 2 };
+#define ALLOC_FRAME 0x38u
+#define COMPARE_TO_OUTER 0xa0u
+#define ORDINARY_RETURN 0x004c2c63u
+#define INIT_RETURN 0x004c142bu
+#define GETTER_RETURN 0x00ba55e1u
 _Static_assert(A9PHOTO_MAX_SLOTS <= INDEX_MASK + 1, "ticket index width");
 
 static uint32_t native_word(uint32_t address) {
@@ -36,16 +42,46 @@ static int slot_index(uint32_t base, uint32_t count, uint32_t task, uint32_t *in
     return 1;
 }
 
-uint32_t a9photo_ordinary_image_acquired(a9photo_book *b, uint32_t task,
-                                        uint32_t image, int snapshot_matched) {
-    if (!b || !image || (image & 3u) || snapshot_matched != 1 ||
+int a9photo_ordinary_creation_begin(a9photo_creation *c, uint32_t sp,
+                                    uint32_t lr, uint32_t task) {
+    if (!c) return 0;
+    *c = (a9photo_creation){0};
+    if (!sp || (sp & 7u) || sp > UINT32_MAX - ALLOC_FRAME ||
+        lr != ORDINARY_RETURN || !task || (task & 3u)) return 0;
+    c->outer_sp = sp + ALLOC_FRAME;
+    c->task = task;
+    c->phase = CREATION_OPEN;
+    return 1;
+}
+
+int a9photo_ordinary_snapshot_observed(a9photo_creation *c,
+                                       const a9photo_snapshot_site *s) {
+    if (!c || !s || c->phase != CREATION_OPEN ||
+        !s->sp || s->sp > UINT32_MAX - COMPARE_TO_OUTER ||
+        s->sp + COMPARE_TO_OUTER != c->outer_sp || s->saved_r4 != c->task ||
+        s->lr != GETTER_RETURN || s->saved_lr != GETTER_RETURN ||
+        s->init_lr != INIT_RETURN || s->creation_lr != ORDINARY_RETURN) return 0;
+    c->request_id = s->r0;
+    c->snapshot_id = s->r3;
+    c->phase = CREATION_COMPARED;
+    return s->r0 == s->r3;
+}
+
+uint32_t a9photo_ordinary_image_acquired(a9photo_book *b, a9photo_creation *c,
+                                        uint32_t sp, uint32_t task,
+                                        uint32_t image, uint32_t image_task) {
+    if (!c || !c->phase || sp != c->outer_sp) return 0;
+    int matched = c->phase == CREATION_COMPARED &&
+                  c->task == task && c->request_id == c->snapshot_id;
+    *c = (a9photo_creation){0};
+    if (!matched || !b || !image || (image & 3u) || image_task != task ||
         !g_a9clut_cp.initialized) return 0;
     uint32_t base = native_word(NATIVE_POOL + POOL_BASE);
     uint32_t count = native_word(NATIVE_POOL + POOL_TOTAL);
     uint32_t i;
     if (!base || (base & 3u) || !count || count > A9PHOTO_MAX_SLOTS ||
         base > UINT32_MAX - (count * STRIDE - 1u) ||
-        !slot_index(base, count, task, &i) || native_word(image) != task ||
+        !slot_index(base, count, task, &i) ||
         !native_word(task + TASK_REFS)) return 0;
     uint32_t marker = __atomic_load_n(&g_a9clut_cp.active_marker, __ATOMIC_ACQUIRE);
     if (marker && !a9clut_is_custom_marker(marker)) return 0;

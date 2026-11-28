@@ -62,6 +62,7 @@ def build_cp_elf(tmpdir: Path, *, st_source: Path | None = None, photo_tasks=Fal
     for src in [
         CP_DIR / "color_engine.c",
         CP_DIR / "evf_gamma.c",
+        CP_DIR / "evf_direct.c",
         CP_DIR / "rpc_handler.c",
         *([CP_DIR / "photo_task.c"] if photo_tasks else []),
         st_source if st_source is not None else CP_DIR / "st_reference.c",
@@ -84,7 +85,8 @@ def build_cp_elf(tmpdir: Path, *, st_source: Path | None = None, photo_tasks=Fal
     if photo_tasks:
         # The replay calls these directly; no firmware entry is redirected.
         entries = " ".join("a9photo_" + n for n in
-                           ("ordinary_image_acquired", "before_final_return", "bind_st", "lookup",
+                           ("ordinary_creation_begin", "ordinary_snapshot_observed",
+                            "ordinary_image_acquired", "before_final_return", "bind_st", "lookup",
                             "write_cc1", "write_matrix", "pqd_sources", "grid_source",
                             "develop_cc1", "develop_matrix", "develop_grid"))
         source = layout.read_text(encoding="utf-8")

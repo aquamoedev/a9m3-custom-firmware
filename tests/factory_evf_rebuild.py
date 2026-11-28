@@ -124,7 +124,8 @@ class FactoryEvfRebuild:
         if hashlib.sha256(self.stock).hexdigest() != STOCK_SHA:
             raise ValueError("expected the original A9M3 4.00 CP image")
 
-    def rebuild(self, record=None, *, active_bank=0, late_override=None, record_resolver=None):
+    def rebuild(self, record=None, *, active_bank=0, late_override=None, record_resolver=None,
+                observer=None):
         """Return (GammaWork, GammaCompanion) at the pre-ready boundary.
 
         record_resolver(phase, work, original) receives a phase number, the
@@ -138,6 +139,8 @@ class FactoryEvfRebuild:
         phases; it cannot be combined with record_resolver. late_override
         contributes only Y and divisions, leaving X and companion fields alone.
         """
+        if observer is not None and (record is not None or record_resolver is not None):
+            raise ValueError("observe the stock callback without substituting an input")
         if active_bank not in (0, 1):
             raise ValueError("active_bank must be 0 or 1")
         if record is not None:
@@ -216,6 +219,19 @@ class FactoryEvfRebuild:
             if not any(start <= pc and pc + size <= end for start, end in CODE):
                 raise AssertionError(f"left audited EVF rebuild at {pc:#x}")
             reg = vm.reg_read
+            if observer is not None:
+                if pc in RECORD_READS:
+                    phase,r=RECORD_READS[pc]
+                    observer(1 if phase==1 else 4,work,reg(r),0)
+                elif pc==0x48324a:
+                    sp=reg(arm.UC_ARM_REG_SP)
+                    y,x=struct.unpack('<II',read(sp+0x1c,8))
+                    observer(5 if reg(arm.UC_ARM_REG_R1) else 2,work,x,y)
+                elif pc==0x483372 and visits["direct"]==1:
+                    observer(3,work,reg(arm.UC_ARM_REG_R5),0)
+                elif pc in (0x48331a,0x4837ce,0x4837d2,0x4837d6,0x4837dc) or (
+                    pc==0x48380e and not visits["override"]):
+                    observer(5,work,0,0)
             if pc == CALLBACK and (
                 reg(arm.UC_ARM_REG_R0), reg(arm.UC_ARM_REG_R1),
                 reg(arm.UC_ARM_REG_R2), reg(arm.UC_ARM_REG_R3),

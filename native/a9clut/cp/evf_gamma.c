@@ -6,7 +6,7 @@ enum { SLOT0 = 0x02059ff0, ACTIVE = 0x0205bfac, DIRTY_RESULT = 0x020592b0,
        STRIDE = 0xa94, READY = 0x120, META = 0x18,
        BLOCK = 0x1ac, WORK = 0x1b0, ORIGINAL = 1,
        PTRS = 0x0c, AFTER_PTRS = PTRS+8, Y = WORK+0x25c, DIV = WORK+0x22c,
-       COPY_FIXED = 4 };
+       COPY_FIXED = 16, REBUILD_COMPLETE = 17, REBUILD_REJECTED = 18 };
 static const uint8_t *slot(uint32_t i) {
     return (const uint8_t *)(uintptr_t)(SLOT0 + i*STRIDE);
 }
@@ -20,9 +20,16 @@ static int points_to(const uint8_t *w, const uint8_t *target) {
 static int inline_matches(const uint8_t *a, const uint8_t *b) {
     return cache_equal(a+Y,b+Y,129u*4u) && cache_equal(a+DIV,b+DIV,12u*4u);
 }
+static int pair_equal(const a9evf_direct_pair *p, const uint8_t *w) {
+    return cache_equal(p->block,w+BLOCK,sizeof(p->block)) &&
+           cache_equal(p->meta,w+META,sizeof(p->meta));
+}
+static void read_pair(a9evf_direct_pair *p, const uint8_t *w) {
+    cache_copy(p->block,w+BLOCK,sizeof(p->block));
+    cache_copy(p->meta,w+META,sizeof(p->meta));
+}
 static int same_pair(const a9evf_saved_slot *s, const uint8_t *w) {
-    return w[READY] == 1 && cache_equal(s->block,w+BLOCK,sizeof(s->block)) &&
-           cache_equal(s->meta,w+META,sizeof(s->meta));
+    return w[READY]==1u && pair_equal(&s->pair,w);
 }
 
 /* The next writer must not trust an old label if two refreshes overlap.
@@ -96,36 +103,48 @@ int a9evf_after_copy(a9evf_job *j) {
     return 1;
 }
 
-const uint8_t *a9evf_record(a9evf_job *j, const void *work, const uint8_t *original,
-                           uint32_t phase, uint32_t direct) {
+void a9evf_observe(a9evf_job *j, const void *work, uint32_t event,
+                   const uint8_t *first, const uint8_t *second) {
     if (!j || j->dst > 1u || j->decision != A9EVF_REBUILD ||
-        work != slot(j->dst)+WORK || native_byte(ACTIVE)!=(j->dst^1u)) return original;
-    if (phase != A9EVF_MAIN && phase != A9EVF_MAIN_METADATA) return original;
-    if (!original || (j->recipe && direct != 1u) ||
-        (phase == A9EVF_MAIN ? j->seen != 0u : j->seen != 1u || j->original != original)) {
-        j->seen = UINT32_MAX;
-        return original;
+        work!=slot(j->dst)+WORK || j->seen==REBUILD_REJECTED ||
+        j->seen==REBUILD_COMPLETE) return;
+    if (event<A9EVF_MAIN || event>A9EVF_MAIN_METADATA || !first ||
+        native_byte(ACTIVE)!=(j->dst^1u) || j->seen!=event-1u ||
+        (event!=A9EVF_MAIN && first!=j->original) ||
+        (event==A9EVF_SOURCES && second!=j->original)) {
+        j->seen=UINT32_MAX;
+        return;
     }
-    j->seen |= phase;
-    j->original = original;
-    return j->recipe ? j->recipe : original;
+    if (event==A9EVF_MAIN) j->original=first;
+    j->seen=event;
 }
 
-/* Observe the final native workspace, including any post-lookup override.
- * Identical Y with different segment divisions is a different function. */
-static int matches_curve(const uint8_t *work, const uint8_t *rec) {
-    const uint8_t *div = rec+516;
-    if (!cache_equal(work+0x25c,rec,516) || !look_gamma_grid_valid(div) ||
-        look_gamma_word(work+0x28) != 0u) return 0;
-    unsigned i=0, x=0;
-    for (unsigned seg=0; seg<12; ++seg) {
-        if (look_gamma_word(work+0x22c+4u*seg) != div[seg]) return 0;
-        unsigned count=1u<<div[seg], step=look_gamma_widths[seg]>>div[seg];
-        for (unsigned k=0; k<count; ++k) {
-            x+=step;
-            if (look_gamma_word(work+0x28+4u*(++i)) != (x<65535u ? x : 65535u)) return 0;
-        }
+int a9evf_after_rebuild(a9evf_job *j) {
+    if (!j || !j->epoch || j->dst>1u || j->decision!=A9EVF_REBUILD ||
+        j->seen==REBUILD_COMPLETE || j->seen==REBUILD_REJECTED) return 0;
+    uint32_t seen=j->seen;
+    j->seen=REBUILD_REJECTED; /* This factory return can be consumed only once. */
+    if (j->recipe && seen!=A9EVF_MAIN_METADATA) return 0;
+    a9evf_history *h=&g_a9clut_cp.evf;
+    const uint8_t *w=slot(j->dst), *active=slot(j->dst^1u);
+    if (__atomic_load_n(&h->epoch,__ATOMIC_ACQUIRE)!=j->epoch ||
+        native_byte(ACTIVE)!=(j->dst^1u) || !points_to(active,active) || !points_to(w,w)) return 0;
+    a9evf_saved_slot *s=&h->slot[j->dst];
+    s->owner=0;
+    read_pair(&h->factory,w);
+    if (j->recipe) {
+        if (!a9evf_direct_candidate(&s->pair,&h->factory,j->original,j->recipe,
+                A9EVF_DIRECT_RECORD_BYTES,(uint32_t)(uintptr_t)(w+WORK),A9EVF_DIRECT_REQUIRED)) return 0;
+        if (__atomic_load_n(&h->epoch,__ATOMIC_ACQUIRE)!=j->epoch ||
+            native_byte(ACTIVE)!=(j->dst^1u) || !points_to(active,active) ||
+            !pair_equal(&h->factory,w)) return 0;
+        cache_copy((void *)(uintptr_t)(w+BLOCK),s->pair.block,sizeof(s->pair.block));
+        cache_copy((void *)(uintptr_t)(w+META),s->pair.meta,sizeof(s->pair.meta));
+        __atomic_thread_fence(__ATOMIC_RELEASE);
+    } else {
+        cache_copy(&s->pair,&h->factory,sizeof(s->pair));
     }
+    j->seen=REBUILD_COMPLETE;
     return 1;
 }
 
@@ -141,20 +160,16 @@ int a9evf_finish(const a9evf_job *j, uint32_t completed) {
     if (j->decision==A9EVF_REUSE) {
         const a9evf_saved_slot *src=&h->slot[j->dst^1u];
         ok=ok && j->seen==COPY_FIXED && src->owner==j->owner &&
-           cache_equal(src->block,w+BLOCK,PTRS) &&
-           cache_equal(src->block+AFTER_PTRS,w+BLOCK+AFTER_PTRS,A9EVF_BLOCK_BYTES-AFTER_PTRS) &&
-           cache_equal(src->meta,w+META,A9EVF_META_BYTES);
+           cache_equal(src->pair.block,w+BLOCK,PTRS) &&
+           cache_equal(src->pair.block+AFTER_PTRS,w+BLOCK+AFTER_PTRS,A9EVF_BLOCK_BYTES-AFTER_PTRS) &&
+           cache_equal(src->pair.meta,w+META,A9EVF_META_BYTES);
     } else if (j->decision==A9EVF_PRIME) {
         ok=0; /* Unknown producer: request a qualified rebuild on the next refresh. */
     } else {
-        ok=ok && j->decision==A9EVF_REBUILD && j->seen==3u &&
-           (!j->recipe || matches_curve(w+WORK,j->recipe));
+        ok=ok && j->decision==A9EVF_REBUILD && j->seen==REBUILD_COMPLETE && same_pair(s,w);
     }
     s->owner=ok ? j->owner : 0;
-    if (ok) {
-        cache_copy(s->block,w+BLOCK,sizeof(s->block));
-        cache_copy(s->meta,w+META,sizeof(s->meta));
-    }
+    if (ok && j->decision==A9EVF_REUSE) read_pair(&s->pair,w);
     expected=j->epoch+1u;
     return __atomic_compare_exchange_n(&h->epoch,&expected,j->epoch+3u,0,
                                        __ATOMIC_RELEASE,__ATOMIC_RELAXED) && ok;
