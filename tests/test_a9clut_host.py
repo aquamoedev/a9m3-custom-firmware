@@ -775,11 +775,14 @@ def test_p6_blend(lib, env1):
     for target, curve in zip([*base.photo_divisions, base.live_divisions],
                              [*bank100.photo_gamma, bank100.live_gamma]):
         target[:] = curve[516:528]
-    # Different but valid sample grid, still exactly 128 intervals. The same
-    # numeric index now represents a different input brightness.
-    base.live_divisions[5], base.live_divisions[6] = base.live_divisions[6], base.live_divisions[5]
-    assert lib.a9clut_materialize_bank(env, len(env), ctypes.byref(base), 50, ctypes.byref(bank100)) == -8
-    assert bytes(bank100) == sentinel
+    # Invalid spans/counts in the last reference curve must fail before any
+    # write. Valid different grids are exercised in the dual-processor test.
+    for index, bad in ((5,16), (0,6), (5,0)):
+        prior = base.live_divisions[index]
+        base.live_divisions[index] = bad
+        assert lib.a9clut_materialize_bank(env, len(env), ctypes.byref(base), 50, ctypes.byref(bank100)) == -1
+        assert bytes(bank100) == sentinel
+        base.live_divisions[index] = prior
     base.live_divisions[:] = bank100.live_gamma[516:528]
     last = base.live_gamma_y[128]; base.live_gamma_y[128] = 0x40000
     assert lib.a9clut_materialize_bank(env, len(env), ctypes.byref(base), 50, ctypes.byref(bank100)) == -1

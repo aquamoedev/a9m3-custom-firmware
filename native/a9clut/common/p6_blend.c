@@ -65,17 +65,62 @@ void a9clut_compute_effective_adj(const int16_t defaults[8], const int16_t delta
     }
 }
 
+/* Mix the fixed ST curve and authored curve at the authored knot locations.
+ * At a shared knot only the strength blend is needed. Between ST knots keep
+ * the fractional ordinate through the blend, rounding the output only once.
+ * The split quotient avoids both 64-bit division and dy*dx overflow on ARM. */
+static uint32_t mix_gamma_knot(uint32_t lo, uint32_t hi, uint32_t dx, uint32_t span,
+                               uint32_t target, uint32_t s) {
+    uint32_t y = lo, rem = 0;
+    if (dx == span) y = hi;
+    else if (dx && lo != hi) {
+        uint32_t dy = hi - lo;
+        uint32_t a = (dy % span) * dx; /* < 32768^2 */
+        y += (dy / span) * dx + a / span;
+        rem = a % span;
+    }
+    uint32_t n = y * (100u-s) + target*s;
+    if (!rem) return (n+50u)/100u;
+    return n/100u + (((n%100u)+50u)*span + rem*(100u-s))/(100u*span);
+}
+
+static void mix_gamma_grids(const uint8_t *src, const uint32_t *ys, const uint8_t *base_div,
+                            uint32_t strength, uint8_t *dst) {
+    unsigned bi = 0, i = 0;
+    uint32_t start = 0;
+    wr_u32(dst, 0); /* both curves start at zero */
+    for (unsigned seg = 0; seg < 12; ++seg) {
+        uint32_t width = look_gamma_widths[seg], step = width >> src[516+seg];
+        uint32_t bs = width >> base_div[seg], count = 1u << src[516+seg];
+        for (uint32_t k = 1; k <= count; ++k) {
+            uint32_t rel = k * step;
+            if (start + rel == 65536u) --rel;
+            uint32_t j = (rel-1u) / bs;  /* interval ending at, or containing, this knot */
+            uint32_t span = bs;
+            if (start + (j+1u)*bs == 65536u) --span;
+            ++i;
+            wr_u32(dst + 4*i, mix_gamma_knot(ys[bi+j], ys[bi+j+1u], rel-j*bs, span,
+                                              look_gamma_word(src+4*i), strength));
+        }
+        start += width;
+        bi += 1u << base_div[seg];
+    }
+}
+
 static void materialize_gamma_rec(const uint8_t src572[572],
                                   const uint32_t base_y[129],
+                                  const uint8_t base_div[12],
                                   uint32_t strength,
                                   uint8_t dst576[576]) {
     cache_copy(dst576, src572, 572u);
     if (strength < 100u && base_y != NULL) {
-        /* Baseline and authored samples describe the same X positions. Blend
-         * actual Y values, including the highlight endpoint, on this scale. */
-        for (unsigned i = 0; i < 129; ++i) {
-            uint32_t y = (base_y[i] * (100u-strength) + look_gamma_word(src572+4*i) * strength + 50u) / 100u;
-            wr_u32(dst576 + 4*i, y);
+        if (cache_equal(base_div, src572 + 516, 12u)) {
+            for (unsigned i = 0; i < 129; ++i) {
+                uint32_t y = (base_y[i] * (100u-strength) + look_gamma_word(src572+4*i) * strength + 50u) / 100u;
+                wr_u32(dst576 + 4*i, y);
+            }
+        } else {
+            mix_gamma_grids(src572, base_y, base_div, strength, dst576);
         }
         cache_copy(dst576 + 0x220, dst576 + 512, 4);
     }
@@ -104,7 +149,7 @@ int32_t a9clut_materialize_bank(const uint8_t *env, uint32_t env_bytes,
         if (strength < 100u) {
             const uint32_t *y = c == 7 ? base->live_gamma_y : base->photo_gamma_y[c];
             const uint8_t *div = c == 7 ? base->live_divisions : base->photo_divisions[c];
-            if (!cache_equal(div, src + 516, 12u)) return A9CLUT_ST_NOT_READY;
+            if (!look_gamma_grid_valid(div)) return A9CLUT_ST_BAD_ARG;
             if (y[0] || !y[128]) return A9CLUT_ST_BAD_ARG;
             for (unsigned i = 1; i < 129; ++i)
                 if (y[i] < y[i-1] || y[i] > 0x3ffffu) return A9CLUT_ST_BAD_ARG;
@@ -140,11 +185,11 @@ int32_t a9clut_materialize_bank(const uint8_t *env, uint32_t env_bytes,
     /* 3. Gamma curves (7 photo + 1 live, each materialized to 576 B with +0x23C = 2) */
     for (uint32_t ctx = 0; ctx < 7u; ctx++) {
         materialize_gamma_rec(photo + A9CLUT_BR_GAMMA_OFF + ctx * 572u,
-                              base ? base->photo_gamma_y[ctx] : NULL,
+                              base ? base->photo_gamma_y[ctx] : NULL, base ? base->photo_divisions[ctx] : NULL,
                               strength, out->photo_gamma[ctx]);
     }
     materialize_gamma_rec(live + A9CLUT_BR_GAMMA_OFF,
-                          base ? base->live_gamma_y : NULL,
+                          base ? base->live_gamma_y : NULL, base ? base->live_divisions : NULL,
                           strength, out->live_gamma);
 
     /* 4. Optional 405-grid (blended toward zero grid) */

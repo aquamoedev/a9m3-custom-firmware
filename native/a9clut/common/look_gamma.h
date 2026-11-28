@@ -7,15 +7,18 @@
 static inline uint32_t look_gamma_word(const uint8_t *p) {
     return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
 }
-static inline int look_gamma_valid(const uint8_t *rec, unsigned ctx, int live) {
-    static const uint16_t widths[12] = {32,32,64,128,256,512,1024,2048,4096,8192,16384,32768};
+static const uint16_t look_gamma_widths[12] = {32,32,64,128,256,512,1024,2048,4096,8192,16384,32768};
+static inline int look_gamma_grid_valid(const uint8_t div[12]) {
     unsigned intervals = 0;
     for (unsigned i = 0; i < 12; ++i) {
-        unsigned exponent = rec[516 + i];
-        if (exponent > 15 || (widths[i] >> exponent) == 0) return 0;
+        unsigned exponent = div[i];
+        if (exponent > 15 || (look_gamma_widths[i] >> exponent) == 0) return 0;
         intervals += 1u << exponent;
     }
-    if (intervals != 128 || ctx > 6 || (live && ctx != 6)) return 0;
+    return intervals == 128;
+}
+static inline int look_gamma_valid(const uint8_t *rec, unsigned ctx, int live) {
+    if (!look_gamma_grid_valid(rec + 516) || ctx > 6 || (live && ctx != 6)) return 0;
     const uint8_t *meta = rec + 528;
     for (unsigned i = 0; i < 44; ++i) {
         if (i >= 16 && i < 20) continue; /* Y[128] repeated at 0x220 */

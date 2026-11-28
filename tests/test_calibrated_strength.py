@@ -4,7 +4,9 @@ The release builder has no switch for this source. The fixture is emitted only
 in a temporary directory and linked into an emulator-only CP executable.
 """
 import argparse
+from bisect import bisect_left
 import ctypes
+from fractions import Fraction
 import hashlib
 import json
 from pathlib import Path
@@ -69,6 +71,35 @@ def candidate_data():
                 photo_divisions=[r['divisions'] for r in photo],live_divisions=live['divisions'])
 
 
+def cross_grid_data(doc):
+    data = synthetic_data(doc)
+    # Vary the calibration per column; the authored records stay untouched.
+    for c, div in enumerate(data['photo_divisions']):
+        i, j = ((5, 6), (2, 11), (0, 11))[c % 3]
+        div[i], div[j] = div[j], div[i]
+    d = data['live_divisions']
+    d[0], d[11] = d[11], d[0]
+    # Full-scale rise over the final native interval; last X is 65535.
+    data['live_gamma_y'] = [0]*128 + [262143]
+    return data
+
+
+def expected_gamma(curve, reference_y, reference_div, strength):
+    # Independent rational oracle on the camera-look 16-bit brightness axis.
+    axis = ap.m1.native_codec.gamma_x(list(reference_div))
+    result = []
+    for x, authored in zip(ap.m1.native_codec.gamma_x(curve[516:528]),
+                           struct.unpack_from('<129I', bytes(curve)), strict=True):
+        j = bisect_left(axis, x)
+        if axis[j] == x:
+            y = reference_y[j]
+        else:
+            y = reference_y[j-1] + Fraction((reference_y[j]-reference_y[j-1])*(x-axis[j-1]),
+                                             axis[j]-axis[j-1])
+        result.append((y*(100-strength) + authored*strength + 50)//100)
+    return result
+
+
 def exercise(raw, data):
     doc = json.loads(raw)
     branches = doc['parameters']
@@ -112,9 +143,9 @@ def exercise(raw, data):
                 for c, original in enumerate(part['gamma']['records']):
                     ptr, = struct.unpack('<I',peer.mu.mem_read(peer.syms['a9clut_gamma_table']+4*(7*r+c),4))
                     out = bytes(peer.mu.mem_read(ptr,576))
-                    vals = struct.unpack_from('<129I',bytes(original))
                     ref = data['live_gamma_y'] if branch == 'live' else data['photo_gamma_y'][c]
-                    mixed = [blend(a,b,strength) for a,b in zip(ref,vals,strict=True)]
+                    ref_div = data['live_divisions'] if branch == 'live' else data['photo_divisions'][c]
+                    mixed = expected_gamma(original, ref, ref_div, strength)
                     expected = bytearray(original) + bytearray(struct.pack('<I',2))
                     struct.pack_into('<129I',expected,0,*mixed)
                     struct.pack_into('<I',expected,0x220,mixed[-1])
@@ -135,6 +166,15 @@ def main():
     doc = ap.m1.make_valid_look(with_grid=True)
     exercise(ap.m1.look_v2.encode(doc),synthetic_data(doc))
     print('[PASS] Synthetic reference: ten strengths; both sets of terms, grids and all eight Gamma records')
+    data = cross_grid_data(doc)
+    # Make the JSON itself vary by ISO column as well, then use the upstream
+    # encoder so this case covers SD import of a valid non-default grid.
+    for c in (1,3,5):
+        record = doc['parameters']['photo']['gamma']['records'][c]
+        record[518], record[520] = record[520], record[518]
+    doc['payload_sha256'] = ap.m1.look_v2.runtime_hash(doc)
+    exercise(ap.m1.look_v2.encode(doc),data)
+    print('[PASS] Different reference and authored Gamma grids: all eight curves at ten strengths')
     if args.mode0_look:
         exercise(args.mode0_look.read_bytes(),candidate_data())
         print('[PASS] Mode-0 hypothesis only: ten strengths match independent integer results for '+args.mode0_look.name)

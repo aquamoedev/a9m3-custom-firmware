@@ -28,8 +28,8 @@ typedef struct {
 } a9clut_bank_payload;
 
 /* Complete photo and live ST endpoints. Never substitute zero-filled fields
- * for unknown calibration. Gamma Y samples must already be on each authored
- * record's X grid. The experimental CP has no complete reference yet. */
+ * for unknown calibration. Each ST Gamma curve declares its own native sample
+ * grid. The experimental CP has no complete reference yet. */
 typedef struct {
     int16_t  photo_cc1[24];
     int16_t  live_cc1[24];
