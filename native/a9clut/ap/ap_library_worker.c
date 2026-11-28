@@ -92,16 +92,10 @@ static void execute(library_job *j) {
     if (req.kind == A9CLUT_REQ_SCAN) rc = p4_library_scan(ctx);
     if (req.kind == A9CLUT_REQ_IMPORT || req.kind == A9CLUT_REQ_IMPORT_EMPTY)
         rc = a9clut_import_request(ctx, &req);
-    if (req.kind == A9CLUT_REQ_DELETE) {
-        /* Only clear the saved selection when deleting that slot. This profile
-           never enables an active runtime style. Check each index transaction. */
-        uint32_t slot = ctx->current.committed_slot;
-        rc = P4L_OK;
-        if (slot < P4L_SLOTS && (req.delete_mask & (1u << slot)))
-            rc = p6_library_commit(ctx, P4L_OFF_SLOT, NULL, NULL);
-        if (rc == P4L_OK || rc == P4L_NOOP) rc = p4_library_set_preview(ctx, NULL);
-        if (rc == P4L_OK || rc == P4L_NOOP) rc = p6_library_delete(ctx, req.delete_mask);
-    }
+    /* This build never activates a runtime look. Remove the requested slots
+     * and their saved pins in the same durable index transaction. */
+    if (req.kind == A9CLUT_REQ_DELETE)
+        rc = p6_library_delete_inactive(ctx, req.delete_mask);
     lock(); end_locked(rc); unlock();
 }
 

@@ -1,4 +1,5 @@
 """Package an offline ext2 file on Linux/WSL; never open a device or mount a filesystem."""
+import argparse
 import ctypes as C
 import ctypes.util
 import hashlib
@@ -11,11 +12,10 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-BASE = ROOT/'output/fastboot-flash/nflasha15_combined.bin'
-BASE_SHA = '2f604e514b0d0057e5cf1dc687cb7b039b46fbdc38f713a293c014d12bfdd94f'
-BASE_SO = '732c392e3369fb8cdbedbf144ee087b470684a00189c5db1616fe450e1b5b90a'
-OUT = ROOT/'output/a9m3-ap-library'
-IMAGE = OUT/'nflasha15_ap_library.bin'
+# User-confirmed AP filesystem: normal framing, shooting and playback.
+BASE = ROOT/'output/a9m3-ap-library/nflasha15_ap_library.bin'
+BASE_SHA = 'e422f4ba456285a5a9de74b0190af6b98876e2ae80b3821c23bedf8b18b6423b'
+BASE_SO = 'fa34509a158b97d5d5ec48043fca6a8b44633a06155e3063fd8ffd9ded777dc4'
 
 def sha(p):
     h = hashlib.sha256()
@@ -97,21 +97,40 @@ def pack_ap_files(base, work, so, banks, expected_ap_sha, expected_old_ap):
     return img, {path for path,_ in changed}
 
 
-def main():
-    manifest=json.loads((OUT/'build-manifest.json').read_text()); so=OUT/'lib/appFw.so'
-    if manifest.get('live_lut') is not False or 'cp_image' not in manifest or manifest['cp_image'] is not None:
-        raise ValueError('this packaging entry is for the AP-only library profile')
+def package(out):
+    manifest=json.loads((out/'build-manifest.json').read_text()); so=out/'lib/appFw.so'
+    if (manifest.get('target') != 'ILCE-9M3 4.00' or manifest.get('live_lut') is not False
+        or 'cp_image' not in manifest or manifest['cp_image'] is not None
+        or manifest.get('lens_unlock') is not False):
+        raise ValueError('expected the ILCE-9M3 4.00 AP-only library profile')
+    image = out/'nflasha15_ap_library.bin'
+    meta = out/'partition.json'
+    if image.exists() or meta.exists(): raise FileExistsError('partition build already exists')
     if not BASE.is_file() or BASE.stat().st_size != 847249408 or sha(BASE)!=BASE_SHA: raise ValueError('unexpected partition baseline')
     if not so.is_file() or so.stat().st_size != 97714176: raise ValueError('unexpected new AP')
-    if IMAGE.exists(): raise FileExistsError(IMAGE)
-    banks=menu_resources(OUT/'share/app')
-    with tempfile.TemporaryDirectory(dir=OUT,prefix='pack-') as d:
+    banks=menu_resources(out/'share/app')
+    if {src.name:sha(src) for _,src in banks} != manifest['uxc_sha256']:
+        raise ValueError('resource contents do not match this build')
+    with tempfile.TemporaryDirectory(dir=out,prefix='pack-') as d:
         img,changed=pack_ap_files(BASE,Path(d),so,banks,manifest['appFw']['sha256_out'],BASE_SO)
-        payload={'partition':'nflasha15','bytes':img.stat().st_size,'sha256':sha(img),'base_sha256':BASE_SHA,
+        payload={'target':manifest['target'],'profile':manifest['profile'],'partition':'nflasha15',
+                 'bytes':img.stat().st_size,'sha256':sha(img),'base_sha256':BASE_SHA,
                  'appfw_sha256':manifest['appFw']['sha256_out'],'verified_uxc':len(banks),
-                 'updated_uxc':sum(path in changed for path,_ in banks),'e2fsck_exit':0}
-        img.rename(IMAGE)
-        (OUT/'partition.json').write_text(json.dumps(payload,indent=2)+'\n')
+                 'updated_uxc':sum(path in changed for path,_ in banks),'e2fsck_exit':0,
+                 'photo_lut':False,'viewfinder_lut':False,'cp_image':None,'lens_unlock':False,
+                 'device_tested':False}
+        pending=Path(d)/'partition.json'
+        pending.write_text(json.dumps(payload,indent=2)+'\n',encoding='utf-8')
+        # link() gives no-overwrite publication even for concurrent pack runs.
+        # These are siblings on one filesystem; the temp directory owns the other links.
+        os.link(img,image)
+        try: os.link(pending,meta)
+        except BaseException:
+            image.unlink()
+            raise
         print(json.dumps(payload),flush=True)
 
-if __name__ == '__main__': main()
+if __name__ == '__main__':
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('output',type=Path,help='directory from build_a9m3_ap_library.py')
+    package(parser.parse_args().output)

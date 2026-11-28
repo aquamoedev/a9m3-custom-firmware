@@ -1,11 +1,12 @@
 """Build the AP-only local LUT library profile, without changing Round 4 outputs."""
+import argparse
+import hashlib
 import json
+from pathlib import Path
 import build_a9m3_combined as b
 
-OUT = b.HERE / "output" / "a9m3-ap-library"
-
-def build():
-    OUT.mkdir(exist_ok=True, parents=True)
+def build(out: Path):
+    out.mkdir(exist_ok=False, parents=True)
     csnd, sound_syms = b.compile_a9csnd_ap()
     chain = b.HERE / "build" / "ap-library" / "chain.ld"
     chain.parent.mkdir(exist_ok=True, parents=True)
@@ -13,18 +14,26 @@ def build():
     clut, syms = b.compile_a9clut_ap(chain, library_only=True)
     if any(name in syms for name in ("rpc_call", "a9clut_ap_ipc_ping", "a9clut_ap_ipc_upload")):
         raise ValueError("unexpected private CP transport in local library")
-    info = b.patch_appfw_combined(csnd, sound_syms, clut, syms, OUT / "lib/appFw.so", library_only=True)
+    info = b.patch_appfw_combined(csnd, sound_syms, clut, syms, out / "lib/appFw.so", library_only=True)
     # Common patcher lists these symbols even if the corresponding hooks were omitted.
     for key in ("clut_power_on", "clut_snd_init", "clut_leaf_402f", "clut_capture_cmd",
                 "clut_c6_dispatch", "clut_c7_dispatch", "clut_c6_pres", "clut_c7_pres"):
         info["symbols"].pop(key)
-    count = b.patch_all_uxc(OUT / "share/app")
+    resources = {}
+    count = b.patch_all_uxc(out / "share/app", expected_hashes=resources)
     if count != 68: raise ValueError(f"expected 68 language files, got {count}")
     manifest = {"target": "ILCE-9M3 4.00", "profile": "AP library only: import/manage/delete + custom shutter sound",
-                "cp_image": None, "live_lut": False, "appFw": info, "uxc_count": count}
-    (OUT / "build-manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
-    print(OUT, info["sha256_out"])
+                "cp_image": None, "live_lut": False, "lens_unlock": False, "uxc_sha256": resources, "appFw": info, "uxc_count": count}
+    if hashlib.sha256((out / "lib/appFw.so").read_bytes()).hexdigest() != info["sha256_out"]:
+        raise ValueError("AP readback mismatch")
+    for name, digest in resources.items():
+        if hashlib.sha256((out / "share/app" / name).read_bytes()).hexdigest() != digest:
+            raise ValueError(f"UXC readback mismatch: {name}")
+    (out / "build-manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+    print(out, info["sha256_out"])
     return manifest
 
 if __name__ == "__main__":
-    build()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("output", type=Path, help="new directory; existing builds are never overwritten")
+    build(parser.parse_args().output)

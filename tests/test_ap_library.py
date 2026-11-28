@@ -1,5 +1,7 @@
 """Offline checks for the AP-only storage profile; no camera access."""
+import ctypes
 import json
+import tempfile
 import struct
 import sys
 from pathlib import Path
@@ -17,10 +19,12 @@ class Harness(base.ApUnicornHarness):
         if mu.reg_read(reg.UC_ARM64_REG_X8) == 113:
             mu.mem_write(mu.reg_read(reg.UC_ARM64_REG_X1), struct.pack('<qq', self.seconds, 0))
             mu.reg_write(reg.UC_ARM64_REG_X0, 0)
-        elif (getattr(self, 'reject_index', False) and mu.reg_read(reg.UC_ARM64_REG_X8) == 56
-              and mu.reg_read(reg.UC_ARM64_REG_X2) & 3
+        elif (mu.reg_read(reg.UC_ARM64_REG_X8) == 56 and mu.reg_read(reg.UC_ARM64_REG_X2) & 3
               and self._read_cstr(mu.reg_read(reg.UC_ARM64_REG_X1)).endswith(('IDX0.BIN', 'IDX1.BIN'))):
-            mu.reg_write(reg.UC_ARM64_REG_X0, (-5) & 0xffffffffffffffff)
+            self.index_writes = getattr(self, 'index_writes', 0) + 1
+            if getattr(self, 'reject_index', False) or self.index_writes == getattr(self, 'reject_write_number', 0):
+                mu.reg_write(reg.UC_ARM64_REG_X0, (-5) & 0xffffffffffffffff)
+            else: super()._on_svc(mu, num, data)
         else: super()._on_svc(mu, num, data)
 
     def _on_code(self, mu, addr, size, data):
@@ -47,8 +51,7 @@ class Harness(base.ApUnicornHarness):
         self.call('__job_method', obj)
 
 
-def test_image():
-    out = ROOT/'output/a9m3-ap-library'
+def test_image(out):
     raw = (out/'lib/appFw.so').read_bytes()
     sound = (ROOT/'output/a9m3-custom-sounds/lib/appFw.so').read_bytes()
     info = json.loads((out/'build-manifest.json').read_text())
@@ -115,7 +118,44 @@ def run(bias):
     assert h.submit(base.REQ_BOOT_RESTORE) == h.submit(base.REQ_PREVIEW) == h.submit(base.REQ_COMMIT) == 0
     assert not h.rpc_log
 
+def check_saved_selection_delete(full, local, bias):
+    sample = base.m1.look_v2.encode(base.m1.make_valid_look(name='Saved'))
+    seed = base.ApUnicornHarness(*full, bias, {'01.json':sample})
+    assert seed.request(base.REQ_SCAN) == seed.request(base.REQ_IMPORT, 0) == seed.request(base.REQ_COMMIT, 0) == 0
+    def reopen(files):
+        h = Harness(*local, bias, {})
+        h.internal_fs = dict(files)
+        assert h.call('a9clut_ap_backend_init') == 0
+        return h
+    def snapshot(h):
+        assert h.call('a9clut_ap_get_snapshot', h.scratch) == 0
+        typ = base.m1.P4lSnapshot
+        return typ.from_buffer_copy(h.mu.mem_read(h.scratch, ctypes.sizeof(typ)))
+    saved = dict(seed.internal_fs)
+    for fail, result in ((1, -1412), (2, 0)):
+        h = reopen(saved)
+        before = snapshot(h)
+        assert (before.mask, before.committed_slot, before.pin_mask) == (1, 0, 1)
+        h.index_writes = 0
+        h.reject_write_number = fail
+        assert h.request(base.REQ_DELETE, 0, 0xffff) == result
+        assert h.index_writes == 1 and not h.rpc_log
+        checked = reopen(h.internal_fs)
+        after = snapshot(checked)
+        if fail == 1:
+            assert bytes(after) == bytes(before)
+            assert checked.internal_fs['/setting/clut/looks/L00.JSON'] == sample
+        else:
+            assert (after.mask, after.committed_slot, after.pin_mask) == (0, 16, 0)
+            assert after.generation == before.generation + 1
+            assert '/setting/clut/looks/L00.JSON' not in checked.internal_fs
+
 if __name__ == '__main__':
-    test_image()
-    for base_addr in (0x10000000,0x40000000): run(base_addr)
+    test_image(Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT/'output/a9m3-ap-library')
+    with tempfile.TemporaryDirectory() as tmp:
+        full = base.parse_ap_elf(base.build_ap_m3_elf(Path(tmp)))
+        local = base.parse_ap_elf(b.CLUT_DIR/'ap/a9clut_library.elf')
+        for base_addr in (0x10000000,0x40000000):
+            run(base_addr)
+            check_saved_selection_delete(full, local, base_addr)
     print('PASS: final AP hooks and relocation addends; two-base storage replay, CP isolation, cancellation, late callbacks and scheduling failures')
