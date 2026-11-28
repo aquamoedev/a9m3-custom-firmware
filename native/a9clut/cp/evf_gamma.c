@@ -28,6 +28,19 @@ static void read_pair(a9evf_direct_pair *p, const uint8_t *w) {
     cache_copy(p->block,w+BLOCK,sizeof(p->block));
     cache_copy(p->meta,w+META,sizeof(p->meta));
 }
+/* Ordinary cm=0 direct outputs observed at both factory record reads.
+ * Row/column identify the record, not the user's Creative Look. */
+static int ordinary_direct_source(const a9evf_direct_pair *p, const uint8_t *observed) {
+    const uint8_t *work=p->block+(WORK-BLOCK);
+    uint32_t row=look_gamma_word(work+0x10);
+    if ((row!=0u && row!=10u) || work[0x18]!=6u || look_gamma_word(work+0x14)!=row ||
+        look_gamma_word(p->meta)!=row || look_gamma_word(p->meta+4)!=6u ||
+        look_gamma_word(p->meta+8)!=row) return 0;
+    uint32_t addr=row==0u ? 0x0109eee4u : 0x0109fea4u;
+    const uint8_t *table=(const uint8_t *)(uintptr_t)A9CLUT_CP_GAMMA_STOCK_TBL;
+    return (uintptr_t)observed==addr &&
+           look_gamma_word(table+4u*(row*A9CLUT_CP_GAMMA_COLS+6u))==addr;
+}
 static int same_pair(const a9evf_saved_slot *s, const uint8_t *w) {
     return w[READY]==1u && pair_equal(&s->pair,w);
 }
@@ -133,7 +146,8 @@ int a9evf_after_rebuild(a9evf_job *j) {
     s->owner=0;
     read_pair(&h->factory,w);
     if (j->recipe) {
-        if (!a9evf_direct_candidate(&s->pair,&h->factory,j->original,j->recipe,
+        if (!ordinary_direct_source(&h->factory,j->original) ||
+            !a9evf_direct_candidate(&s->pair,&h->factory,j->original,j->recipe,
                 A9EVF_DIRECT_RECORD_BYTES,(uint32_t)(uintptr_t)(w+WORK),A9EVF_DIRECT_REQUIRED)) return 0;
         if (__atomic_load_n(&h->epoch,__ATOMIC_ACQUIRE)!=j->epoch ||
             native_byte(ACTIVE)!=(j->dst^1u) || !points_to(active,active) ||

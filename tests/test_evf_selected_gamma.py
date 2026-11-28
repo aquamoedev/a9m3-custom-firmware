@@ -12,7 +12,8 @@ import tempfile
 from pathlib import Path
 from elftools.elf.elffile import ELFFile
 
-from factory_evf_rebuild import FactoryEvfRebuild, STOCK_RECORD, WORK
+from factory_evf_rebuild import FactoryEvfRebuild, RECORD_SIZE, STOCK_RECORDS, TABLE, WORK
+from factory_evf_st_row import produced_params
 from factory_evf_mode2 import FactoryEvfMode2
 import test_evf_gamma_reuse as native
 from test_photo_look_apply import APWithCP, ap, cp
@@ -44,7 +45,7 @@ def component_modules(directory):
 
 
 class Scenario:
-    def __init__(self, tmp, directory=None):
+    def __init__(self, c, a):
         files = {}
         for name, digest in native.LOOKS:
             raw = (native.ROOT/'build/a7m4-public-looks'/f'filters_fuji_{name}.json').read_bytes()
@@ -52,9 +53,7 @@ class Scenario:
             files[name+'.json'] = raw
         self.records = [bytes(json.loads(r)['parameters']['live']['gamma']['records'][0]) +
                         struct.pack('<I', 2) for r in files.values()]
-        c,a=(component_modules(directory) if directory else
-             (cp.inspect_elf(cp.build_cp_elf(tmp)),ap.parse_ap_elf(ap.build_ap_m3_elf(tmp))))
-        self.cp = cp.CpUnicornHarness(*c,synthetic_gamma=True)
+        self.cp = cp.CpUnicornHarness(*c,synthetic_gamma=False)
         self.ap = APWithCP(*a,0x10000000,files)
         self.ap.peer = self.cp
         self.cp.call(self.cp.syms['a9clut_cp_boot_init'])
@@ -71,10 +70,13 @@ class Scenario:
         self.vm.mu.mem_write(native.SLOTS[0]+native.GAMMA, initial.raw)
         self.vm.mu.mem_write(native.SLOTS[0]+native.META, meta.raw)
         self.job = self.cp.SCRATCH+0xb000
-        self.stock = self.factory.stock[STOCK_RECORD-native.BASE:STOCK_RECORD-native.BASE+576]
-        # The CP harness normally uses a synthetic table. Both emulators
-        # must see the very same record at the address returned by stock.
-        self.cp.mu.mem_write(STOCK_RECORD,self.stock)
+        self.stock_rows = {}
+        for (row, column), ptr in STOCK_RECORDS.items():
+            assert column==6
+            assert struct.unpack('<I',self.cp.mu.mem_read(TABLE+4*(7*row+column),4))==(ptr,)
+            self.stock_rows[row]=self.factory.stock[ptr-native.BASE:ptr-native.BASE+RECORD_SIZE]
+            assert self.cp.mu.mem_read(ptr,RECORD_SIZE)==self.stock_rows[row]
+        self.stock=self.stock_rows[0]
 
     def call(self, name, *args, **kwargs):
         return self.cp.call(self.cp.syms['a9evf_'+name],*args,**kwargs)
@@ -116,15 +118,22 @@ class Scenario:
 
     def refresh(self, look, action, *, eligible=True, dirty=False, during=None,
                 late=None, corrupt=None, publish=True, qualify=True, accept_rebuild=True,
-                damage_at_return=None):
+                damage_at_return=None, params_snapshot=None, row=0):
         vm=self.vm
         active=self.active()
         src,dst=native.SLOTS[active],native.SLOTS[active^1]
         presented=self.addressed_curve(src)
         vm.mu.mem_write(native.DIRTY,bytes([dirty]))
-        assert vm.run(0xB6E7EC,native.RETURN,native.PACKET)==native.RETURN
+        if params_snapshot is None:
+            assert row==0
+            assert vm.run(0xB6E7EC,native.RETURN,native.PACKET)==native.RETURN
+        else:
+            # Transfer the unmodified producer result between the emulators;
+            # do not run the neutral dummy packet over its cfg or dirty byte.
+            assert action==2 and not dirty and params_snapshot[0]==1
+            vm.mu.mem_write(native.PARAMS,params_snapshot)
         native_dirty=vm.read(native.PARAMS,1)[0]
-        assert native_dirty==int(dirty)
+        assert native_dirty==int(dirty or params_snapshot is not None)
         self.mirror()
         assert self.call('begin',int(eligible),self.job)==action
         if during is not None: during()
@@ -138,39 +147,41 @@ class Scenario:
                 self.call('observe',self.job,work,event,first,stack_words=(second,))
                 events.append((event, first, second))
             work,meta=self.factory.rebuild(active_bank=active,late_override=late,
-                                            observer=observe)
-            positive=[(1,STOCK_RECORD,0),(2,STOCK_RECORD,STOCK_RECORD),
-                      (3,STOCK_RECORD,0),(4,STOCK_RECORD,0)]
+                                            observer=observe,params_snapshot=params_snapshot)
+            ptr=STOCK_RECORDS[row,6]
+            stock=self.stock_rows[row]
+            positive=[(1,ptr,0),(2,ptr,ptr),(3,ptr,0),(4,ptr,0)]
             assert [e for e in events if e[0]!=5]==positive
             assert any(e[0]==5 for e in events)==(late is not None)
-            assert all(read.original_address==STOCK_RECORD for read in work.record_reads)
-            assert work.direct_y==struct.unpack_from('<129I',self.stock)
-            assert work.y==struct.unpack_from('<129I',late if late is not None else self.stock)
-            assert (meta.main_row,meta.column)==(0,6)
+            assert work.primary_record==ptr and all(read.original_address==ptr for read in work.record_reads)
+            assert work.direct_y==struct.unpack_from('<129I',stock)
+            assert work.y==struct.unpack_from('<129I',late if late is not None else stock)
+            assert (meta.main_row,meta.column,meta.reference_row)==(row,6,row)
             vm.mu.mem_write(dst+native.GAMMA,work.raw)
             vm.mu.mem_write(dst+native.META,meta.raw)
             original=vm.banks()
             self.mirror()
             if damage_at_return is not None:
                 assert not accept_rebuild
-                addr=dst+damage_at_return
-                before=bytes(self.cp.mu.mem_read(addr,1))
                 altered=bytearray(original[active^1])
-                altered[damage_at_return]^=1
-                self.cp.mu.mem_write(addr,bytes([altered[damage_at_return]]))
+                changes=((damage_at_return,1),) if isinstance(damage_at_return,int) else damage_at_return
+                for offset,mask in changes:
+                    altered[offset]^=mask
+                    self.cp.mu.mem_write(dst+offset,bytes([altered[offset]]))
                 assert not self.call('after_rebuild',self.job)
                 assert bytes(self.cp.mu.mem_read(dst,native.STRIDE))==altered
                 assert bytes(self.cp.mu.mem_read(src,native.STRIDE))==original[active]
                 # Repairing the snapshot after its callback ended cannot
                 # make this already rejected invocation eligible again.
-                self.cp.mu.mem_write(addr,before)
+                self.cp.mu.mem_write(dst,original[active^1])
             assert bool(self.call('after_rebuild',self.job))==accept_rebuild
             assert not self.call('after_rebuild',self.job)
             expected=list(original)
             if accept_rebuild and look is not None:
                 # Independent oracle: rebuild from the recipe with unmodified
                 # factory instructions; compare every byte of both banks.
-                derived,companion=self.factory.rebuild(self.records[look],active_bank=active)
+                derived,companion=self.factory.rebuild(self.records[look],active_bank=active,
+                                                       params_snapshot=params_snapshot)
                 bank=bytearray(expected[active^1])
                 bank[native.GAMMA:native.GAMMA+len(derived.raw)]=derived.raw
                 bank[native.META:native.META+len(companion.raw)]=companion.raw
@@ -221,9 +232,30 @@ class Scenario:
         return self.independent_output(dst)
 
 
+def exercise_rows(s):
+    params={row:produced_params(s.factory.stock,mode,1) for mode,row in ((1,0),(0,10))}
+    for row,look in ((10,None),(10,0),(0,1),(0,None),(10,1),(10,None)):
+        s.select(look)
+        _,meta=s.refresh(look,2,params_snapshot=params[row],row=row)
+        assert struct.unpack_from('<III',meta)==(row,6,row)
+        s.check_mode2(s.stock_rows[row] if look is None else s.records[look])
+    # Neither a single bad selector nor mutually consistent metadata for the
+    # other row may authorize a rewrite of the actual row-10 source.
+    s.select(0)
+    for damage in (WORK+0x10,WORK+0x14,WORK+0x18,native.META,native.META+4,native.META+8,
+                   tuple((off,10) for off in (WORK+0x10,WORK+0x14,native.META,native.META+8))):
+        s.refresh(0,2,params_snapshot=params[10],row=10,damage_at_return=damage,
+                  accept_rebuild=False,qualify=False)
+        s.check_mode2(s.stock_rows[10])
+    print('[PASS] Both native cm=0 EVF rows: select, switch and Off; seven mismatched selections preserve stock')
+
+
 def main(directory=None):
     with tempfile.TemporaryDirectory() as td:
-        s=Scenario(Path(td),directory)
+        modules=(component_modules(directory) if directory else
+                 (cp.inspect_elf(cp.build_cp_elf(Path(td))),ap.parse_ap_elf(ap.build_ap_m3_elf(Path(td)))))
+        exercise_rows(Scenario(*modules))
+        s=Scenario(*modules)
         s.refresh(None,2)
         s.select(0)
         a=s.refresh(0,2)

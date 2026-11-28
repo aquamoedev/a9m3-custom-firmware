@@ -33,6 +33,8 @@ TABLE, STOCK_RECORD, TEST_RECORD = 0x13B94A8, 0x109EEE4, 0x04101000
 RECORD_READS = {0x482F70: (1, arm.UC_ARM_REG_R6), 0x4839BA: (2, arm.UC_ARM_REG_R4)}
 CALLBACK_SLOT, CALLBACK = 0x0205E470, 0x48371C
 PARAMS, ACTIVE, OVERRIDE = 0x020592B0, 0x0205BFAC, 0x01AB8504
+PARAMS_SIZE = 0x70  # through the Gamma cfg; next LV parameter block starts at +0x70
+STOCK_RECORDS = {(0, 6): STOCK_RECORD, (10, 6): 0x109FEA4}
 SLOTS, STRIDE = (0x02059FF0, 0x0205AA84), 0xA94
 READY, META, GAMMA, WORK = 0x120, 0x18, 0x1AC, 0x1B0
 X, DIVISIONS, Y = 0x28, 0x22C, 0x25C  # offsets from work, not W
@@ -125,7 +127,7 @@ class FactoryEvfRebuild:
             raise ValueError("expected the original A9M3 4.00 CP image")
 
     def rebuild(self, record=None, *, active_bank=0, late_override=None, record_resolver=None,
-                observer=None):
+                observer=None, params_snapshot=None, record_replacement=None):
         """Return (GammaWork, GammaCompanion) at the pre-ready boundary.
 
         record_resolver(phase, work, original) receives a phase number, the
@@ -135,10 +137,24 @@ class FactoryEvfRebuild:
         companion fields. Both lookups use the unmodified factory table and
         row numbers. The replacement lives in a phase-local emulation page.
 
-        Passing record is shorthand for selecting that record in both
-        phases; it cannot be combined with record_resolver. late_override
+        params_snapshot is a PARAMS_SIZE-byte block starting at PARAMS, e.g.
+        factory_evf_st_row.produced_params(self.stock, mode, state). The native
+        dirty byte must be 1. This fixture admits stock lookups at row 0/6 or
+        row 10/6; record_reads preserves both original addresses even when
+        replacements are used. None retains the neutral row 0/6 fixture.
+
+        Passing record (or its keyword alias record_replacement) selects that
+        record in both phases; it cannot be combined with record_resolver. late_override
         contributes only Y and divisions, leaving X and companion fields alone.
         """
+        if params_snapshot is not None:
+            params_snapshot = bytes(params_snapshot)
+            if len(params_snapshot) != PARAMS_SIZE or params_snapshot[0] != 1:
+                raise ValueError("expected a 0x70-byte PARAMS snapshot with native dirty byte 1")
+        if record_replacement is not None:
+            if record is not None:
+                raise ValueError("record and record_replacement are aliases")
+            record = record_replacement
         if observer is not None and (record is not None or record_resolver is not None):
             raise ValueError("observe the stock callback without substituting an input")
         if active_bank not in (0, 1):
@@ -158,13 +174,18 @@ class FactoryEvfRebuild:
             mu.mem_write(addr, struct.pack("<I", value))
 
         executable = {page for a, b in CODE for page in range(a & -PAGE, b, PAGE)}
-        data = {0x109E000, 0x109F000, TABLE & -PAGE}
+        admitted = STOCK_RECORDS if params_snapshot is not None else {(0, 6): STOCK_RECORD}
+        table_size = max(row * 7 + col + 1 for row, col in admitted) * 4
+        data = {0x109E000, TABLE & -PAGE}  # row selector tables and record pointer table
+        for ptr in admitted.values():
+            data.update(range(ptr & -PAGE, ptr + RECORD_SIZE, PAGE))
         for page in executable | data:
             mu.mem_map(page, PAGE)
             mu.mem_write(page, self.stock[page - BASE:page - BASE + PAGE])
-        table_row = read(TABLE, 7 * 4)
-        if struct.unpack_from("<I", table_row, 0x18)[0] != STOCK_RECORD:
-            raise AssertionError("unexpected factory row 0 / col 6")
+        table_rows = read(TABLE, table_size)
+        for (row, col), ptr in admitted.items():
+            if struct.unpack_from("<I", table_rows, 4 * (row * 7 + col))[0] != ptr:
+                raise AssertionError(f"unexpected factory pointer for row {row} / col {col}")
         for addr, size in (
             (0x02059000, 3 * PAGE), (0x0204F000, 3 * PAGE), (0x0205E000, PAGE),
             (0x01AB8000, PAGE), (0x01BD4000, PAGE), (0x01B76000, PAGE),
@@ -174,7 +195,7 @@ class FactoryEvfRebuild:
         for page in executable | data:
             mu.mem_protect(page, PAGE, uc.UC_PROT_READ
                            | (uc.UC_PROT_EXEC if page in executable else 0))
-        mu.mem_write(PARAMS, b"\1")  # take rebuild; neutral cfg otherwise zero
+        mu.mem_write(PARAMS, b"\1" if params_snapshot is None else params_snapshot)
         mu.mem_write(ACTIVE, bytes([active_bank]))
         word(CALLBACK_SLOT, CALLBACK | 1)
         if override is not None:
@@ -198,8 +219,11 @@ class FactoryEvfRebuild:
 
         def select(phase, reg):
             original = mu.reg_read(reg)
-            if original != STOCK_RECORD or phase != len(record_reads) + 1:
-                raise AssertionError("unexpected factory record read")
+            row = struct.unpack("<I", read(work + 0x10, 4))[0]
+            col = read(work + 0x18, 1)[0]
+            if (admitted.get((row, col)) != original or phase != len(record_reads) + 1
+                    or (phase == 2 and original != record_reads[0].original_address)):
+                raise AssertionError(f"unexpected factory record read {phase}: {row}/{col} -> {original:#x}")
             replacement = (record_resolver(phase, work, read(original, RECORD_SIZE))
                            if record_resolver is not None else record)
             selected = original
@@ -259,8 +283,8 @@ class FactoryEvfRebuild:
         if (mu.reg_read(arm.UC_ARM_REG_PC) != STOP
                 or visits != {"direct": 129, "override": 129 if override else 0}
                 or len(record_reads) != 2 or source != record_reads[0].selected_address
-                or direct_y is None or read(TABLE, len(table_row)) != table_row):
-            raise AssertionError(f"did not complete the requested neutral Gamma path: {visits}")
+                or direct_y is None or read(TABLE, table_size) != table_rows):
+            raise AssertionError(f"did not complete the requested direct Gamma path: {visits}")
         if (read(ACTIVE, 1) != bytes([active_bank]) or read(slot + READY, 1) != b"\0"
                 or read(other, STRIDE) != bytes([0x5A]) * STRIDE
                 or any(read(addr, 4) != value for addr, value in guards)):
