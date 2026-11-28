@@ -16,6 +16,43 @@ void a9clut_hook_capture_cmd(void *a0, void *a1) {
     clut_orig_capture_cmd(a0, a1);
 }
 
+#ifndef A9CLUT_LIBRARY_ONLY
+#include "photo_look_packet.h"
+
+extern void clut_orig_still_batch_entry(void *settings, void *result);
+static uint32_t word_le(const uint8_t *p) {
+    return (uint32_t)p[0] | (uint32_t)p[1]<<8 | (uint32_t)p[2]<<16 | (uint32_t)p[3]<<24;
+}
+
+/* Only enter_rec_still_mode_proc owns this 0xd88-byte settings object.
+ * Other modes call the original wrapper directly. Borrow eight scalar bytes
+ * until its synchronous copy, without altering native style or lookup tables. */
+__attribute__((retain)) void a9clut_enter_still_settings(void *settings, void *result) {
+    static const int8_t lo[8] = {-9,-9,-9,0,-9,0,1,0}, hi[8] = {9,9,9,9,9,9,5,9};
+    uint8_t *p = settings, saved[8];
+    a9clut_frame_look look;
+    if (!p || word_le(p+0xf0) == 0x10u || word_le(p+0xf4) != 0u ||
+        !a9clut_ap_frame_look(&look)) goto unmodified;
+    int uses_table = word_le(p+0x728) == 1u && (p[0x82c] & 1u);
+    uint32_t idx = uses_table ? word_le(p+0x830) : 0;
+    if (uses_table && idx > 21u) goto unmodified;
+    unsigned first = uses_table && idx < 6u ? 1u : 0u;
+    for (unsigned i=first; i<8u; ++i) {
+        int orig = lo[i] < 0 ? (int)(int8_t)p[0x6a4+i] : (int)p[0x6a4+i];
+        if (look.values[i]<lo[i] || look.values[i]>hi[i] || orig<lo[i] || orig>hi[i]) goto unmodified;
+    }
+    for (unsigned i=first; i<8u; ++i) {
+        saved[i] = p[0x6a4+i];
+        p[0x6a4+i] = (uint8_t)look.values[i];
+    }
+    clut_orig_still_batch_entry(settings, result);
+    for (unsigned i=first; i<8u; ++i) p[0x6a4+i] = saved[i];
+    return;
+unmodified:
+    clut_orig_still_batch_entry(settings, result);
+}
+#endif
+
 void a9clut_hook_power_resume(void) {
     /* No storage, private transport, or job scheduling in the stock startup
      * thread. An explicit menu operation initializes/resumes the library. */

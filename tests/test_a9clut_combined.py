@@ -129,8 +129,9 @@ def audit_appfw(manifest: dict) -> None:
 
     syms = manifest["appFw"]["symbols"]
     check_bl(0x223EB14, syms["clut_menu_route"])
-    check_bl(0x32C9994, syms["clut_leaf_402f"])
-    check_bl(0x32C79D4, syms["clut_capture_cmd"])
+    check_bl(0x31C9590, syms["clut_enter_still"])
+    check_bl(0x32C9994, "0x3332244")  # shared live wrapper remains factory
+    check_bl(0x32C79D4, "0x3325BF0")  # shared mode-entry wrapper remains factory
     check_bl(0x1EC4598, syms["clut_c6_pres"])
     check_bl(0x1EC4F34, syms["clut_c7_pres"])
 

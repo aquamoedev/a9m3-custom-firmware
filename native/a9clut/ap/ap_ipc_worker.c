@@ -33,8 +33,8 @@ static inline void ap_unlock(void) {
     __atomic_store_n(&g_a9clut_ap.lock, 0u, __ATOMIC_RELEASE);
 }
 
-/* Take a consistent copy without waiting or performing I/O. The offline
- * packet test consumes this snapshot; no stock camera hook calls it. */
+/* Take a consistent copy without waiting or performing I/O. The
+ * ordinary still-mode entry may consume it; it is not a per-exposure callback. */
 int a9clut_ap_frame_look(a9clut_frame_look *out) {
     uint32_t expected = 0;
     if (!out || !__atomic_compare_exchange_n(&g_a9clut_ap.lock, &expected, 1u, 0,

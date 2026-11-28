@@ -57,7 +57,7 @@ def test_image(out):
     info = json.loads((out/'build-manifest.json').read_text())
     assert info['cp_image'] is None and not info['live_lut']
     # Compare final bytes with the pre-LUT AP, including the dynamic relocation addends.
-    for va in (0x32C9994, 0x32C79D4, 0x1903C84, 0x1F60FBC, 0x1F61A4C, 0x1F61B94, 0x1EC4598, 0x1EC4F34):
+    for va in (0x31C9590, 0x32C9994, 0x32C79D4, 0x1903C84, 0x1F60FBC, 0x1F61A4C, 0x1F61B94, 0x1EC4598, 0x1EC4F34):
         assert raw[va:va+4] == sound[va:va+4], hex(va)
     slots = (0x5494AA8, 0x5459268, 0x5435C60, 0x5435CC8)
     def values(img):

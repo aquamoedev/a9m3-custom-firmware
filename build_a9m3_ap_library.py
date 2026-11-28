@@ -16,7 +16,7 @@ def build(out: Path):
         raise ValueError("unexpected private CP transport in local library")
     info = b.patch_appfw_combined(csnd, sound_syms, clut, syms, out / "lib/appFw.so", library_only=True)
     # Common patcher lists these symbols even if the corresponding hooks were omitted.
-    for key in ("clut_power_on", "clut_snd_init", "clut_leaf_402f", "clut_capture_cmd",
+    for key in ("clut_power_on", "clut_snd_init",
                 "clut_c6_dispatch", "clut_c7_dispatch", "clut_c6_pres", "clut_c7_pres"):
         info["symbols"].pop(key)
     resources = {}

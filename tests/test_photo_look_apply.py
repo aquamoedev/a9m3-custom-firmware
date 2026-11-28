@@ -6,6 +6,7 @@ This does not simulate the two native Creative Look packet builders or the ISP.
 """
 from pathlib import Path
 import ctypes
+import hashlib
 import _ctypes
 from contextlib import ExitStack
 import struct
@@ -57,6 +58,80 @@ class APWithCP(ap.ApUnicornHarness):
             self.pause_after_op = None
             mu.emu_stop()  # reply in AP memory; transport has not returned yet
 
+
+def exercise_still_entry(host, effective):
+    """Observe the actual compiled wrapper during its borrowed native call."""
+    pos = host.bias + 0x32c79ac
+    host.mu.mem_map(pos & ~0xfff,0x1000)
+    host.mu.mem_write(pos,bytes.fromhex('c0035fd6'))
+    addr, status = host.scratch+0x18000, host.scratch+0x19000
+    state = host.call('a9clut_ap_get_state')
+    # Sol/IDA identified the complete direct/table paths in this original
+    # 0x200-byte slice. Execute the actual STRB instructions in a second VM.
+    stock = ap.ROOT.parent/'unpacked/a9m3_fw/firmware.tar_unpacked/0700_part_image/dev/nflasha15_unpacked/lib/appFw.so'
+    entry,end,assertion = 0x3327078,0x33270ec,0x3327278
+    with stock.open('rb') as f:
+        assert hashlib.file_digest(f,'sha256').hexdigest()=='81a40044a4a2f5ec498a3666d0ba4c1a9256d9ec9fa4cceb08227e42ea6d211d'
+        f.seek(entry); code=f.read(0x200)
+    vm=ap.uc.Uc(ap.uc.UC_ARCH_ARM64,ap.uc.UC_MODE_ARM)
+    vm.mem_map(entry & ~0xfff,0x1000);vm.mem_write(entry,code)
+    src, packet=0x100000,0x104100
+    vm.mem_map(src,0x6000)
+    blank=bytes([0x56])*0xa50
+    offsets=(0x1d4,0x6e4,0x6f0,0x6fc,0x1e0,0x1ec,0x708,0x714)
+    vm.hook_add(ap.uc.UC_HOOK_CODE,lambda m,*_:m.emu_stop(),begin=assertion,end=assertion)
+    seen=[]
+    def original(mu, pc, size, data):
+        assert (mu.reg_read(ap.A64.UC_ARM64_REG_X0),mu.reg_read(ap.A64.UC_ARM64_REG_X1)) == (addr,status)
+        borrowed=bytes(mu.mem_read(addr,0xd88))
+        vm.mem_write(src,borrowed);vm.mem_write(packet,blank)
+        vm.reg_write(ap.A64.UC_ARM64_REG_X19,src)
+        vm.reg_write(ap.A64.UC_ARM64_REG_X29,packet-0xb0)
+        vm.reg_write(ap.A64.UC_ARM64_REG_SP,packet-0x170)
+        vm.emu_start(entry,end,count=64)
+        seen.append((borrowed,vm.reg_read(ap.A64.UC_ARM64_REG_PC),bytes(vm.mem_read(packet,len(blank)))))
+        mu.mem_write(status,struct.pack('<I',0x87654321))
+    host.mu.hook_add(ap.uc.UC_HOOK_CODE,original,begin=pos,end=pos)
+    def run(first=0,style=0,mode=0,flag=0,idx=0,checks='all',invalid=False,locked=False):
+        settings=bytearray([0xa7])*0xd88
+        struct.pack_into('<II',settings,0xf0,first,style)
+        struct.pack_into('<I',settings,0x728,mode)
+        settings[0x82c]=flag
+        struct.pack_into('<I',settings,0x830,idx)
+        settings[0x6a4:0x6ac]=struct.pack('<8b',-3,1,0,2,-1,3,0 if invalid else 2,1)
+        settings[0x95c:0x968:2] = bytes([13,14,15,16,17,18])  # distinguish direct and table values
+        expected=settings.copy()
+        if checks != 'none':
+            start=int(checks=='table')
+            expected[0x6a4+start:0x6ac]=struct.pack('<8b',*effective)[start:]
+        host.mu.mem_write(addr,bytes(settings));host.mu.mem_write(status,bytes(4))
+        count=(len(host.rpc_log),len(host.registered_jobs),dict(host.internal_fs))
+        if locked: host.mu.mem_write(state+4,struct.pack('<I',1))
+        try: host.call('a9clut_enter_still_settings',addr,status)
+        finally:
+            if locked: host.mu.mem_write(state+4,bytes(4))
+        wanted=bytearray(blank)
+        destination=end
+        if mode==1 and flag&1 and idx>21:
+            destination=assertion  # the input is native-invalid; stop before the factory assertion
+        else:
+            for i,offset in enumerate(offsets):
+                wanted[offset]=expected[0x6a4+i]
+            if mode==1 and flag&1 and idx<6: wanted[offsets[0]]=settings[0x95c+2*idx]
+        assert seen == [(expected,destination,wanted)] and host.mu.mem_read(addr,len(settings)) == settings
+        seen.clear()
+        assert bytes(host.mu.mem_read(status,4)) == struct.pack('<I',0x87654321)
+        assert (len(host.rpc_log),len(host.registered_jobs),host.internal_fs)==count
+        return bytes(expected)
+    run()
+    for idx in (0,5): run(mode=1,flag=3,idx=idx,checks='table')
+    for idx in (6,21): run(mode=1,flag=1,idx=idx)
+    run(mode=1,flag=1,idx=22,checks='none')
+    run(mode=1,flag=2,idx=0xffffffff)
+    run(first=16,checks='none');run(style=4,checks='none')
+    run(invalid=True,checks='none');run(locked=True,checks='none')
+    print('[PASS] ordinary still-mode wrapper: whole object restored; actual stock packing instructions, table/direct/fallback/assert boundaries; no extra transport')
+    return run
 
 def exercise_all_slots(ap_elf, cp_elf):
     docs = [ap.m1.make_valid_look(uid=f'12345678-1234-4234-8234-{i:012x}',
@@ -223,6 +298,7 @@ def main():
         look = read_look()
         expected_adj = (2,-9,9,0,-2,9,1,0)
         assert struct.unpack('<QII8h', look) == (gen, bank, marker, *expected_adj)
+        verify_still = exercise_still_entry(host,expected_adj)
         cmds = (0x402f,0x4030,0x40f3,0x40f4,0x40f5,0x4031,0x4032,0x40f6,0x40f7)
         def packet(style, live):
             n = 108 if live else 0xa50
@@ -422,6 +498,7 @@ def main():
         assert request(ap.REQ_PREVIEW, 1) < 0, 'wrong marker accepted as active'
         assert host.rpc_log == [cp.OP_SELECT], 'uncertain SELECT retried as an upload'
         assert read_look() is None
+        verify_still(checks='none')  # unconfirmed peer cannot supply settings
         del host.bad_identity_op
         # A peer activation can succeed even if saving the new selection fails.
         assert request(ap.REQ_OFF, 16) == 0

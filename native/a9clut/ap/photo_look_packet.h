@@ -10,6 +10,8 @@ typedef struct {
 } a9clut_frame_look;
 _Static_assert(sizeof(a9clut_frame_look) == 32, "look snapshot layout");
 
+int a9clut_ap_frame_look(a9clut_frame_look *out);
+
 /* Both layouts are offline fixtures. Capture is one stock 0xA50 object;
  * live is a transcript of nine discrete sends, NOT a 108-byte wire packet.
  * Caller owns all records and a current-session look. A complete transcript

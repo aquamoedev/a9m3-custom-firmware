@@ -559,9 +559,6 @@ def patch_appfw_combined(
         # a9csnd scr7001_1005 cursor-hover preview (untouched)
         (0x22413FC, csnd_syms["a9_tramp_1005_cursor"],   True),
         (0x224142C, csnd_syms["a9_tramp_1005_cursor"],   True),
-        # a9clut Color Leaf 0x402F & Capture setup sole BL callsites
-        (0x32C9994, clut_syms["a9clut_tramp_leaf_402f"], True),
-        (0x32C79D4, clut_syms["a9clut_tramp_capture_cmd"], True),
         # PCM process_event callers -> clean power-off / standby quiesce
         (0x1903C84, clut_syms["a9clut_tramp_pcm_event"], True),
         (0x1F60FBC, clut_syms["a9clut_tramp_pcm_event"], True),
@@ -583,9 +580,15 @@ def patch_appfw_combined(
     ]
     if library_only:
         # Preserve the stock color, capture, PCM and Creative Look paths.
-        omit = {0x32C9994, 0x32C79D4, 0x1903C84, 0x1F60FBC, 0x1F61A4C,
+        omit = {0x1903C84, 0x1F60FBC, 0x1F61A4C,
                 0x1F61B94, 0x1EC4598, 0x1EC4F34}
         text_hooks = [h for h in text_hooks if h[0] not in omit]
+    if not library_only:
+        # Only ordinary still-mode entry owns this source object. Playback and
+        # movie also use the lower-level batch and must keep their original BL.
+        if stock[0x31C9590:0x31C9594] != bytes.fromhex("07 f9 03 94"):
+            raise ValueError("unexpected factory still-mode settings call")
+        text_hooks.append((0x31C9590, clut_syms["a9clut_enter_still_settings"], True))
     for site, target, is_bl in text_hooks:
         out[site:site + 4] = encode_arm64_b(site, target, is_bl)
 
@@ -777,8 +780,7 @@ def patch_appfw_combined(
             "clut_c7_dispatch":    hex(clut_syms["a9clut_tramp_c7_dispatch"]),
             "clut_c6_pres":        hex(clut_syms["a9clut_tramp_c6_pres"]),
             "clut_c7_pres":        hex(clut_syms["a9clut_tramp_c7_pres"]),
-            "clut_leaf_402f":      hex(clut_syms["a9clut_tramp_leaf_402f"]),
-            "clut_capture_cmd":    hex(clut_syms["a9clut_tramp_capture_cmd"]),
+            **({} if library_only else {"clut_enter_still": hex(clut_syms["a9clut_enter_still_settings"])}),
             "clut_power_on":       hex(clut_syms["a9clut_tramp_power_on"]),
             "clut_snd_init":       hex(clut_syms["a9clut_tramp_snd_init"]),
         },

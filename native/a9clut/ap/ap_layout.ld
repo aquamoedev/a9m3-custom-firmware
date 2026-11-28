@@ -145,6 +145,7 @@ clut_fsys_close              = 0x0345596c;
 clut_native_media_get        = 0x02848fe4;
 clut_exec_infra_cmd          = 0x033258d0;
 clut_orig_leaf_402f          = 0x03332244;
+clut_orig_still_batch_entry  = 0x032c79ac;
 clut_orig_capture_cmd        = 0x03325bf0;
 
 clut_orig_t1_insert          = 0x01d4a0ec;
