@@ -105,7 +105,12 @@ def run(elf,bias):
         assert h.labels[-1]=='Contrast: +2' and h.mu.mem_read(widget+0x33c,4)==struct.pack('<I',expected)
         assert h.mu.mem_read(widget+0x30,4)==struct.pack('<I',0x0200ab50)
     h.detail(RIGHT)  # first scalar +1
-    h.detail(UP);h.detail(LEFT)  # stored-only LUT strength 100 -> 90
+    h.detail(UP)
+    for _ in range(5): h.detail(LEFT)  # 100 -> 50%, while the editor still shows its full target
+    h.call('a9clut_hook_c7_pres_update',h.presenter)
+    assert h.labels[-1]=='Adjustment strength: 50%'
+    h.detail(DOWN);h.call('a9clut_hook_c7_pres_update',h.presenter)
+    assert h.labels[-1]=='Contrast: +3'
     assert len(h.registered_jobs)==n and h.internal_fs==old_files and h.values() is None
     h.detail(OK)
     assert h.word(0)==1 and h.word(124)==3
@@ -116,7 +121,7 @@ def run(elf,bias):
     assert h.forwarded[-1]==0x030abcde and len(h.registered_jobs)==calls and h.word(124)==3
     h.paint();assert h.labels[-1]=='Saving...'
     h.finish(); assert h.word(124)==4 and h.labels[-1]=='Saved. MENU: back'
-    effective=(3,*DEFAULTS[1:])
+    effective=(2,-2,2,1,-1,5,3,2)
     assert h.values()==effective and h.key(MENU)==1 and h.word(0)==0
     actual=replay.exercise_still_entry(h,effective)
     saved=dict(h.internal_fs)
@@ -127,7 +132,7 @@ def run(elf,bias):
     cold.cap()
     cold.finish()
     assert cold.word(12)==0 and cold.values()==effective
-    assert struct.unpack('<8hHH',cold.mu.mem_read(cold.ui+20,20))==(1,0,0,0,0,0,0,0,90,0)
+    assert struct.unpack('<8hHH',cold.mu.mem_read(cold.ui+20,20))==(1,0,0,0,0,0,0,0,50,0)
     cold.assert_read_only(saved)
     n=len(cold.registered_jobs);cold.key(UP);cold.key(MENU)
     assert cold.internal_fs==saved and cold.values()==effective and len(cold.registered_jobs)==n
@@ -151,7 +156,7 @@ def run(elf,bias):
     h.finish();assert h.word(124)==4 and h.values() is None
     actual(checks='none')
     assert not cold.rpc_log and not h.rpc_log
-    print(f'[PASS] {bias:#x}: real menu -> eight native controls; strength stored only; factory formatter, cold restore, cancel, stale slot and Off')
+    print(f'[PASS] {bias:#x}: menu at 50%, unsmoothed editor, factory formatter, cold restore, cancel, stale slot and Off')
 
 def original_json(elf,path):
     raw=path.read_bytes()
@@ -162,8 +167,35 @@ def original_json(elf,path):
     h.call('a9clut_ui_open_selector');h.key(DOWN);h.key(OK);h.finish()
     assert h.word(124)==4 and h.values()==values
     assert h.internal_fs['/setting/clut/looks/L00.JSON']==raw
-    replay.exercise_still_entry(h,values)
-    print(f'[PASS] Original {path.name}: eight authored defaults in the factory still-mode records',values)
+    # Match the formatter, not just the RAM values, at each saved strength.
+    # ACROS's authored values are exactly ST; add edits in both directions
+    # and beyond native limits to distinguish edit order and signed ties.
+    expected=list(values)
+    format_still=replay.exercise_still_entry(h,expected)
+    limits=((-9,9),(-9,9),(-9,9),(0,9),(-9,9),(0,9),(1,5),(0,9))
+    reset=(0,0,0,0,0,4,3,1)
+    delta=(8,-7,6,7,-5,9,-8,8)
+    target=[min(hi,max(lo,v+d)) for v,d,(lo,hi) in zip(values,delta,limits,strict=True)]
+    for s in range(100,9,-10):
+        assert h.key(MENU)==1 and h.call('a9clut_ui_open_selector')==0
+        assert h.key(RIGHT)==1 and h.word(0)==2
+        if s==100:
+            for d in delta:
+                for _ in range(abs(d)): h.detail(RIGHT if d>0 else LEFT)
+                h.detail(DOWN)
+        else:
+            h.detail(UP);h.detail(LEFT)
+        h.detail(OK);h.finish()
+        assert h.word(124)==4
+        expected[:]=[]
+        for a,b in zip(reset,target,strict=True):
+            n=a*(100-s)+b*s
+            q,r=divmod(abs(n),100)
+            expected.append((q+(r>=50))*(1 if n>=0 else -1))
+        assert h.values()==tuple(expected)
+        format_still()
+    assert h.internal_fs['/setting/clut/looks/L00.JSON']==raw and not h.rpc_log
+    print(f'[PASS] Original {path.name}: factory records match eight authored defaults at 100%, and fixed-ST blending with edits at all ten strengths',values)
 
 if __name__=='__main__':
     parser=argparse.ArgumentParser(description=__doc__)

@@ -499,7 +499,7 @@ void a9clut_hook_c7_pres_update(void *presenter) {
         "Contrast", "Highlights", "Shadows", "Fade",
         "Saturation", "Sharpness", "Sharp. Range", "Clarity",
 #ifdef A9CLUT_NATIVE_SCALARS
-        "LUT strength (stored only)"
+        "Adjustment strength"
 #else
         "Effect Strength"
 #endif

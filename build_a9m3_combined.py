@@ -940,8 +940,8 @@ SCALAR_LABELS = {
     0xAB5E: ("照片原生微调", "Still Photo Adjustments"),
     0xAB5F: ("从配方保存八项原生微调；重新进入照片模式时用于 ST。", "Save eight adjustments from a look for ST on still-mode entry."),
     0xAB60: ("选择/微调色彩", "Select / Adjust Look"),
-    0xAB61: ("仅应用八项原生参数；LUT 曲线及强度不应用。", "Eight controls only. LUT curves and strength are not applied."),
-    0xAB66: ("LUT 强度（仅保存）", "LUT strength (stored only)"),
+    0xAB61: ("降低强度使八项参数接近出厂 ST；LUT 曲线不应用。", "Lower strength moves eight controls toward factory ST. LUT curves are not applied."),
+    0xAB66: ("微调强度", "Adjustment strength"),
 }
 def patch_uxc_bank(raw: bytes, is_zh: bool, *, native_scalars=False) -> bytes:
     if len(raw) < 16 or raw[:4] != b"uxc\x07":
@@ -973,7 +973,7 @@ def patch_uxc_bank(raw: bytes, is_zh: bool, *, native_scalars=False) -> bytes:
                 cn, english = SCALAR_LABELS[sid & 0xffff]
                 txt = cn if is_zh else english
                 if compact and not is_zh:
-                    txt = {0xab5f:"ST: still entry only.",0xab61:"8 controls; no LUT."}.get(sid & 0xffff,txt)
+                    txt = {0xab5f:"ST: still entry only.",0xab61:"ST controls; no LUT."}.get(sid & 0xffff,txt)
             data = struct.pack("<I", sid) + txt.encode("utf-8") + bytes(1)
             items.append((idx, data + bytes(-len(data) % 4)))
         return items

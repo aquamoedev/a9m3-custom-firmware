@@ -142,6 +142,12 @@ def exercise(raw, data):
             assert cp.OP_COMMIT in host.rpc_log
             status, bank, marker, gen = peer.send_rpc(cp.OP_STATUS,530)
             assert status == 0 and marker == 0xc0 + bank and gen
+            frame = host.scratch+0x6200
+            assert host.call('a9clut_ap_frame_look', frame)
+            names = ('contrast','highlights','shadows','fade','saturation','sharpness','sharpness_range','clarity')
+            scalar = tuple(blend(a,doc['defaults'][k],strength)
+                           for a,k in zip((0,0,0,0,0,4,3,1),names,strict=True))
+            assert struct.unpack('<QII8h',host.mu.mem_read(frame,32)) == (gen,bank,marker,*scalar)
             identities[strength] = (bank,gen)
             row = 52 + 2*bank
             table = peer.syms['a9clut_gamma_table'] + row*28

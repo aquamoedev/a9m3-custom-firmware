@@ -120,7 +120,8 @@ def package(out):
                  'bytes':img.stat().st_size,'sha256':sha(img),'base_sha256':BASE_SHA,
                  'appfw_sha256':manifest['appFw']['sha256_out'],'verified_uxc':len(banks),
                  'updated_uxc':sum(path in changed for path,_ in banks),'e2fsck_exit':0,
-                 'native_still_controls':native_scalars,'photo_lut':False,'viewfinder_lut':False,'cp_image':None,'lens_unlock':False,
+                 'native_still_controls':native_scalars,'native_scalar_strength':manifest.get('native_scalar_strength',False),
+                 'photo_lut':False,'viewfinder_lut':False,'cp_image':None,'lens_unlock':False,
                  'device_tested':False}
         pending=Path(d)/'partition.json'
         pending.write_text(json.dumps(payload,indent=2)+'\n',encoding='utf-8')

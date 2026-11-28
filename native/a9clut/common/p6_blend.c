@@ -127,6 +127,15 @@ void a9clut_compute_effective_adj(const int16_t defaults[8], const int16_t delta
     }
 }
 
+void a9clut_still_adj(const int16_t defaults[8], const p6_settings *settings,
+                      int16_t out_adj[8]) {
+    static const int16_t factory_st[8] = {0,0,0,0,0,4,3,1};
+    a9clut_compute_effective_adj(defaults, settings->delta, out_adj);
+    if (settings->strength != 100u)
+        for (unsigned i=0; i<8; ++i)
+            out_adj[i] = blend_i16(factory_st[i], out_adj[i], settings->strength);
+}
+
 /* Mix the fixed ST curve and authored curve at the authored knot locations.
  * At a shared knot only the strength blend is needed. Between ST knots keep
  * the fractional ordinate through the blend, rounding the output only once.

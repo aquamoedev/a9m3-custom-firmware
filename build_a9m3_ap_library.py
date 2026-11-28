@@ -26,7 +26,8 @@ def build(out: Path, *, native_scalars=False):
     if count != 68: raise ValueError(f"expected 68 language files, got {count}")
     manifest = {"target": "ILCE-9M3 4.00", "profile": ("AP native ST controls on still-mode entry + custom shutter sound" if native_scalars else
                 "AP library only: import/manage/delete + custom shutter sound"), "native_still_controls": native_scalars,
-                "cp_image": None, "live_lut": False, "lens_unlock": False, "uxc_sha256": resources, "appFw": info, "uxc_count": count}
+                "native_scalar_strength": native_scalars, "cp_image": None, "live_lut": False, "lens_unlock": False,
+                "uxc_sha256": resources, "appFw": info, "uxc_count": count}
     if hashlib.sha256((out / "lib/appFw.so").read_bytes()).hexdigest() != info["sha256_out"]:
         raise ValueError("AP readback mismatch")
     for name, digest in resources.items():

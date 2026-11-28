@@ -65,6 +65,9 @@ def test_image(out):
             fields=records(bank.read_bytes())
             assert fields[0x1e00ab50] == bytes((36,123,118,49,125)), bank.name  # placeholder v1
             assert any(token in fields[0x1e00ab61].decode() for token in ('不应用','not applied','no LUT'))
+            if info.get('native_scalar_strength'):
+                assert 'ST' in fields[0x1e00ab61].decode()
+                assert fields[0x1e00ab66].decode().strip('\0') in ('Adjustment strength','微调强度')
     # Compare final bytes with the pre-LUT AP, including the dynamic relocation addends.
     for va in (0x32C9994, 0x32C79D4, *(() if scalar else (0x31C9590,0x1903C84,0x1F60FBC,0x1F61A4C,0x1F61B94,0x1EC4598,0x1EC4F34))):
         assert raw[va:va+4] == sound[va:va+4], hex(va)

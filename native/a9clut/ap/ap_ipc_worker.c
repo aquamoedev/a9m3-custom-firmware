@@ -41,13 +41,14 @@ static uint32_t power_session(void) {
  * Publish only a verified saved slot; moving the cursor is not activation. */
 int a9clut_saved_still_values(int16_t out[8]) {
     uint32_t expected = 0;
-    if (!__atomic_compare_exchange_n(&g_a9clut_ap.lock, &expected, 1u, 0,
+    if (!out || !__atomic_compare_exchange_n(&g_a9clut_ap.lock, &expected, 1u, 0,
                                      __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) return 0;
     uint32_t slot = g_a9clut_ap.cached_committed_slot;
     int ready = g_a9clut_ap.initialized && g_a9clut_ap.metadata_valid &&
-        slot < P4L_SLOTS && (g_a9clut_ap.cached_mask & (1u << slot));
-    if (ready) a9clut_compute_effective_adj(g_a9clut_ap.cached_defaults[slot],
-                                           g_a9clut_ap.cached_settings[slot].delta, out);
+        slot < P4L_SLOTS && (g_a9clut_ap.cached_mask & (1u << slot)) &&
+        p6_settings_valid(&g_a9clut_ap.cached_settings[slot]);
+    if (ready) a9clut_still_adj(g_a9clut_ap.cached_defaults[slot],
+                               &g_a9clut_ap.cached_settings[slot], out);
     ap_unlock();
     return ready;
 }
@@ -533,7 +534,7 @@ static int32_t apply_slot(uint32_t slot, const p6_settings *st, int is_commit, u
         defs[i] = (int16_t)((uint16_t)compiled->envelope[off] | ((uint16_t)compiled->envelope[off + 1u] << 8));
     }
     int16_t eff_adj[8];
-    a9clut_compute_effective_adj(defs, eff_st.delta, eff_adj);
+    a9clut_still_adj(defs, &eff_st, eff_adj);
     clut_free(compiled);
 
     /* The CP already confirmed this activation. Track it even when updating

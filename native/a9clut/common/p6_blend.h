@@ -50,6 +50,12 @@ int32_t a9clut_p3_validate(const uint8_t *env, uint32_t env_bytes);
 void a9clut_compute_effective_adj(const int16_t defaults[8], const int16_t delta[8],
                                   int16_t out_adj[8]);
 
+/* Applied scalar values: blend from factory-reset A9M3 ST to the editor's
+ * clamped target. This is an A9M3 rule; the A7M4 P6 function body is unknown.
+ * settings must have passed p6_settings_valid (10..100 in steps of 10). */
+void a9clut_still_adj(const int16_t defaults[8], const p6_settings *settings,
+                      int16_t out_adj[8]);
+
 /* Materialize a validated P3 envelope into a CP-ready a9clut_bank_payload with
  * strength (10..100) interpolation against a complete ST reference. A NULL
  * reference is allowed only for 100%; other strengths return NOT_READY.
