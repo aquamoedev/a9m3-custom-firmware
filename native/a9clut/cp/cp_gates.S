@@ -146,6 +146,7 @@ a9clut_gate_blk13:
     pop     {r0-r4, pc}
 2:
     pop     {r0-r4, lr}
+    movs    r3, #0                  /* Native matrix mode 0 on declined private selector. */
 1:
     push    {r4, r5, r6, r7, lr}
     add     r7, sp, #0x0c

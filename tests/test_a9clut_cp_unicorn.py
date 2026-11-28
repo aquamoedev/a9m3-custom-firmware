@@ -84,7 +84,7 @@ def build_cp_elf(tmpdir: Path, *, st_source: Path | None = None, photo_tasks=Fal
         # The replay calls these directly; no firmware entry is redirected.
         entries = " ".join("a9photo_" + n for n in
                            ("configure", "take", "created", "bind_st", "lookup", "return",
-                            "write_cc1", "pqd_sources"))
+                            "write_cc1", "write_matrix", "pqd_sources"))
         source = layout.read_text(encoding="utf-8")
         layout = tmpdir / "photo_tasks.ld"
         layout.write_text(f"EXTERN({entries})\n" + source, encoding="utf-8")
@@ -273,6 +273,9 @@ class CpUnicornHarness:
                 mu.reg_write(A.UC_ARM_REG_LR, regs[7])
                 mu.reg_write(A.UC_ARM_REG_R0, 0x5555)
             elif name in ("stock_blk13", "stock_grid405"):
+                if name == "stock_blk13":
+                    self.matrix_args = tuple(mu.reg_read(reg) for reg in (
+                        A.UC_ARM_REG_R0, A.UC_ARM_REG_R1, A.UC_ARM_REG_R2, A.UC_ARM_REG_R3))
                 sp = mu.reg_read(A.UC_ARM_REG_SP)
                 regs = struct.unpack("<9I", mu.mem_read(sp, 36))
                 mu.reg_write(A.UC_ARM_REG_SP, sp + 36)
@@ -409,6 +412,17 @@ def main():
         for e in range(3):
             exp_mat.extend(m1.native_codec.expand_matrix(doc_grid["parameters"]["photo"]["matrices"]["values"][e][5], [1024, 2048, 1536]))
         assert got_mat == exp_mat, f"Block13 mismatch:\n{got_mat}\n{exp_mat}"
+        # Declined private selection uses a native mode; native selectors pass
+        # unchanged. The stand-in records args without writing an output.
+        h.mu.mem_write(blk_inn + 0x1A0, struct.pack('<3H', 65535, 2048, 1536))
+        for selector, native in ((0xC0,0), (0xFE,0), (5,5)):
+            before = bytes(range(58))
+            h.mu.mem_write(blk_out-2, before)
+            h.stock_fallthroughs.clear()
+            h.call(syms['a9clut_gate_blk13'], blk_out, 5, blk_ctx, selector)
+            assert h.stock_fallthroughs == ['stock_blk13']
+            assert h.matrix_args == (blk_out,5,blk_ctx,native)
+            assert bytes(h.mu.mem_read(blk_out-2,58)) == before
 
         # 7. Replay 405-Grid Producer Gate (0x245B78)
         fp_p = h.SCRATCH + 0x2700

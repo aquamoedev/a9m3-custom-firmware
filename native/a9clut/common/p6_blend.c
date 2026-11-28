@@ -29,6 +29,68 @@ static int8_t blend_i8_zero(int8_t cust_v, uint32_t s) {
     return (int8_t)v;
 }
 
+/* Production A7M4 input must expand as signed halfwords for all D in
+ * [1024,2048]. For a pair of terms the diagonal entry is D + p + q. */
+enum { MIN_PAIR_SUM = INT16_MIN - 1024, MAX_PAIR_SUM = INT16_MAX - 2048 };
+
+static int matrix_pair_valid(int32_t p, int32_t q) {
+    return p != INT16_MIN && q != INT16_MIN &&
+           p+q >= MIN_PAIR_SUM && p+q <= MAX_PAIR_SUM;
+}
+
+static int32_t matrix_inputs(const uint8_t *src, const int16_t *base) {
+    for (unsigned i = 0; i < 288; i += 2) {
+        if (!matrix_pair_valid(rd_i16(src+2*i), rd_i16(src+2*i+2)))
+            return A9CLUT_ST_FORMAT;
+        if (base && !matrix_pair_valid(base[i], base[i+1]))
+            return A9CLUT_ST_BAD_ARG;
+    }
+    return A9CLUT_ST_OK;
+}
+
+static void materialize_matrix(const uint8_t *src, const int16_t *base, uint16_t strength,
+                               int16_t dest[288], uint16_t domain[3][2]) {
+    for (unsigned c = 0; c < 3; ++c) {
+        domain[c][0] = 0;
+        domain[c][1] = UINT16_MAX;
+    }
+    for (unsigned i = 0; i < 288; i += 2) {
+        int32_t p = rd_i16(src+2*i), q = rd_i16(src+2*i+2);
+        if (base) {
+            p = blend_i16(base[i], (int16_t)p, strength);
+            q = blend_i16(base[i+1], (int16_t)q, strength);
+            /* The exact convex sum is in range. Crossing an integer boundary
+             * by one is only possible when both terms round a half away from
+             * zero at the limit. Resolve the second tie the other way. */
+            if (p+q > MAX_PAIR_SUM) --q;
+            else if (p+q < MIN_PAIR_SUM) ++q;
+        }
+        dest[i] = (int16_t)p;
+        dest[i+1] = (int16_t)q;
+        unsigned c = (i/2u) % 3u;
+        int32_t lo = INT16_MIN-p-q, hi = INT16_MAX-p-q;
+        if (lo > domain[c][0]) domain[c][0] = (uint16_t)lo;
+        if (hi < domain[c][1]) domain[c][1] = (uint16_t)hi;
+    }
+}
+
+int a9clut_expand_matrix(const a9clut_bank_payload *bp, uint32_t live, uint32_t group,
+                         const uint16_t d[3], int16_t out[27]) {
+    if (!bp || !d || !out || live > 1u || group >= 16u) return 0;
+    for (unsigned c = 0; c < 3; ++c)
+        if (d[c] < bp->matrix_domain[live][c][0] || d[c] > bp->matrix_domain[live][c][1])
+            return 0;
+    const int16_t *family = live ? bp->live_blk13 : bp->photo_blk13;
+    for (unsigned e = 0; e < 3; ++e) {
+        const int16_t *t = family + (e * 16u + group) * 6u;
+        int16_t *m = out + e * 9u;
+        m[0] = (int16_t)(d[0]+t[0]+t[1]); m[1] = -t[0]; m[2] = -t[1];
+        m[3] = -t[2]; m[4] = (int16_t)(d[1]+t[2]+t[3]); m[5] = -t[3];
+        m[6] = -t[4]; m[7] = -t[5]; m[8] = (int16_t)(d[2]+t[4]+t[5]);
+    }
+    return 1;
+}
+
 int32_t a9clut_p3_validate(const uint8_t *env, uint32_t env_bytes) {
     if (!env) return A9CLUT_ST_BAD_ARG;
     if (env_bytes != A9CLUT_P3_BASE_BYTES && env_bytes != A9CLUT_P3_FULL_BYTES)
@@ -140,6 +202,12 @@ int32_t a9clut_materialize_bank(const uint8_t *env, uint32_t env_bytes,
     const uint8_t *photo = env + A9CLUT_P3_PHOTO_OFF;
     const uint8_t *live  = env + A9CLUT_P3_LIVE_OFF;
     uint32_t has_grid    = (env_bytes == A9CLUT_P3_FULL_BYTES) ? 1u : 0u;
+    const int16_t *pm = strength < 100u ? base->photo_blk13 : NULL;
+    const int16_t *lm = strength < 100u ? base->live_blk13 : NULL;
+    rc = matrix_inputs(photo+A9CLUT_BR_BLK13_OFF, pm);
+    if (rc != A9CLUT_ST_OK) return rc;
+    rc = matrix_inputs(live+A9CLUT_BR_BLK13_OFF, lm);
+    if (rc != A9CLUT_ST_OK) return rc;
 
     /* Validate all eight records before changing any bytes of the destination.
      * A checksum protects the transfer, not the numeric contents of a curve. */
@@ -170,17 +238,8 @@ int32_t a9clut_materialize_bank(const uint8_t *env, uint32_t env_bytes,
     }
 
     /* 2. Block13 matrices (288 int16 per branch) */
-    for (uint32_t i = 0; i < 288u; i++) {
-        int16_t pm = rd_i16(photo + A9CLUT_BR_BLK13_OFF + i * 2u);
-        int16_t lm = rd_i16(live  + A9CLUT_BR_BLK13_OFF + i * 2u);
-        if (strength == 100u) {
-            out->photo_blk13[i] = pm;
-            out->live_blk13[i]  = lm;
-        } else {
-            out->photo_blk13[i] = blend_i16(base->photo_blk13[i], pm, strength);
-            out->live_blk13[i]  = blend_i16(base->live_blk13[i],  lm, strength);
-        }
-    }
+    materialize_matrix(photo+A9CLUT_BR_BLK13_OFF, pm, strength, out->photo_blk13, out->matrix_domain[0]);
+    materialize_matrix(live+A9CLUT_BR_BLK13_OFF, lm, strength, out->live_blk13, out->matrix_domain[1]);
 
     /* 3. Gamma curves (7 photo + 1 live, each materialized to 576 B with +0x23C = 2) */
     for (uint32_t ctx = 0; ctx < 7u; ctx++) {

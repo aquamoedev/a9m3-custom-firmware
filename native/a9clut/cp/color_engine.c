@@ -96,34 +96,13 @@ int32_t a9clut_cp_blk13_gate(int16_t *out, uint32_t group, void *ctx, uint32_t c
         (void)p6c_release(&g_a9clut_cp.cache, &lease);
         return 0;
     }
-    uint16_t da = *(const uint16_t *)(inner + 0x1A0u);
-    uint16_t db = *(const uint16_t *)(inner + 0x1A2u);
-    uint16_t dc = *(const uint16_t *)(inner + 0x1A4u);
-
-    /* Detect live vs photo branch via *(ctx)->is_photo byte if available, else photo */
+    /* Legacy private-marker caller; the task-bound photo path supplies the
+     * branch explicitly and does not infer it from this header. */
     const uint8_t *hdr = *(const uint8_t *const *)ctx;
     uint32_t is_live = (hdr && hdr[1] == 0u) ? 1u : 0u;
-    const int16_t *fam = is_live ? bp->live_blk13 : bp->photo_blk13;
-
-    /* Exact expansion verified @ 0x7AB722..0x7AB77E:
-     *   [a+p+q, -p, -q, -r, b+r+s, -s, -t, -u, c+t+u] for endpoints e=0..2 */
-    for (uint32_t e = 0; e < 3u; e++) {
-        const int16_t *t = fam + (e * 16u + group) * 6u;
-        int16_t p = t[0], q = t[1], r = t[2], s = t[3], tv = t[4], u = t[5];
-        int16_t *dst = out + e * 9u;
-        dst[0] = (int16_t)((int32_t)da + p + q);
-        dst[1] = (int16_t)(-p);
-        dst[2] = (int16_t)(-q);
-        dst[3] = (int16_t)(-r);
-        dst[4] = (int16_t)((int32_t)db + r + s);
-        dst[5] = (int16_t)(-s);
-        dst[6] = (int16_t)(-tv);
-        dst[7] = (int16_t)(-u);
-        dst[8] = (int16_t)((int32_t)dc + tv + u);
-    }
-
+    int ok = a9clut_expand_matrix(bp, is_live, group, (const uint16_t *)(inner+0x1a0u), out);
     (void)p6c_release(&g_a9clut_cp.cache, &lease);
-    return 1;
+    return ok;
 }
 
 /* ---------- Consumer Gate 4: 405-Grid Producer (0x245B78) ---------- */

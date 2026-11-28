@@ -25,6 +25,8 @@ typedef struct {
     uint16_t strength;                      /* 10..100 */
     uint8_t  has_grid;                      /* 0 or 1 */
     uint8_t  pad;
+    /* [photo/live][row][lo/hi] of the rounded, materialized matrix family. */
+    uint16_t matrix_domain[2][3][2];
 } a9clut_bank_payload;
 
 /* Complete photo and live ST endpoints. Never substitute zero-filled fields
@@ -56,5 +58,10 @@ int32_t a9clut_materialize_bank(const uint8_t *env, uint32_t env_bytes,
                                 const a9clut_st_baseline *base,
                                 uint16_t strength,
                                 a9clut_bank_payload *out);
+
+/* Expand all three endpoints only if the frame's actual diagonal is valid
+ * for this family. A zero result leaves all 27 output halfwords untouched. */
+int a9clut_expand_matrix(const a9clut_bank_payload *p, uint32_t live, uint32_t group,
+                         const uint16_t diagonal[3], int16_t out[27]);
 
 #endif /* A9CLUT_P6_BLEND_H */

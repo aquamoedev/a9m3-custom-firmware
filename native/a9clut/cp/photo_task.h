@@ -25,6 +25,8 @@ const a9clut_bank_payload *a9photo_lookup(const a9photo_book *book,
                                           uint32_t ticket, uint32_t d);
 /* The main CC1 call supplies A. Preserve output if A[1] does not identify the owner. */
 int a9photo_write_cc1(const a9photo_book *book, uint32_t ticket, uint32_t *a, int16_t out[24]);
+int a9photo_write_matrix(const a9photo_book *book, uint32_t ticket, const uint32_t *a,
+                         uint32_t group, int16_t out[27]);
 /* P is the task's PQD request before it splits into per-output handles.
  * Return the owner's seven source records, without touching the native slots. */
 int a9photo_pqd_sources(const a9photo_book *book, uint32_t ticket, uint32_t p,

@@ -74,6 +74,8 @@ def main():
         assert call('configure', base, 490)
         assert not any(call('take', v) for v in (base-4, base+2, base+490*STRIDE))
         ta, tb, tc = base, base+489*STRIDE, base+STRIDE
+        for task in (ta, tb):
+            peer.mu.mem_map((task+DESC+0x1a0) & ~0xfff, 0x1000)
         def lookup(ticket, task):
             return call('lookup', ticket, task + DESC)
         def pqd(ticket, p, present):
@@ -104,6 +106,24 @@ def main():
             assert ok and bytes(peer.mu.mem_read(out-2, 52)) == sentinel[:2] + expected + b'ZZ'
         def select(slot):
             assert host.request(ap.REQ_PREVIEW, slot) == 0
+        def matrix(ticket, task, look, diagonal, group):
+            ctx, out = book+0x1400, book+0x1500
+            sentinel = bytes(range(58))
+            peer.mu.mem_write(out-2, sentinel)
+            peer.mu.mem_write(ctx, struct.pack('<III', 0, task+DESC, 0))
+            peer.mu.mem_write(task+DESC+0x1a0, struct.pack('<3H', *diagonal))
+            ok = peer.call(peer.syms['a9photo_write_matrix'], book, ticket, ctx, group,
+                           stack_words=(out,))
+            actual = bytes(peer.mu.mem_read(out-2, len(sentinel)))
+            if look is None:
+                assert not ok and actual == sentinel
+                return
+            terms = struct.unpack('<288h', look['photo'][48:624])
+            expected = []
+            for e in range(3):
+                i = (16*e+group)*6
+                expected.extend(ap.m1.native_codec.expand_matrix(list(terms[i:i+6]), diagonal))
+            assert ok and actual == sentinel[:2] + struct.pack('<27h', *expected) + sentinel[-2:]
         select(0)
         a = call('take', ta)
         assert a and not call('take', ta) and not lookup(a, ta)
@@ -128,7 +148,19 @@ def main():
             ptr = lookup(ticket, task)
             check_payload(peer, ptr, looks[look])
             cc1(ticket, task, looks[look])
+            for group in range(16):
+                matrix(ticket, task, looks[look], [1024+group, 2048-group, 1536], group)
             check_gamma_work(vm, peer, pqd(ticket, task+0x20, True), looks[look])
+        domain = looks[0]['semantics']['photo']['diagonal_domain']
+        for row, (lo, hi) in enumerate(domain):
+            for bound in (lo, hi):
+                d = [1536]*3; d[row] = bound
+                matrix(a, ta, looks[0], d, 0)
+            if hi < 65535:
+                d = [1536]*3; d[row] = hi+1
+                matrix(a, ta, None, d, 0)
+        matrix(a, tb, None, [1536]*3, 0)
+        matrix(b, tb, None, [1536]*3, 16)
         pqd(a, tb+0x20, False)
         pqd(a, ta+DESC, False)
         cc1(a, tb, None)
@@ -141,6 +173,8 @@ def main():
         assert not lookup(unbound, tc)
         cc1(off, ta, None)
         cc1(a, ta, None)
+        matrix(off, ta, None, [1536]*3, 0)
+        matrix(a, ta, None, [1536]*3, 0)
         pqd(a, ta+0x20, False)
         pqd(off, ta+0x20, False)
         assert not call('created', a, ta) and not call('bind_st', a, ta) and not call('return', a)

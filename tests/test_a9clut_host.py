@@ -136,6 +136,7 @@ class BankPayload(ctypes.Structure):
         ("strength", ctypes.c_uint16),
         ("has_grid", ctypes.c_uint8),
         ("pad", ctypes.c_uint8),
+        ("matrix_domain", ((ctypes.c_uint16 * 2) * 3) * 2),
     ]
 
 class StBaseline(ctypes.Structure):
@@ -805,6 +806,36 @@ def test_p6_blend(lib, env1):
     for strength in range(10, 101, 10):
         assert lib.a9clut_materialize_bank(extreme_env, len(extreme_env), ctypes.byref(extreme_st), strength, ctypes.byref(edge_bank)) == 0
         assert edge_bank.photo_cc1[0] == edge_bank.live_cc1[0] == -32768, ('CC1', strength)
+    # Both endpoints of these pairs have the same sum; opposite half-step
+    # moves in their two terms must not cost a representable row at 50%.
+    tied = make_valid_look()
+    tied_st = StBaseline.from_buffer_copy(base)
+    for branch in ('photo', 'live'):
+        tied['parameters'][branch]['matrices']['values'][2][15][:4] = [15001,15718,-16901,-16891]
+        getattr(tied_st, branch + '_blk13')[-6:-2] = [15000,15719,-16900,-16892]
+    tied['payload_sha256'] = look_v2.runtime_hash(tied)
+    raw_tied = look_v2.encode(tied)
+    assert lib.p4_json_compile(raw_tied, len(raw_tied), ws, len(ws), ctypes.byref(res)) == 0
+    env_tied = bytes(res.envelope[:res.envelope_bytes])
+    for strength in range(10, 101, 10):
+        assert lib.a9clut_materialize_bank(env_tied, len(env_tied), ctypes.byref(tied_st),
+                                          strength, ctypes.byref(edge_bank)) == 0
+        for bi, branch in enumerate(('photo', 'live')):
+            t = list(getattr(edge_bank, branch + '_blk13')[-6:])
+            assert t[0]+t[1]+2048 == 32767 and t[2]+t[3]+1024 == -32768, (branch, strength, t)
+            matrix = native_codec.expand_matrix(t, [2048,1024,1536])
+            assert matrix[0] == 32767 and matrix[4] == -32768
+            values = list(getattr(edge_bank, branch + '_blk13'))
+            family = [[values[i:i+6] for i in range(e,e+96,6)] for e in (0,96,192)]
+            assert list(map(list, edge_bank.matrix_domain[bi])) == look_v2.matrix_domain(family)
+            if strength == 100:
+                assert values == list(look_v2.flatten(tied['parameters'][branch]['matrices']['values']))
+    saved = bytes(edge_bank)
+    for pair in ((-32768, 0), (17000,13720), (-17000,-16793)):
+        tied_st.live_blk13[-2:] = pair
+        assert lib.a9clut_materialize_bank(env_tied, len(env_tied), ctypes.byref(tied_st),
+                                          50, ctypes.byref(edge_bank)) == -1
+        assert bytes(edge_bank) == saved
     before = bytes(edge_bank)
     for invalid in (0, 9, 11, 55, 99, 101):
         assert lib.a9clut_materialize_bank(env, len(env), ctypes.byref(base), invalid, ctypes.byref(edge_bank)) == -1

@@ -104,3 +104,12 @@ int a9photo_write_cc1(const a9photo_book *b, uint32_t t, uint32_t *a, int16_t ou
     a9clut_cp_expand_cc1(out, p->photo_cc1, a);
     return 1;
 }
+
+int a9photo_write_matrix(const a9photo_book *b, uint32_t t, const uint32_t *a,
+                         uint32_t group, int16_t out[27]) {
+    if (!a || !out) return 0;
+    const a9clut_bank_payload *bp = a9photo_lookup(b, t, a[1]);
+    if (!bp) return 0;
+    const uint8_t *d = (const uint8_t *)(uintptr_t)a[1];
+    return a9clut_expand_matrix(bp, 0, group, (const uint16_t *)(d+0x1a0u), out);
+}

@@ -21,6 +21,22 @@ def blend(a, b, s):
     return ((abs(v) + 50) // 100) * (-1 if v < 0 else 1)
 
 
+def matrix_oracle(reference, target, s):
+    # Enumerate both nearest integer choices when a tie makes independent
+    # rounding leave the admissible domain. Keep the first term on ties.
+    from itertools import product
+    out = []
+    for i in range(0,len(reference),2):
+        nums = [a*(100-s) + b*s for a,b in zip(reference[i:i+2],target[i:i+2],strict=True)]
+        preferred = tuple(blend(a,b,s) for a,b in zip(reference[i:i+2],target[i:i+2],strict=True))
+        candidates = product(*[set((n//100, -(-n//100))) for n in nums])
+        feasible = [v for v in candidates if sum(v)+1024 >= -32768 and sum(v)+2048 <= 32767]
+        best = min(feasible, key=lambda v: (sum((100*t-n)**2 for t,n in zip(v,nums)),
+                                            v[0] != preferred[0], v[1] != preferred[1]))
+        out.extend(best)
+    return out
+
+
 def reference(branch, row=0):
     seed = 27 if branch == 'photo' else -13
     return ([seed + (i % 9) for i in range(24)],
@@ -135,9 +151,14 @@ def exercise(raw, data):
             for branch, r in (('photo',row),('live',row+1)):
                 part = branches[branch]
                 for field,key in (('cc1','coefficients'),('blk13','matrices')):
-                    values = ap.m1.look_v2.flatten(part[key]['values'])
-                    expected = [blend(a,b,strength) for a,b in zip(data[branch+'_'+field],values,strict=True)]
+                    values = list(ap.m1.look_v2.flatten(part[key]['values']))
+                    ref_terms = data[branch+'_'+field]
+                    expected = (matrix_oracle(ref_terms,values,strength) if key == 'matrices'
+                                else [blend(a,b,strength) for a,b in zip(ref_terms,values,strict=True)])
                     assert list(getattr(payload,branch+'_'+field)) == expected
+                    if key == 'matrices':
+                        family = [[expected[i:i+6] for i in range(e,e+96,6)] for e in (0,96,192)]
+                        assert list(map(list,payload.matrix_domain[int(branch=='live')])) == ap.m1.look_v2.matrix_domain(family)
                 grid = ap.m1.look_v2.flatten(branches['grid'][branch]) if payload.has_grid else [0]*1215
                 assert list(getattr(payload,branch+'_grid')) == [blend(0,v,strength) for v in grid]
                 for c, original in enumerate(part['gamma']['records']):
@@ -167,6 +188,9 @@ def main():
     exercise(ap.m1.look_v2.encode(doc),synthetic_data(doc))
     print('[PASS] Synthetic reference: ten strengths; both sets of terms, grids and all eight Gamma records')
     data = cross_grid_data(doc)
+    for branch in ('photo','live'):
+        doc['parameters'][branch]['matrices']['values'][2][15][:4] = [15001,15718,-16901,-16891]
+        data[branch+'_blk13'][-6:-2] = [15000,15719,-16900,-16892]
     # Make the JSON itself vary by ISO column as well, then use the upstream
     # encoder so this case covers SD import of a valid non-default grid.
     for c in (1,3,5):
@@ -174,7 +198,7 @@ def main():
         record[518], record[520] = record[520], record[518]
     doc['payload_sha256'] = ap.m1.look_v2.runtime_hash(doc)
     exercise(ap.m1.look_v2.encode(doc),data)
-    print('[PASS] Different reference and authored Gamma grids: all eight curves at ten strengths')
+    print('[PASS] Different Gamma grids and both signed matrix bounds: all ten strengths match independent integer choices')
     if args.mode0_look:
         exercise(args.mode0_look.read_bytes(),candidate_data())
         print('[PASS] Mode-0 hypothesis only: ten strengths match independent integer results for '+args.mode0_look.name)
