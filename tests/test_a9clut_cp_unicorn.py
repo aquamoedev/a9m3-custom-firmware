@@ -224,6 +224,9 @@ class CpUnicornHarness:
             mu.mem_write(out_p, struct.pack("<8h", 1, -1, 2, -2, 3, -3, 4, -4))
         elif name.startswith("stock_"):
             self.stock_fallthroughs.append(name)
+            if name == 'stock_cc1_live':
+                self.aux_args = tuple(mu.reg_read(r) for r in (A.UC_ARM_REG_R0, A.UC_ARM_REG_R1,
+                                                                A.UC_ARM_REG_R2, A.UC_ARM_REG_R3))
             if name == "stock_makernote":
                 # Observe [[r0] + 0x3F] inside stock MakerNote body!
                 r0 = mu.reg_read(A.UC_ARM_REG_R0)
@@ -351,6 +354,18 @@ def main():
         exp_b = [p_coeff[0][i] + dyn[i] for i in range(8)]
         exp_cc1 = exp_b + [exp_b[i] + p_coeff[1][i] for i in range(8)] + [exp_b[i] + p_coeff[2][i] for i in range(8)]
         assert got_cc1 == exp_cc1, f"CC1 photo mismatch: {got_cc1} != {exp_cc1}"
+
+        # 0x7ABC0C has one 16-halfword destination, not CC1's three endpoints.
+        # Until the photo/live identity is established, defer to the original
+        # ST selector; preserve the native auxiliary-table index and context.
+        for selector in (0xc0, 5):
+            for aux in (0, 1, 2):
+                h.mu.mem_write(cc1_out-4, bytes([0x9b])*56)
+                ctx = h.SCRATCH + 0x2100
+                h.call(syms['a9clut_gate_cc1_live'], cc1_out, selector, aux, ctx)
+                assert bytes(h.mu.mem_read(cc1_out + 32, 16)) == bytes([0x9b])*16, 'CC1 aux wrote beyond 32 bytes'
+                assert h.aux_args == (cc1_out, 0 if selector == 0xc0 else selector, aux, ctx)
+                assert bytes(h.mu.mem_read(cc1_out-4, 4)) == bytes([0x9b])*4
 
         # Stock CC1 passthrough check
         h.stock_fallthroughs.clear()

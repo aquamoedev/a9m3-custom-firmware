@@ -94,7 +94,8 @@ void a9clut_cp_cap_unpin(void *owner) {
     cap_lock_leave();
 }
 
-/* ---------- Consumer Gate 1: CC1 Coefficients (0x7AB8B4 Photo & 0x7ABC0C Live) ---------- */
+/* Three-endpoint expansion for the 48-byte CC1 destination only. Tests
+ * can select an authored branch explicitly. Never use for the 32-byte aux output. */
 int32_t a9clut_cp_cc1_gate(int16_t out24[24], uint32_t color_id, void *ctx, uint32_t is_live) {
     if (!g_a9clut_cp.initialized || !a9clut_is_custom_marker(color_id) || !out24)
         return 0;

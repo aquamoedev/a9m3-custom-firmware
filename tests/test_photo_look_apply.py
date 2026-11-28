@@ -112,6 +112,8 @@ def main():
             assert apply(buf) == 1
             assert bytes(buf) == old[:off+8] + bytes([marker]) + old[off+9:]
             out = peer.SCRATCH + 0x2500
+            # This is a 48-byte mathematical endpoint fixture for each authored
+            # branch, not the 32-byte stock auxiliary routine or proof of live view.
             assert peer.call(peer.syms['a9clut_cp_cc1_gate'], out, buf[off+8], 0, is_live) == 1
             b, d1, d2 = doc['parameters'][key]['coefficients']['values']
             expected = b + [x+y for x,y in zip(b,d1)] + [x+y for x,y in zip(b,d2)]

@@ -103,7 +103,7 @@ a9clut_gate_cc1_photo:
     movt    r12, #0x007A
     bx      r12
 
-/* ---------- Hook 3: CC1 Coefficients Live/Aux @ 0x007ABC0C ----------
+/* ---------- Hook 3: CC1 16-halfword auxiliary result @ 0x007ABC0C ----------
  * Displaced 8 bytes @ 0x7ABC0C..0x7ABC14:
  *   f0 b5 / 03 af / 2d e9 00 0b
  * Resume target: 0x007ABC15 (Thumb-2). */
@@ -115,15 +115,10 @@ a9clut_gate_cc1_live:
     blo     1f
     cmp     r1, #0xFE
     bhi     1f
-    push    {r0, r1, r2, r3, lr}
-    mov     r2, r3                  /* ctx is in r3 at 0x7ABC0C (r2 is mode 0/1) */
-    ldr     r3, [sp, #8]            /* original r2 -> is_live (1=live, 0=photo) */
-    bl      a9clut_cp_cc1_gate
-    cmp     r0, #0
-    beq     2f
-    pop     {r0, r1, r2, r3, pc}
-2:
-    pop     {r0, r1, r2, r3, lr}
+    /* The offline packet projector admits only native ST. An aux-table
+     * index (r2) does not identify photo/live. Leave both output groups
+     * to the stock ST implementation until the branch identity is known. */
+    movs    r1, #0
 1:
     push    {r4, r5, r6, r7, lr}
     add     r7, sp, #0x0c
