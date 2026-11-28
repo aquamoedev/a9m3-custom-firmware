@@ -2,13 +2,14 @@
 """Build unified combined Sony A9M3 (ILCE-9M3, Firmware 4.00) firmware artifacts
 combining BOTH:
   1. a9csnd  - Custom Shutter Sounds (4 slots, Screen[7] rows 10..11, 0x59E..0x5A2)
-  2. a9clut  - Full A7M4-Parity Custom Photo LUTs (16 slots, camera-look v2 JSON,
+  2. a9clut  - Experimental photo look components (16 slots, camera-look v2 JSON,
                0xC7/0xC6 UI + 0x020F0001 touch + 8+1 strength editor, Color/Tone
                Row 7 0x5A3..0x5A6, CP 63-bank engine + 178-row Gamma table)
 
 Unverified experimental lens-unlock patches (exp/lens-unlock) are strictly excluded.
 
-Outputs under a9m3-custom-firmware/output/a9m3-combined/:
+Creates a fresh directory under output/research/photo-look-components/.
+These files are offline research components, not a flashable camera image:
     lib/appFw.so
     share/app/string_*_{horizontal,vertical}.uxc
     cp/cpapp-b.bin
@@ -18,7 +19,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-import shutil
+import tempfile
 import struct
 import subprocess
 import sys
@@ -40,9 +41,11 @@ STOCK_CPAPP = (
 )
 STOCK_APPFW_SHA = "81a40044a4a2f5ec498a3666d0ba4c1a9256d9ec9fa4cceb08227e42ea6d211d"
 
+STOCK_CPAPP_SHA = "5da0e9124aa927f2b2fc7b47fb362522cd617fd647a4ccd45e34a5784ac675fe"
+
 CSND_DIR = HERE / "native" / "a9csnd"
 CLUT_DIR = HERE / "native" / "a9clut"
-OUT_DIR = HERE / "output" / "a9m3-combined"
+COMPONENT_BUILDS = HERE / "output" / "research" / "photo-look-components"
 
 # ---------- AP Unified Memory Layout (ZERO overlap between a9csnd and a9clut) ----------
 CSND_RX_OFF = 0x05CC0000
@@ -890,11 +893,14 @@ def patch_cpapp_combined(
         off, original = site - CP_LOAD_BASE, bytes.fromhex(expected)
         if stock_cp[off:off+8] != original or out[off:off+8] != original:
             raise ValueError(f"expected the original {label} in input and output")
+    sha_in = hashlib.sha256(stock_cp).hexdigest()
+    if sha_in != STOCK_CPAPP_SHA:
+        raise ValueError("CP input is not the ILCE-9M3 4.00 factory component")
     assert len(out) == len(stock_cp)
     out_cp.parent.mkdir(parents=True, exist_ok=True)
     out_cp.write_bytes(out)
     return {
-        "sha256_in": hashlib.sha256(stock_cp).hexdigest(),
+        "sha256_in": sha_in,
         "sha256_out": hashlib.sha256(out).hexdigest(),
         "bytes_out": len(out),
         "a9csnd_cp_hooks": "excluded (a9csnd is AP-only since 44aa7a0)",
@@ -997,29 +1003,41 @@ def patch_all_uxc(out_app_dir: Path) -> int:
     return count
 
 
-def build_all() -> dict:
+def build_all(out_dir: Path | None = None) -> dict:
+    if out_dir is None:
+        COMPONENT_BUILDS.mkdir(parents=True, exist_ok=True)
+        out_dir = Path(tempfile.mkdtemp(prefix="build-", dir=COMPONENT_BUILDS))
+    else:
+        # Even an empty existing directory may belong to a previous build.
+        out_dir.mkdir(parents=True, exist_ok=False)
     csnd_ap_elf, csnd_ap_syms = compile_a9csnd_ap()
     chain_ld = CLUT_DIR / "ap" / "a9csnd_chain.ld"
     write_chain_ld(csnd_ap_syms, chain_ld)
     clut_ap_elf, clut_ap_syms = compile_a9clut_ap(chain_ld)
     clut_cp_elf, clut_cp_syms = compile_a9clut_cp()
 
-    if OUT_DIR.exists():
-        shutil.rmtree(OUT_DIR)
-    OUT_DIR.mkdir(parents=True, exist_ok=True)
-
     appfw_info = patch_appfw_combined(
         csnd_ap_elf, csnd_ap_syms, clut_ap_elf, clut_ap_syms,
-        OUT_DIR / "lib" / "appFw.so",
+        out_dir / "lib" / "appFw.so",
     )
     cpapp_info = patch_cpapp_combined(
         clut_cp_elf, clut_cp_syms,
-        OUT_DIR / "cp" / "cpapp-b.bin",
+        out_dir / "cp" / "cpapp-b.bin",
     )
-    uxc_count = patch_all_uxc(OUT_DIR / "share" / "app")
+    uxc_count = patch_all_uxc(out_dir / "share" / "app")
 
+    if uxc_count != 68:
+        raise ValueError(f"expected 68 language resources, got {uxc_count}")
+    resources = {p.name: hashlib.sha256(p.read_bytes()).hexdigest()
+                 for p in sorted((out_dir / "share/app").glob("*.uxc"))}
     manifest = {
-        "target": "ILCE-9M3 4.00 (Combined: a9csnd + a9clut; exp/lens-unlock excluded)",
+        "target": "ILCE-9M3 4.00",
+        "profile": "research-components: photo looks and shutter sounds",
+        "device_image": None,
+        "lens_unlock": False,
+        "photo_lut_verified": False,
+        "viewfinder_lut_verified": False,
+        "uxc_sha256": resources,
         "appFw": appfw_info,
         "cpapp": cpapp_info,
         "uxc_banks_patched": uxc_count,
@@ -1029,10 +1047,10 @@ def build_all() -> dict:
             for sid, zh, en in UXC_STRINGS_CLUT
         ],
     }
-    (OUT_DIR / "build-manifest.json").write_text(
+    (out_dir / "build-manifest.json").write_text(
         json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8"
     )
-    return manifest
+    return {**manifest, "output_directory": str(out_dir.resolve())}
 
 
 def main() -> int:

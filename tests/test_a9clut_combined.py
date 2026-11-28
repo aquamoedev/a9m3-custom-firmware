@@ -2,7 +2,7 @@
 """M4 Unified Combined Firmware Audit & End-to-End AArch64 UI/Chaining Unicorn Suite.
 
 Verifies:
-1. Running build_a9m3_combined.py produces clean output/a9m3-combined/{lib/appFw.so, cp/cpapp-b.bin, share/app/*.uxc}
+1. Running build_a9m3_combined.py produces isolated research components {lib/appFw.so, cp/cpapp-b.bin, share/app/*.uxc}
 2. Combined appFw.so ELF integrity (10 PHDRs, 6 PT_LOADs aligned to 0x10000, zero .got,
    zero RX relocs, DT_RELASZ/DT_RELACOUNT/DT_JMPREL, Screen[7]=12 rows, Color/Tone=8 rows,
    0x1C9C864 == cmp w1, #0x5a6, C6/C7 vtable[2] + leaf_402f/capture/PCM/T1..T7 hooks)
@@ -53,7 +53,7 @@ sys.path.insert(0, str(HERE))
 import build_a9m3_combined as builder
 import test_a9clut_host as m1
 
-OUT_DIR = FW_DIR / "output" / "a9m3-combined"
+OUT_DIR: Path  # set to the directory returned by this run
 STOCK_LIBOBJ = (
     ROOT / "unpacked" / "a9m3_fw" / "firmware.tar_unpacked" /
     "0700_part_image" / "dev" / "nflasha15_unpacked" / "lib" / "libObj.so"
@@ -818,8 +818,13 @@ def run_m4_ui_unicorn(load_bias: int) -> None:
 
 
 def main() -> int:
-    print("[M4] Building unified combined firmware (a9csnd + a9clut)...")
+    global OUT_DIR
+    print("[M4] Building offline photo-look and shutter-sound components...")
     manifest = builder.build_all()
+    OUT_DIR = Path(manifest["output_directory"])
+    assert manifest["device_image"] is None and not manifest["lens_unlock"]
+    assert not manifest["photo_lut_verified"] and not manifest["viewfinder_lut_verified"]
+    assert len(manifest["uxc_sha256"]) == 68
     audit_appfw(manifest)
     audit_uxc_and_libobj()
     audit_cpapp(manifest)
