@@ -31,18 +31,6 @@ enum a9clut_worker_state {
     A9CLUT_WST_ERROR   = 3u
 };
 
-/* Cached CP-resident bank descriptor so rapid toggling reuses SELECT instead of re-upload */
-typedef struct {
-    uint32_t     valid;
-    uint32_t     session;
-    uint32_t     bank;
-    uint64_t     generation;
-    uint8_t      content_sha256[32];
-    p6_settings  settings;
-} a9clut_cp_bank_cache;
-
-#define A9CLUT_AP_BANK_CACHE_LEN 8u
-
 typedef struct {
     uint32_t     kind;
     uint32_t     gen;
@@ -73,10 +61,6 @@ typedef struct {
     /* Library context (heap-allocated on init to keep AP RW compact) */
     p4l_context *lib_ctx;
     uint32_t     selected_card;
-
-    /* Small LRU of recently uploaded CP banks */
-    a9clut_cp_bank_cache bank_cache[A9CLUT_AP_BANK_CACHE_LEN];
-    uint32_t     bank_cache_cursor;
 
     /* Lock-free GUI metadata cache & single-flight native async worker flag */
     uint32_t     worker_queued;

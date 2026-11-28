@@ -202,7 +202,8 @@ class ApUnicornHarness:
         for va in self.stubs:
             self.mu.mem_write(va, ret_insn)
 
-        self.mu.hook_add(uc.UC_HOOK_CODE, self._on_code)
+        for addr in self.stubs:
+            self.mu.hook_add(uc.UC_HOOK_CODE, self._on_code, begin=addr, end=addr)
         self.mu.hook_add(uc.UC_HOOK_INTR, self._on_svc)
 
     def _read_cstr(self, addr, maxlen=256):
@@ -599,6 +600,7 @@ def run_scheduler(secs, syms, relocs, sd_files):
     h.mu.mem_map(state_fn & ~4095, 4096)
     h.mu.mem_write(state_fn, bytes.fromhex('c0035fd6'))
     h.stubs[state_fn] = 'controller_state'
+    h.mu.hook_add(uc.UC_HOOK_CODE, h._on_code, begin=state_fn, end=state_fn)
     ui = h.call('a9clut_ui_get_state')
     mode = lambda: struct.unpack('<I', h.mu.mem_read(ui, 4))[0]
     header = lambda off: struct.unpack('<I', h.mu.mem_read(h.bias + off, 4))[0]

@@ -194,7 +194,8 @@ class CpUnicornHarness:
         for addr, (_name, is_arm) in self.stubs.items():
             self.mu.mem_write(addr, bytes.fromhex("1eff2fe1") if is_arm else bytes.fromhex("7047"))
 
-        self.mu.hook_add(uc.UC_HOOK_CODE, self._on_code)
+        for addr in self.stubs:
+            self.mu.hook_add(uc.UC_HOOK_CODE, self._on_code, begin=addr, end=addr)
 
     def _on_code(self, mu, addr, _size, _ud):
         if addr not in self.stubs:

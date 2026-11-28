@@ -125,33 +125,25 @@ int32_t a9clut_ap_ipc_off(void) {
     return rc;
 }
 
-static void invalidate_cp_cache(void) {
-    ap_zero(g_a9clut_ap.bank_cache, sizeof(g_a9clut_ap.bank_cache));
-    g_a9clut_ap.bank_cache_cursor = 0u;
-}
+/* The single owner worker is the only reader/writer. A publication stays
+ * resident until CP restarts; keep its identity for as long as it can be
+ * selected. Power callbacks only advance the session and clear cp_synced. */
+static struct {
+    uint64_t generation;  /* zero means empty */
+    uint32_t session;
+    uint8_t content_sha256[32];
+    p6_settings settings;
+} resident[A9CLUT_MAX_BANKS];
 
-static a9clut_cp_bank_cache *find_cp_cache(const uint8_t sha[32], const p6_settings *st, uint32_t session) {
-    for (uint32_t i = 0; i < A9CLUT_AP_BANK_CACHE_LEN; i++) {
-        a9clut_cp_bank_cache *e = &g_a9clut_ap.bank_cache[i];
-        if (e->valid && e->session == session &&
-            cache_equal(e->content_sha256, sha, 32u) &&
-            cache_equal(&e->settings, st, (uint32_t)sizeof(*st))) {
-            return e;
-        }
+static void invalidate_cp_cache(void) { ap_zero(resident, sizeof(resident)); }
+
+static uint32_t find_cp_cache(const uint8_t sha[32], const p6_settings *st, uint32_t session) {
+    for (uint32_t i = 0; i < A9CLUT_MAX_BANKS; i++) {
+        if (resident[i].generation && resident[i].session == session &&
+            cache_equal(resident[i].content_sha256, sha, 32u) &&
+            cache_equal(&resident[i].settings, st, (uint32_t)sizeof(*st))) return i;
     }
-    return NULL;
-}
-
-static void record_cp_cache(const uint8_t sha[32], const p6_settings *st,
-                            uint32_t bank, uint64_t gen, uint32_t session) {
-    uint32_t idx = g_a9clut_ap.bank_cache_cursor++ % A9CLUT_AP_BANK_CACHE_LEN;
-    a9clut_cp_bank_cache *e = &g_a9clut_ap.bank_cache[idx];
-    e->valid = 1u;
-    e->bank = bank;
-    e->generation = gen;
-    e->session = session;
-    cache_copy(e->content_sha256, sha, 32u);
-    e->settings = *st;
+    return A9CLUT_MAX_BANKS;
 }
 
 int32_t a9clut_ap_ipc_upload(const p4_json_result *res, const p6_settings *st,
@@ -165,19 +157,20 @@ int32_t a9clut_ap_ipc_upload(const p4_json_result *res, const p6_settings *st,
     /* Fast path: if identical (content_sha256, settings) already resides on CP, try SELECT first */
     uint32_t session = __atomic_load_n(&g_a9clut_ap.cp_session, __ATOMIC_ACQUIRE);
     if (activate && __atomic_load_n(&g_a9clut_ap.cp_synced, __ATOMIC_ACQUIRE)) {
-        a9clut_cp_bank_cache *hit = find_cp_cache(res->content_sha256, st, session);
-        if (hit) {
+        uint32_t bank = find_cp_cache(res->content_sha256, st, session);
+        if (bank < A9CLUT_MAX_BANKS) {
+            uint64_t gen = resident[bank].generation;
             uint32_t mk = 0;
-            int32_t src = a9clut_ap_ipc_select(hit->bank, hit->generation, &mk);
+            int32_t src = a9clut_ap_ipc_select(bank, gen, &mk);
             if (session != __atomic_load_n(&g_a9clut_ap.cp_session, __ATOMIC_ACQUIRE)) return A9CLUT_ST_NOT_READY;
             if (src == A9CLUT_ST_OK) {
-                if (out_bank)   *out_bank   = hit->bank;
+                if (out_bank)   *out_bank   = bank;
                 if (out_marker) *out_marker = mk;
-                if (out_gen)    *out_gen    = hit->generation;
+                if (out_gen)    *out_gen    = gen;
                 return A9CLUT_ST_OK;
             }
             if (src != A9CLUT_ST_STALE) return src;
-            hit->valid = 0u;
+            resident[bank].generation = 0;
         }
     }
 
@@ -237,7 +230,10 @@ int32_t a9clut_ap_ipc_upload(const p4_json_result *res, const p6_settings *st,
     if (session != __atomic_load_n(&g_a9clut_ap.cp_session, __ATOMIC_ACQUIRE)) return A9CLUT_ST_NOT_READY;
     if (rep.bank >= A9CLUT_MAX_BANKS || !gen || (activate && rep.style_marker != a9clut_bank_to_marker(rep.bank)))
         return AP_REPLY_UNCERTAIN;
-    record_cp_cache(res->content_sha256, st, rep.bank, gen, session);
+    resident[rep.bank].session = session;
+    cache_copy(resident[rep.bank].content_sha256, res->content_sha256, 32u);
+    resident[rep.bank].settings = *st;
+    resident[rep.bank].generation = gen;
 
     if (out_bank)   *out_bank   = rep.bank;
     if (out_marker) *out_marker = rep.style_marker;

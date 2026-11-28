@@ -51,14 +51,58 @@ class APWithCP(ap.ApUnicornHarness):
         mu.mem_write(rd(regs.UC_ARM64_REG_X4), reply)
 
 
+def exercise_all_slots(ap_elf, cp_elf):
+    docs = [ap.m1.make_valid_look(uid=f'12345678-1234-4234-8234-{i:012x}',
+                                  name=f'Look {i:02d}', curve_power=0.8 + i/16)
+            for i in range(16)]
+    files = {f'{i:02d}.json': ap.m1.look_v2.encode(doc) for i, doc in enumerate(docs)}
+    host = APWithCP(*ap_elf, 0x10000000, files)
+    peer = host.peer = cp.CpUnicornHarness(*cp_elf, synthetic_gamma=True)
+    peer.call(peer.syms['a9clut_cp_boot_init'])
+    assert host.request(ap.REQ_SCAN, 0, 0, 0) == 0
+    for i in range(16):
+        assert host.request(ap.REQ_IMPORT, i, i, 0) == 0
+        assert host.internal_fs[f'/setting/clut/looks/L{i:02d}.JSON'] == files[f'{i:02d}.json']
+    assert not host.rpc_log
+    settings = host.scratch + 0x2100
+    def select(slot, contrast=0):
+        host.mu.mem_write(settings, struct.pack('<8hHH', contrast, *([0]*7), 100, 0))
+        host.rpc_log.clear()
+        assert host.request(ap.REQ_PREVIEW, slot, 0, settings) == 0
+        status, bank, marker, gen = peer.send_rpc(cp.OP_STATUS, 512)
+        assert status == 0 and marker == 0xc0 + bank and gen
+        return bank, gen
+    identities = []
+    for slot, doc in enumerate(docs):
+        bank, gen = select(slot)
+        assert cp.OP_COMMIT in host.rpc_log
+        row = 52 + 2*bank
+        ptr, = struct.unpack('<I', peer.mu.mem_read(peer.syms['a9clut_gamma_table']+row*28, 4))
+        assert bytes(peer.mu.mem_read(ptr, 572)) == bytes(doc['parameters']['photo']['gamma']['records'][0])
+        identities.append((bank, gen))
+    assert len(set(identities)) == 16
+    for _ in range(4):
+        for slot in range(16):
+            identity = select(slot)
+            assert host.rpc_log == [cp.OP_SELECT], f'slot {slot} reuploaded: {host.rpc_log}'
+            assert identity == identities[slot]
+    edited = select(0, 1)
+    assert cp.OP_COMMIT in host.rpc_log and edited not in identities
+    for contrast, expected in ((0, identities[0]), (1, edited)):
+        assert select(0, contrast) == expected and host.rpc_log == [cp.OP_SELECT]
+    print('[PASS] 16 imported curves, 64 repeat selections without uploads, independent edited look')
+
+
 def main():
     doc = ap.m1.make_valid_look(with_grid=True, name='Photo vs live')
     raw = ap.m1.variable_gamma_look(doc, [131071, 120003, 262143, 10500, 4096, 131071, 130946], 124000)
     with tempfile.TemporaryDirectory() as td, ExitStack() as cleanup:
         root = Path(td)
-        peer = cp.CpUnicornHarness(*cp.inspect_elf(cp.build_cp_elf(root)), synthetic_gamma=True)
+        cp_elf = cp.inspect_elf(cp.build_cp_elf(root))
+        ap_elf = ap.parse_ap_elf(ap.build_ap_m3_elf(root))
+        peer = cp.CpUnicornHarness(*cp_elf, synthetic_gamma=True)
         peer.call(peer.syms['a9clut_cp_boot_init'])
-        host = APWithCP(*ap.parse_ap_elf(ap.build_ap_m3_elf(root)), 0x10000000,
+        host = APWithCP(*ap_elf, 0x10000000,
                         {'01.json': raw})
         host.peer = peer
         assert host.call('a9clut_ap_backend_init') == 0
@@ -226,6 +270,7 @@ def main():
         assert active[2] != 0
         assert struct.unpack('<II', host.mu.mem_read(state + 12, 8)) == (active[2], 1)
         print('[PASS] Confirmed look and eight edits, stock-shaped still/live records, session rollover with distinct Gamma bytes, uncertain ACKs, and deletion')
+        exercise_all_slots(ap_elf, cp_elf)
 
 
 if __name__ == '__main__':
