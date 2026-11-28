@@ -27,7 +27,7 @@
 
 /* AP Menu IDs (strictly after a9csnd 0x59E..0x5A2; cmp w1, #0x5A6) */
 #define A9CLUT_MENU_SUBPAGE         0x5A3u /* Custom Photo Look subpage (Color/Tone Row 7) */
-#define A9CLUT_MENU_SELECT_LOOK     0x5A4u /* Select / Adjust Custom Look (0xC7 -> 0xC6) */
+#define A9CLUT_MENU_SELECT_LOOK     0x5A4u /* Select / Adjust Custom Look (0xC6 -> 0xC7) */
 #define A9CLUT_MENU_IMPORT_EDIT     0x5A5u /* Import / Manage Custom Looks (0x156 16 slots) */
 #define A9CLUT_MENU_DELETE_ALL      0x5A6u /* Delete All Custom Looks (0x161 confirm) */
 #define A9CLUT_COLOR_T5_GROUP       0x389u /* Verified T5 value for Color/Tone (0x1c2..0x1ca) */
@@ -66,11 +66,11 @@
 #define A9CLUT_OPT_SLOT_BASE        0x1426u     /* raw=1..16 (Slot 0..15 -> 0x1426..0x1435) */
 #define A9CLUT_OPT_COUNT            17u
 
-/* AP Creative Look scenes (verified: 0xC6 = scr7036_0030 34-widget list,
- * 0xC7 = scr7036_0031 107-widget 8-param detail editor) */
+/* AP Creative Look scenes (verified: 0xC6 = scr7036_0029 34-widget list,
+ * 0xC7 = scr7036_0030 107-widget 8-param detail editor) */
 #define A9CLUT_AP_SCENE_TBL_BASE    0x049C0EF0ULL
-#define A9CLUT_SCENE_CL_LIST        0xC6u /* scr7036_0030 (34 widgets, No4_Verticallist) */
-#define A9CLUT_SCENE_CL_DETAIL      0xC7u /* scr7036_0031 (107 widgets, 8+1 editor) */
+#define A9CLUT_SCENE_CL_LIST        0xC6u /* scr7036_0029 (34 widgets, No4_Verticallist) */
+#define A9CLUT_SCENE_CL_DETAIL      0xC7u /* scr7036_0030 (107 widgets, 8+1 editor) */
 #define A9CLUT_SCENE_CARD_SELECT    0x145u
 #define A9CLUT_SCENE_SLOT_ACTION    0x147u
 #define A9CLUT_SCENE_FILE_SELECT    0x154u
@@ -80,18 +80,18 @@
 #define A9CLUT_SCENE_WAIT           0x298u
 #define A9CLUT_SCENE_DELALL_WAIT    0x29Au
 #define A9CLUT_SCENE_INVALID        0x48Bu
-#define A9CLUT_AP_C6_PRES_FACTORY   0x049C5910ULL /* -> 0x01EC42EC (scr7036_0030) */
-#define A9CLUT_AP_C6_CTRL_FACTORY   0x049C5918ULL /* -> 0x01DA5C74 (scr7036_0030) */
-#define A9CLUT_AP_C7_PRES_FACTORY   0x049C5970ULL /* -> 0x01EC4C88 (scr7036_0031) */
-#define A9CLUT_AP_C7_CTRL_FACTORY   0x049C5978ULL /* -> 0x01DA5E20 (scr7036_0031) */
-#define A9CLUT_AP_C6_CTRL_VTABLE    0x05435C50ULL /* scr7036_0030_controller */
-#define A9CLUT_AP_C7_CTRL_VTABLE    0x05435CB8ULL /* scr7036_0031_controller */
+#define A9CLUT_AP_C6_PRES_FACTORY   0x049C5910ULL /* -> 0x01EC42EC (scr7036_0029) */
+#define A9CLUT_AP_C6_CTRL_FACTORY   0x049C5918ULL /* -> 0x01DA5C74 (scr7036_0029) */
+#define A9CLUT_AP_C7_PRES_FACTORY   0x049C5970ULL /* -> 0x01EC4C88 (scr7036_0030) */
+#define A9CLUT_AP_C7_CTRL_FACTORY   0x049C5978ULL /* -> 0x01DA5E20 (scr7036_0030) */
+#define A9CLUT_AP_C6_CTRL_VTABLE    0x05435C50ULL /* scr7036_0029_controller */
+#define A9CLUT_AP_C7_CTRL_VTABLE    0x05435CB8ULL /* scr7036_0030_controller */
 #define A9CLUT_AP_C6_DISPATCH_SLOT  0x05435C60ULL /* vtable[2] -> 0x01B3D2F4 */
 #define A9CLUT_AP_C7_DISPATCH_SLOT  0x05435CC8ULL /* vtable[2] -> 0x01B3D94C */
 #define A9CLUT_AP_C6_DISPATCH       0x01B3D2F4ULL
 #define A9CLUT_AP_C7_DISPATCH       0x01B3D94CULL
-#define A9CLUT_AP_C6_PRES_VTABLE    0x05426990ULL /* scr7036_0030_presenter */
-#define A9CLUT_AP_C7_PRES_VTABLE    0x05426A40ULL /* scr7036_0031_presenter */
+#define A9CLUT_AP_C6_PRES_VTABLE    0x05426990ULL /* scr7036_0029_presenter */
+#define A9CLUT_AP_C7_PRES_VTABLE    0x05426A40ULL /* scr7036_0030_presenter */
 #define A9CLUT_AP_C6_PRES_UPD_CALL  0x01EC4598ULL /* bl 0x02269C0C */
 #define A9CLUT_AP_C7_PRES_UPD_CALL  0x01EC4F34ULL /* bl 0x0226E698 */
 #define A9CLUT_AP_C6_ON_ENTER       0x0226871CULL

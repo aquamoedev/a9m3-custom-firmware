@@ -241,8 +241,8 @@ a9clut_option_rec_t a9clut_select_options[A9CLUT_OPT_COUNT] = {
 };
 #undef CLUT_OPT_ENTRY
 
-/* Subpage Row 0 (0x5A4): Select / Adjust Custom Look -> opens 0xC7 selector (-> 0xC6 detail)
- * Registered with full 17-option array + getter/setter + T2/T6 so 0xC7 renders natively! */
+/* Subpage Row 0 (0x5A4): Select / Adjust Custom Look -> opens 0xC6 selector (-> 0xC7 detail)
+ * Registered with full 17-option array + getter/setter + T2/T6 so 0xC6 renders natively! */
 __attribute__((section(".clut_rw"), used))
 a9clut_leaf_rec_t a9clut_select_look_leaf = {
     .title_id       = A9CLUT_TXT_SELECT_TITLE,

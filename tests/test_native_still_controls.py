@@ -10,8 +10,45 @@ import test_photo_look_apply as replay
 UP,DOWN,LEFT,RIGHT,OK,MENU = (0x2010000,0x2010003,0x2010006,0x2010009,0x201000c,0x201000f)
 DEFAULTS = (2,-3,4,1,-2,5,3,2)
 class Local(ap.SelectorHarness):
+    cap_event=0x02070000  # EVENT_INPUT_TACT_CAP_ON; not identified as the physical half-press.
+    def __init__(self,*args):
+        super().__init__(*args)
+        self.ctrl=self.scratch+0x26000
+        self.mu.mem_write(self.ctrl+0x170,struct.pack('<Q',self.ctrl+0x400))
+        self.mu.mem_write(self.ctrl+0x400,struct.pack('<Q',self.ctrl+0x500))
+        self.mu.mem_write(self.ctrl+0x500,struct.pack('<Q',self.ret_sentinel))
+        self.cap_forward=[]; self.text_refs=[];self.detail_paints=0
+        for nm in ('clut_orig_c7_dispatch','clut_orig_c7_pres_update'):
+            a=self.bias+self.syms[nm]
+            if not any(lo<=a<=hi for lo,hi,_ in self.mu.mem_regions()):self.mu.mem_map(a&~4095,4096)
+            self.mu.mem_write(a,bytes.fromhex('c0035fd6'))
+            self.stubs[a]=nm
+            self.mu.hook_add(ap.uc.UC_HOOK_CODE,self._on_code,begin=a,end=a)
+    def key(self,event,message=0):
+        return self.call('a9clut_hook_c6_dispatch',self.ctrl,message,event)
+    def cap(self,detail=False):
+        msg=self.scratch+0x1b000
+        raw=struct.pack('<4I',7,0x87,self.cap_event,0x65)
+        self.mu.mem_write(msg,raw)
+        which='c7' if detail else 'c6'
+        count=len(self.cap_forward)
+        assert self.call('a9clut_hook_'+which+'_dispatch',0,msg,self.cap_event)==73
+        assert self.cap_forward[count:]==[('clut_orig_'+which+'_dispatch',msg,raw)]
     def _on_code(self, mu, addr, size, data):
-        if self.stubs.get(addr)=='exec_infra_cmd': raise AssertionError('private CP transport in AP-only image')
+        name=self.stubs.get(addr)
+        if name=='clut_native_dialog_widget':
+            ref,=struct.unpack('<Q',mu.mem_read(mu.reg_read(ap.A64.UC_ARM64_REG_X0),8))
+            self.text_refs.append(ref)
+        if name=='clut_orig_c7_pres_update':
+            assert mu.reg_read(ap.A64.UC_ARM64_REG_X0)==self.presenter
+            self.detail_paints+=1
+            return
+        if name in ('clut_orig_c6_dispatch','clut_orig_c7_dispatch') and mu.reg_read(ap.A64.UC_ARM64_REG_X2)==self.cap_event:
+            msg=mu.reg_read(ap.A64.UC_ARM64_REG_X1)
+            self.cap_forward.append((name,msg,bytes(mu.mem_read(msg,16))))
+            mu.reg_write(ap.A64.UC_ARM64_REG_X0,73)
+            return
+        if name=='exec_infra_cmd': raise AssertionError('private CP transport in AP-only image')
         super()._on_code(mu,addr,size,data)
     def _on_svc(self, mu, num, data):
         r=mu.reg_read
@@ -45,13 +82,35 @@ def run(elf,bias):
     old_files=dict(h.internal_fs)
     n=len(h.registered_jobs)
     assert h.key(DOWN)==1 and h.word(12)==0
+    assert h.call('a9clut_hook_c6_dispatch',0,0,RIGHT)==1 and h.word(0)==1
+    h.mu.mem_write(h.ctrl+0x180,struct.pack('<I',1))
+    assert h.key(RIGHT)==1 and h.word(0)==1
+    h.mu.mem_write(h.ctrl+0x180,bytes(4))
+    h.key(0x0201000b);assert h.word(0)==1  # forwarded repeat is not a new scene
+    h.key(0x0201004e);assert h.word(0)==1
     assert h.key(RIGHT)==1 and h.word(0)==2
+    h.cap(detail=True)
+    # All six numerical controller positions, including the historical slot 5
+    # alias, must be safe while no presenter pool memory is mapped.
+    for i in range(6):
+        ctrl=bias+0x7358dc8+i*0x5000
+        assert h.call('a9clut_hook_c7_dispatch',ctrl,0,UP)==1
+        assert h.call('a9clut_hook_c7_dispatch',ctrl,0,DOWN)==1
+    assert h.detail_paints==0
+    widget=h.scratch+0xb000
+    for initial,expected in ((0,1),(4,4)):
+        h.mu.mem_write(widget+0x33c,struct.pack('<I',initial))
+        h.text_refs.clear();h.call('a9clut_hook_c7_pres_update',h.presenter)
+        assert h.text_refs==[h.presenter+0x100+0x108] # +0xf0 option name left to the factory
+        assert h.labels[-1]=='Contrast: +2' and h.mu.mem_read(widget+0x33c,4)==struct.pack('<I',expected)
+        assert h.mu.mem_read(widget+0x30,4)==struct.pack('<I',0x0200ab50)
     h.detail(RIGHT)  # first scalar +1
     h.detail(UP);h.detail(LEFT)  # stored-only LUT strength 100 -> 90
     assert len(h.registered_jobs)==n and h.internal_fs==old_files and h.values() is None
     h.detail(OK)
     assert h.word(0)==1 and h.word(124)==3
     assert h.call('a9clut_ui_open_selector')==0 and h.word(124)==3
+    h.cap()
     calls=len(h.registered_jobs)
     h.key(0x030abcde)  # opaque non-editor event, not a guessed half-press number
     assert h.forwarded[-1]==0x030abcde and len(h.registered_jobs)==calls and h.word(124)==3
@@ -65,6 +124,7 @@ def run(elf,bias):
     cold=boot(saved)
     assert cold.values() is None and not cold.file_calls and not cold.registered_jobs
     assert cold.call('a9clut_ui_open_selector')==0 and not cold.file_calls
+    cold.cap()
     cold.finish()
     assert cold.word(12)==0 and cold.values()==effective
     assert struct.unpack('<8hHH',cold.mu.mem_read(cold.ui+20,20))==(1,0,0,0,0,0,0,0,90,0)

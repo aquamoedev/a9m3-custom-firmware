@@ -7,8 +7,8 @@ extern void *memset(void *dst, int c, size_t n);
  * Sony A9M3 (4.00) AP Creative Look 0xC6/0xC7 UI & Shared scr7246 Coordinator
  *
  * Verified A9M3 4.00 scene mapping:
- *   - 0xC6 (scr7036_0030, 34 widgets, No4_Verticallist): Custom Look LIST
- *   - 0xC7 (scr7036_0031, 107 widgets, 8-param grid):    Custom Look 8+1 DETAIL
+ *   - 0xC6 (scr7036_0029, 34 widgets, No4_Verticallist): Custom Look LIST
+ *   - 0xC7 (scr7036_0030, 107 widgets, 8-param grid):    Custom Look 8+1 DETAIL
  *   - scr7246 (0x156/0x147/0x145/0x154/0x15D/0x161/0x298/0x29A): Import/Delete
  *     with 100% transparent chaining to a9csnd whenever !a9clut_ui_scr7246_is_active()
  *
@@ -35,18 +35,6 @@ uint32_t a9clut_ui_scr7246_is_active(void) {
 }
 
 /* ---------- Helpers: Native Slot Index & Sony Controller Routing ---------- */
-
-static uint32_t native_slot_idx(void *controller) {
-    uintptr_t base = a9clut_get_aslr_base() + 0x07358dc8u;
-    uintptr_t at = (uintptr_t)controller;
-    if (at < base || at - base >= 6u * 0x5000u || (at - base) % 0x5000u)
-        return 0xffffffffu;
-    return (uint32_t)((at - base) / 0x5000u);
-}
-
-static inline void **native_presenter_slots(void) {
-    return (void **)(a9clut_get_aslr_base() + 0x07358da0u);
-}
 
 static void ui_route_scene(void *controller, uint32_t scene) {
     void *router;
@@ -92,8 +80,9 @@ static void set_dialog_text(uint8_t *view, uint32_t view_off, const char *utf8) 
     w = (uint8_t *)clut_native_dialog_widget(&ref);
     if (!w) return;
     *(uint32_t *)(w + 0x30) = A9CLUT_TXT_FMT_V1;
-    *(uint32_t *)(w + 0x33c) = 1u;
-    clut_native_init_text_slot(w + 0x58);
+    int32_t *count = (int32_t *)(w + 0x33c);
+    if (*count < 1) *count = 1; /* v2..v5 may already be present */
+    /* assign_text lazily initializes v1 and copies the bytes. */
     clut_native_assign_text(w + 0x58, utf8);
 }
 
@@ -353,7 +342,7 @@ static int is_evt_sub_dial(uint32_t e) {
            e == A9CLUT_EVT_DIAL_SUB_CW_2 || e == A9CLUT_EVT_DIAL_SUB_CCW_2;
 }
 
-/* 0xC6 (scr7036_0030) LIST selector presenter post-update: shows actual LUT name */
+/* 0xC6 (scr7036_0029) LIST selector presenter post-update: shows actual LUT name */
 void a9clut_hook_c6_pres_update(void *presenter) {
     a9clut_ui_state *ui = &g_a9clut_ui;
     uint8_t *view;
@@ -394,7 +383,7 @@ void a9clut_hook_c6_pres_update(void *presenter) {
     set_dialog_text(view, 0x108u, label); /* [11] No2_Settingvaluename */
 }
 
-/* 0xC6 (scr7036_0030) LIST selector controller vtable[2] dispatch */
+/* 0xC6 (scr7036_0029) LIST selector controller vtable[2] dispatch */
 int32_t a9clut_hook_c6_dispatch(void *ctrl, const void *msg, uint32_t event) {
     a9clut_ui_state *ui = &g_a9clut_ui;
     if (__atomic_load_n(&ui->mode, __ATOMIC_ACQUIRE) != A9CLUT_UIM_CL_LIST) {
@@ -477,10 +466,17 @@ int32_t a9clut_hook_c6_dispatch(void *ctrl, const void *msg, uint32_t event) {
         return 1;
     }
     if (is_evt_right(event) || is_evt_sub_dial(event)) {
-        if (a9clut_ui_enter_detail() == P4L_OK) {
-            /* Let stock 0x2269148 / 0x2268bc0 / 0x2268c84 initialize 0x286cb44 and push 0xC7 cleanly! */
-            (void)clut_orig_c6_dispatch(ctrl, msg, event);
+        if (!ctrl || ui->focused_slot >= P4L_SLOTS || !(ui->occupied_mask & (1u << ui->focused_slot))) {
+            ui->blocked_right_cnt++;
+            return 1;
         }
+        /* RIGHT_REP is normally reprocessed as RIGHT by the framework.
+         * A secondary dial has no verified C7-open contract on this page. */
+        if (event == A9CLUT_EVT_KEY_RIGHT_REP) return clut_orig_c6_dispatch(ctrl, msg, event);
+        if (event != A9CLUT_EVT_KEY_RIGHT || *(uint32_t *)((uint8_t *)ctrl + 0x180) != 0u) return 1;
+        void *router = *(void **)((uint8_t *)ctrl + 0x170);
+        if (!router || !*(uintptr_t **)router || !(*(uintptr_t **)router)[0]) return 1;
+        if (a9clut_ui_enter_detail() == P4L_OK) (void)clut_orig_c6_dispatch(ctrl, msg, event);
         return 1;
     }
     if (event == A9CLUT_EVT_KEY_OK || event == A9CLUT_EVT_KEY_MENU || is_evt_left(event)) {
@@ -497,7 +493,7 @@ int32_t a9clut_hook_c6_dispatch(void *ctrl, const void *msg, uint32_t event) {
     return clut_orig_c6_dispatch(ctrl, msg, event);
 }
 
-/* 0xC7 (scr7036_0031) 8+1 DETAIL editor presenter post-update */
+/* 0xC7 (scr7036_0030) 8+1 DETAIL editor presenter post-update */
 void a9clut_hook_c7_pres_update(void *presenter) {
     static const char *const param_names[9] = {
         "Contrast", "Highlights", "Shadows", "Fade",
@@ -527,18 +523,16 @@ void a9clut_hook_c7_pres_update(void *presenter) {
         a9clut_compute_effective_adj(ui->slot_defaults, ui->edit_settings.delta, eff);
         fmt_signed_int(val_buf, eff[cell]);
     }
-    set_dialog_text(view, 0x108u, param_names[cell]); /* [11] No4_Settingparametername */
-    set_dialog_text(view, 0x0f0u, val_buf);           /* [10] No2_Settingvaluename */
-}
+    /* The option name at +0xf0 participates in a native property lookup.
+     * Put both the parameter and its value in the parameter-name field. */
+    char label[64]; unsigned at=0, j=0;
+    const char *name=param_names[cell];
+    while (at < sizeof(label)-3 && name[at]) { label[at]=name[at]; ++at; }
+    label[at++]=':'; label[at++]=' ';
+    while (val_buf[j] && at < sizeof(label)-1) label[at++]=val_buf[j++];
+    label[at]=0;
+    set_dialog_text(view, 0x108u, label);
 
-static void refresh_c7_presenter(void *ctrl) {
-    uint32_t s = native_slot_idx(ctrl);
-    if (s < 6u) {
-        void *pres = native_presenter_slots()[s];
-        if (pres) {
-            a9clut_hook_c7_pres_update(pres);
-        }
-    }
 }
 
 static void adjust_detail_cell(a9clut_ui_state *ui, int32_t dir) {
@@ -558,7 +552,7 @@ static void adjust_detail_cell(a9clut_ui_state *ui, int32_t dir) {
     ui_queue_preview(ui);
 }
 
-/* 0xC7 (scr7036_0031) 8+1 DETAIL editor controller vtable[2] dispatch */
+/* 0xC7 (scr7036_0030) 8+1 DETAIL editor controller vtable[2] dispatch */
 int32_t a9clut_hook_c7_dispatch(void *ctrl, const void *msg, uint32_t event) {
     a9clut_ui_state *ui = &g_a9clut_ui;
     if (__atomic_load_n(&ui->mode, __ATOMIC_ACQUIRE) != A9CLUT_UIM_CL_DETAIL) {
@@ -572,7 +566,6 @@ int32_t a9clut_hook_c7_dispatch(void *ctrl, const void *msg, uint32_t event) {
                             ? m[4] : m[3];
         if (widx >= A9CLUT_DETAIL_HITBOX_FIRST && widx <= A9CLUT_DETAIL_HITBOX_LAST) {
             ui->detail_cell = widx - A9CLUT_DETAIL_HITBOX_FIRST;
-            refresh_c7_presenter(ctrl);
             return 1;
         }
         if (widx == A9CLUT_DETAIL_WIDGET_BACK || widx == 3u || m[4] == 3u) {
@@ -586,22 +579,18 @@ int32_t a9clut_hook_c7_dispatch(void *ctrl, const void *msg, uint32_t event) {
     if (is_evt_up(event)) {
         ui->detail_cell = (ui->detail_cell == 0u) ? (A9CLUT_DETAIL_CELL_COUNT - 1u)
                                                   : (ui->detail_cell - 1u);
-        refresh_c7_presenter(ctrl);
         return 1;
     }
     if (is_evt_down(event)) {
         ui->detail_cell = (ui->detail_cell + 1u) % A9CLUT_DETAIL_CELL_COUNT;
-        refresh_c7_presenter(ctrl);
         return 1;
     }
     if (is_evt_left(event) || is_evt_dccw(event)) {
         adjust_detail_cell(ui, -1);
-        refresh_c7_presenter(ctrl);
         return 1;
     }
     if (is_evt_right(event) || is_evt_dcw(event)) {
         adjust_detail_cell(ui, +1);
-        refresh_c7_presenter(ctrl);
         return 1;
     }
     if (event == A9CLUT_EVT_KEY_OK) {

@@ -135,7 +135,7 @@ def audit_appfw(manifest: dict) -> None:
     check_bl(0x1EC4598, syms["clut_c6_pres"])
     check_bl(0x1EC4F34, syms["clut_c7_pres"])
 
-    # Verify real 0xC6 (scr7036_0030) & 0xC7 (scr7036_0031) vtable[2] words
+    # Verify real 0xC6 (scr7036_0029) & 0xC7 (scr7036_0030) vtable[2] words
     assert hex(struct.unpack_from("<Q", raw, builder.va_to_file_off(0x5435C60))[0]) == syms["clut_c6_dispatch"]
     assert hex(struct.unpack_from("<Q", raw, builder.va_to_file_off(0x5435CC8))[0]) == syms["clut_c7_dispatch"]
     assert hex(struct.unpack_from("<Q", raw, builder.va_to_file_off(0x5459268))[0]) == syms["clut_power_on"]
@@ -699,7 +699,7 @@ def run_m4_ui_unicorn(load_bias: int) -> None:
     assert call_fn("a9clut_ui_scr7246_is_active") == 0
     assert struct.unpack_from("<I", bytes(mu.mem_read(load_bias + 0x05700f08, 4)), 0)[0] == 0x02008c7b
 
-    # --- Test 4: Open 0xC6 Selector (scr7036_0030) via 0x5A4, verify RIGHT blocked on Off & 0x020F0001 Touch ---
+    # --- Test 4: Open 0xC6 Selector (scr7036_0029) via 0x5A4, verify RIGHT blocked on Off & 0x020F0001 Touch ---
     mu.mem_write(mock_menu_mid_va, struct.pack("<I", 0x5A4))
     mu.mem_write(scn_va, struct.pack("<I", 0xC6))
     rc = call_fn("a9clut_hook_menu_route", SCRATCH + 0x1000, scn_va, 0, 0)
@@ -753,7 +753,13 @@ def run_m4_ui_unicorn(load_bias: int) -> None:
     st = read_ui_state()
     assert st["focused_slot"] == 0 and st["preview_count"] == 1 and st["commit_count"] == 0
 
-    # --- Test 5: Enter 0xC7 (scr7036_0031) 8+1 Detail Editor, verify No.80..88 Hitboxes, Strength 10..100%, Cancel vs Commit ---
+    # --- Test 5: Enter 0xC7 (scr7036_0030) 8+1 Detail Editor, verify No.80..88 Hitboxes, Strength 10..100%, Cancel vs Commit ---
+    # The real C6 controller opens C7 only in the router branch.
+    ctrl = SCRATCH+0x1000
+    mu.mem_write(ctrl+0x180,bytes(4))
+    mu.mem_write(ctrl+0x170,struct.pack('<Q',SCRATCH+0x1400))
+    mu.mem_write(SCRATCH+0x1400,struct.pack('<Q',SCRATCH+0x1500))
+    mu.mem_write(SCRATCH+0x1500,struct.pack('<Q',load_bias+syms["clut_orig_c6_dispatch"]))
     call_fn("a9clut_hook_c6_dispatch", SCRATCH + 0x1000, 0, EVT_KEY_RIGHT)
     st = read_ui_state()
     assert st["mode"] == 2 and st["scene"] == 0xC7 and st["detail_cell"] == 0

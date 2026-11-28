@@ -577,7 +577,7 @@ def patch_appfw_combined(
         (0x1E18C74, clut_syms["a9clut_hook_delall_pres_update"],    True),
         (0x1EF0250, clut_syms["a9clut_hook_delall_pres_update"],    True),
         (0x1E0182C, csnd_syms["a9_hook_file_pres_snapshot"],        False),
-        # Creative Look 0xC6 (scr7036_0030 list) & 0xC7 (scr7036_0031 detail) presenter updates
+        # Creative Look 0xC6 (scr7036_0029 list) & 0xC7 (scr7036_0030 detail) presenter updates
         (0x1EC4598, clut_syms["a9clut_tramp_c6_pres"],              True),
         (0x1EC4F34, clut_syms["a9clut_tramp_c7_pres"],              True),
     ]
@@ -605,7 +605,7 @@ def patch_appfw_combined(
         0x5494AA8: clut_syms["a9clut_tramp_snd_init"],
         0x5459268: clut_syms["a9clut_tramp_power_on"],
         0x545CAE8: csnd_syms["a9_hook_sequence_set_audio_signals"],
-        # Creative Look 0xC6 (scr7036_0030 list + 0x020F0001 touch) & 0xC7 (scr7036_0031 8+1 detail) vtable[2]
+        # Creative Look 0xC6 (scr7036_0029 list + 0x020F0001 touch) & 0xC7 (scr7036_0030 8+1 detail) vtable[2]
         0x5435C60: clut_syms["a9clut_tramp_c6_dispatch"],
         0x5435CC8: clut_syms["a9clut_tramp_c7_dispatch"],
         # scr7246 controller factories & dtors (a9csnd lifecycle; safely no-ops when a9clut owns flow)

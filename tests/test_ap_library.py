@@ -57,6 +57,14 @@ def test_image(out):
     info = json.loads((out/'build-manifest.json').read_text())
     assert info['cp_image'] is None and not info['live_lut']
     scalar = info.get('native_still_controls',False)
+    if scalar:
+        from test_a9clut_uxc import records
+        banks=list((out/'share/app').glob('*.uxc'))
+        assert len(banks)==68
+        for bank in banks:
+            fields=records(bank.read_bytes())
+            assert fields[0x1e00ab50] == bytes((36,123,118,49,125)), bank.name  # placeholder v1
+            assert any(token in fields[0x1e00ab61].decode() for token in ('不应用','not applied','no LUT'))
     # Compare final bytes with the pre-LUT AP, including the dynamic relocation addends.
     for va in (0x32C9994, 0x32C79D4, *(() if scalar else (0x31C9590,0x1903C84,0x1F60FBC,0x1F61A4C,0x1F61B94,0x1EC4598,0x1EC4F34))):
         assert raw[va:va+4] == sound[va:va+4], hex(va)
