@@ -2,14 +2,17 @@
 
 此分区恢复「照片原生微调 → 选择/微调色彩」，保留自定义快门声。它从 A7M4 JSON 的 defaults 取八项原生参数，加上为该槽保存的微调，并限制在原生范围内。两份 JSON 如果只在曲线、系数、矩阵和网格上不同，本版不会因此产生不同的原生参数。
 
-当前候选适用于 **ILCE-9M3 4.00 的 `nflasha15` 分区**，未刷入真机。构建源码提交为 `d1102e6c6e51c34d58757c48bed306a04c3e997f`。
+当前候选适用于 **ILCE-9M3 4.00 的 `nflasha15` 分区**，未刷入真机。构建源码提交为 `ddb965b159ee6ba089c3112af77edbd38bcc1b33`。
 
 | 本地文件 | 字节数 | SHA-256（Windows 独立复算，与打包清单一致） |
 | --- | ---: | --- |
-| [原生微调分区镜像](../output/native-still-controls/d1102e6c6/nflasha15_native_controls.bin) | 847249408 | `716faaf9e345ca73c060b55c39eb7e11d72b4d818548fa858466abd24f47a2ad` |
+| [当前原生微调分区镜像](../output/native-still-controls/ddb965b/nflasha15_native_controls.bin) | 847249408 | `60895230a9fbc5e9da68c0f17e494c3bb0dc7511a50bb98355372e41daa75b14` |
+| [先前的八项候选，未经真机验证](../output/native-still-controls/d1102e6c6/nflasha15_native_controls.bin) | 847249408 | `716faaf9e345ca73c060b55c39eb7e11d72b4d818548fa858466abd24f47a2ad` |
 | [此前已验证正常的基线副本](../output/a9m3-ap-library/nflasha15_ap_library.bin) | 847249408 | `e422f4ba456285a5a9de74b0190af6b98876e2ae80b3821c23bedf8b18b6423b` |
 
-成品通过只读文件系统检查（`e2fsck -fn` 返回 0）。从成品重新提取的 AP 程序及全部 68 个菜单资源均匹配；见[分区清单](../output/native-still-controls/d1102e6c6/partition.json)和[验证记录](../output/native-still-controls/d1102e6c6/verification.json)。这份镜像只应用八项原生微调：主 JPEG 和普通取景未接入配方的完整颜色表，LUT 强度仅保存。
+成品通过只读文件系统检查（`e2fsck -fn` 返回 0）。从成品重新提取的 AP 程序及全部 68 个菜单资源均匹配；见[分区清单](../output/native-still-controls/ddb965b/partition.json)和[验证记录](../output/native-still-controls/ddb965b/verification.json)。这份镜像只应用八项原生微调：主 JPEG 和普通取景未接入配方的完整颜色表，LUT 强度仅保存。
+
+**与上一候选的区别**：旧版在批量输入为“选择值非零、基型 ST”时仍会覆盖八项参数。现只接受两个输入字均为零；例如 (0x0A,0)、(0x0F,0)、(0xFFFFFFFF,0) 均原样转发。实际链接进本版的 AP 代码在两个加载基址通过回放，原版 ACROS 的八项默认值在 (0,0) 仍正确打包。原厂模型可分别表示直接 ST 和以 ST 为基型的自定义槽；仅凭传到 CP 的单字节无法区分它们。此项验证只覆盖到达该 AP 入口的输入对，不宣称机身在所有刷新模式下一定保留原槽号。
 
 在菜单中导入、选择并确认保存；仅转动拨轮或按 MENU 取消不更改保存的选择。使用原生 ST 并重新进入普通拍照模式时，已读入的选择会进入原厂设置封包。首次冷开机不在开机、取景或快门线程读取色彩库：先打开一次上述选择页，让它恢复已存方案，然后重新进入照片模式。其他原生外观（含 FL3）保持原值。LUT 强度可随槽保存，尚不参与本版计算。切换“关闭”也在下次进入普通照片模式的原厂设置发送时体现；没有即时预览或每按一次快门重新发送的承诺。
 
