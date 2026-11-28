@@ -1,0 +1,245 @@
+"""Drive one ordinary EVF refresh with the SD/AP/CP look and real native Gamma.
+
+The harness connects source lookup, rebuild/reuse, ready and publish boundaries.
+It supplies ordinary-mode eligibility and holds native input parameters fixed.
+No camera, display-frame timing, or other ISP blocks are emulated.
+"""
+import hashlib
+import json
+import struct
+import tempfile
+from pathlib import Path
+
+from factory_evf_rebuild import FactoryEvfRebuild, STOCK_RECORD, WORK
+from factory_evf_mode2 import FactoryEvfMode2
+import test_evf_gamma_reuse as native
+from test_photo_look_apply import APWithCP, ap, cp
+
+
+class Scenario:
+    def __init__(self, tmp):
+        files = {}
+        for name, digest in native.LOOKS:
+            raw = (native.ROOT/'build/a7m4-public-looks'/f'filters_fuji_{name}.json').read_bytes()
+            assert hashlib.sha256(raw).hexdigest() == digest
+            files[name+'.json'] = raw
+        self.records = [bytes(json.loads(r)['parameters']['live']['gamma']['records'][0]) +
+                        struct.pack('<I', 2) for r in files.values()]
+        self.cp = cp.CpUnicornHarness(*cp.inspect_elf(cp.build_cp_elf(tmp)),synthetic_gamma=True)
+        self.ap = APWithCP(*ap.parse_ap_elf(ap.build_ap_m3_elf(tmp)),0x10000000,files)
+        self.ap.peer = self.cp
+        self.cp.call(self.cp.syms['a9clut_cp_boot_init'])
+        assert self.ap.request(ap.REQ_SCAN)==0
+        for i in range(2):
+            assert self.ap.request(ap.REQ_IMPORT,i,i)==0
+        self.factory = FactoryEvfRebuild()
+        self.consumer = FactoryEvfMode2()
+        self.vm = native.Replay(self.factory.stock)
+        self.cp.mu.mem_map(native.SLOTS[0]&~0xfff, 3*0x1000)
+        self.vm.seed(0,[r[:native.Y_SIZE] for r in self.records])
+        # Start from a published factory rebuild, not from fabricated pointers.
+        initial, meta = self.factory.rebuild(active_bank=1)
+        self.vm.mu.mem_write(native.SLOTS[0]+native.GAMMA, initial.raw)
+        self.vm.mu.mem_write(native.SLOTS[0]+native.META, meta.raw)
+        self.job = self.cp.SCRATCH+0xb000
+        self.stock = self.factory.stock[STOCK_RECORD-native.BASE:STOCK_RECORD-native.BASE+576]
+
+    def call(self, name, *args, **kwargs):
+        return self.cp.call(self.cp.syms['a9evf_'+name],*args,**kwargs)
+
+    def select(self, look):
+        assert (self.ap.request(ap.REQ_OFF) if look is None else self.ap.request(ap.REQ_PREVIEW,look)) == 0
+
+    def mirror(self):
+        for bank, contents in zip(native.SLOTS,self.vm.banks(),strict=True):
+            self.cp.mu.mem_write(bank,contents)
+        for addr in (native.ACTIVE,native.PARAMS):
+            self.cp.mu.mem_write(addr,self.vm.read(addr,1))
+
+    def active(self):
+        return self.vm.read(native.ACTIVE,1)[0]
+
+    def addressed_curve(self, slot):
+        y, div = struct.unpack('<II',self.vm.read(slot+native.GAMMA+12,8))
+        assert y in {w+native.Y for w in native.SLOTS} and div in {w+WORK+0x22c for w in native.SLOTS}
+        return self.vm.read(y,native.Y_SIZE), self.vm.read(div,12*4)
+
+    def check_mode2(self, record):
+        index=self.active()
+        result=self.consumer.consume(*self.vm.banks(),index)
+        slot=native.SLOTS[index]
+        assert result is not None and result.active_index==index
+        assert (result.y_source,result.divisions_source)==(slot+native.Y,slot+WORK+0x22c)
+        assert result.output.y==struct.unpack_from('<129I',record)
+        assert result.output.divisions==tuple(record[native.Y_SIZE:native.Y_SIZE+12])
+
+    def independent_output(self, slot):
+        block, meta=self.vm.outputs(slot)
+        # Preserve all bytes, canonicalizing only the two verified internal
+        # pointers, and only after checking the actual, dereferenced result.
+        assert struct.unpack_from('<II',block,12)==(slot+native.Y,slot+WORK+0x22c)
+        assert self.addressed_curve(slot)==(self.vm.read(slot+native.Y,native.Y_SIZE),
+                                           self.vm.read(slot+WORK+0x22c,12*4))
+        return block[:12]+struct.pack('<II',native.Y,WORK+0x22c)+block[20:],meta
+
+    def refresh(self, look, action, *, eligible=True, dirty=False, during=None,
+                late=None, corrupt=None, publish=True, qualify=True):
+        vm=self.vm
+        active=self.active()
+        src,dst=native.SLOTS[active],native.SLOTS[active^1]
+        presented=self.addressed_curve(src)
+        vm.mu.mem_write(native.DIRTY,bytes([dirty]))
+        assert vm.run(0xB6E7EC,native.RETURN,native.PACKET)==native.RETURN
+        native_dirty=vm.read(native.PARAMS,1)[0]
+        assert native_dirty==int(dirty)
+        self.mirror()
+        assert self.call('begin',int(eligible),self.job)==action
+        if during is not None: during()
+        guards=vm.guards()
+        if action==2:
+            calls=[]
+            def resolve(phase,work,original_bytes):
+                assert work==dst+WORK and original_bytes==self.stock
+                original=STOCK_RECORD
+                # A different work object is never a source for this job.
+                assert self.call('record',self.job,src+WORK,original,phase,stack_words=(1,))==original
+                chosen=self.call('record',self.job,work,original,phase,stack_words=(1,))
+                calls.append(phase)
+                if look is None:
+                    assert chosen==original
+                    return None
+                data=bytes(self.cp.mu.mem_read(chosen,576))
+                assert data==self.records[look]
+                return data
+            work,meta=self.factory.rebuild(active_bank=active,late_override=late,
+                                            record_resolver=resolve)
+            assert calls==[1,2]
+            assert all(read.original_address==STOCK_RECORD for read in work.record_reads)
+            expect=self.records[look] if look is not None else self.stock
+            assert work.direct_y==struct.unpack_from('<129I',expect)
+            assert work.y==struct.unpack_from('<129I',late if late is not None else expect)
+            assert (meta.main_row,meta.column)==(0,6)
+            vm.mu.mem_write(dst+native.GAMMA,work.raw)
+            vm.mu.mem_write(dst+native.META,meta.raw)
+        else:
+            assert action in (1,3) and not native_dirty
+            ahead=vm.outputs(src)
+            assert vm.run(0xB6E902,native.READY_STORE)==native.READY_STORE
+            assert vm.outputs(dst)==ahead
+            original=vm.banks()
+            self.mirror()
+            # A stale callback must not write pointer words to the new active slot.
+            self.cp.mu.mem_write(native.ACTIVE,bytes([active^1]))
+            assert not self.call('after_copy',self.job)
+            assert all(bytes(self.cp.mu.mem_read(va,native.STRIDE))==old
+                       for va,old in zip(native.SLOTS,original))
+            self.cp.mu.mem_write(native.ACTIVE,bytes([active]))
+            assert self.call('after_copy',self.job)==1
+            for i, va in enumerate(native.SLOTS):
+                expected=bytearray(original[i])
+                if va==dst:
+                    struct.pack_into('<II',expected,native.GAMMA+12,va+native.Y,va+WORK+0x22c)
+                got=bytes(self.cp.mu.mem_read(va,native.STRIDE))
+                assert got==expected
+                if va==dst: vm.mu.mem_write(va+native.GAMMA+12,got[native.GAMMA+12:native.GAMMA+20])
+            assert not self.call('after_copy',self.job)
+        # The callback/reuse step has completed, but the active slot has not
+        # changed. Check its pointer targets before ready and before publish.
+        assert self.addressed_curve(src)==presented
+        vm.mu.reg_write(native.arm.UC_ARM_REG_R4,dst)
+        assert vm.run(native.READY_STORE,native.AFTER_READY,1)==native.AFTER_READY
+        assert self.active()==active and vm.guards()==guards and vm.read(dst+native.READY,1)==b'\1'
+        if corrupt is not None:
+            vm.mu.mem_write(dst+corrupt,bytes([vm.read(dst+corrupt,1)[0]^1]))
+        self.mirror()
+        assert bool(self.call('finish',self.job,1))==qualify
+        assert not self.call('finish',self.job,1)
+        assert vm.read(native.DIRTY,1)==bytes([dirty])
+        assert self.addressed_curve(src)==presented
+        if publish:
+            vm.mu.mem_write(native.RAM+0x240,b'\1')
+            assert vm.run(0xB6E9F0,native.AFTER_PUBLISH,native.RAM+0x240)==native.AFTER_PUBLISH
+            assert self.active()==active^1
+        return self.independent_output(dst)
+
+
+def main():
+    with tempfile.TemporaryDirectory() as td:
+        s=Scenario(Path(td))
+        s.refresh(None,2)
+        s.select(0)
+        a=s.refresh(0,2)
+        assert s.refresh(0,1)==a
+        s.select(1)
+        # B is active after the copy. A has the new look before it is
+        # published. Reading THROUGH B's pointers must still return ACROS.
+        prior=native.SLOTS[s.active()]
+        b=s.refresh(1,2,publish=False)
+        assert s.addressed_curve(prior)[0]==s.records[0][:native.Y_SIZE]
+        assert s.addressed_curve(native.SLOTS[s.active()^1])[0]==s.records[1][:native.Y_SIZE]
+        s.check_mode2(s.records[0])
+        # Off after the refresh took its snapshot must not turn the
+        # in-progress B callback back into the stock record.
+        assert s.refresh(1,2,during=lambda:s.select(None))==b
+        s.check_mode2(s.records[1])
+        stock=s.refresh(None,2)
+        s.check_mode2(s.stock)
+        assert s.refresh(None,1)==stock
+        assert len({p[0] for p in (a,b,stock)})==3
+        s.select(0)
+        s.refresh(0,2,publish=False)  # ready alone does not make A active
+        assert s.refresh(0,2)==a
+        assert s.refresh(0,1)==a
+        # A changed companion byte must invalidate a cache hit even if the
+        # active slot index, complete Y array and look bank all still match.
+        src=native.SLOTS[s.active()]
+        s.vm.mu.mem_write(src+native.META+0x15,b'\xfd')
+        assert s.refresh(0,2)==a
+        s.refresh(0,2,dirty=True)
+        s.select(1)
+        s.refresh(1,2,late=s.records[0],qualify=False)
+        assert s.refresh(1,2)==b
+        assert s.refresh(None,2,eligible=False)==stock
+        assert s.refresh(None,1,eligible=False)==stock
+        assert s.refresh(1,2)==b
+        # Do not label a claimed rebuild if its final Y agrees but its X or
+        # divisions are different when the producer reaches ready.
+        for offset in (WORK+0x28+4,WORK+0x22c):
+            s.refresh(1,2,dirty=True,corrupt=offset,qualify=False)
+            s.refresh(1,2)
+        # Enter with a stock copy that still points back to the other
+        # slot. Only a byte-identical priming copy can preserve its live data.
+        assert s.refresh(1,1)==b
+        src,dst=native.SLOTS[s.active()],native.SLOTS[s.active()^1]
+        s.vm.mu.mem_write(src+native.GAMMA+12,struct.pack('<II',dst+native.Y,dst+WORK+0x22c))
+        s.select(0)
+        s.mirror()
+        s.cp.mu.mem_write(native.PARAMS,b'\1')
+        assert s.call('begin',1,s.job)==0  # native dirty wins
+        div_byte=dst+WORK+0x22c
+        before=s.vm.read(div_byte,1)
+        s.vm.mu.mem_write(div_byte,bytes([before[0]^1]))
+        s.mirror()
+        assert s.call('begin',1,s.job)==0  # active resolves to different data
+        assert not s.call('after_copy',s.job) and not s.call('finish',s.job,1)
+        s.vm.mu.mem_write(div_byte,before)
+        assert s.refresh(None,3,qualify=False)==b  # still B, not requested A
+        assert s.refresh(0,2)==a
+        s.select(1)
+        assert s.refresh(1,2)==b
+        # A missing completion/overlap must not bless a slot based on
+        # the earlier job; disable cache reuse without blocking the caller.
+        s.mirror()
+        s.cp.mu.mem_write(native.PARAMS,b'\1')
+        assert s.call('begin',1,s.job)==2
+        s.cp.mu.mem_write(native.PARAMS,b'\0')
+        assert s.call('begin',1,s.job+0x80)==2
+        assert not s.call('finish',s.job,0) and not s.call('finish',s.job+0x80,0)
+        s.refresh(1,2,qualify=False)
+        s.refresh(1,2,qualify=False)
+    print('[PASS] Ordinary EVF: menu A/B/Off, native Gamma rebuild, slot-local Y/division pointers '
+          'through copy, pre-publication reads, native-alias priming, late override and overlap')
+
+
+if __name__=='__main__':
+    main()

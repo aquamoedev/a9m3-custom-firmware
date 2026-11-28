@@ -10,13 +10,19 @@ typedef struct {
     uint32_t cell[A9PHOTO_MAX_SLOTS];
 } a9photo_book;
 
-/* One zero-initialized book per CP session. Reconfigure at a quiescent pool
- * boundary only; retain the book (and its serials) across pool activations. */
-int a9photo_configure(a9photo_book *book, uint32_t base, uint32_t count);
-uint32_t a9photo_take(a9photo_book *book, uint32_t task);
-/* Snapshot the choice on successful ordinary creation, even if native ST
- * classification is only available later. Share/copy do not call this. */
-int a9photo_created(a9photo_book *book, uint32_t ticket, uint32_t task);
+/* One zero-initialized book per CP session; retain its serials across pool
+ * activations. Serialize first use and changes of pool geometry at quiescence.
+ * Only the ordinary 0x4C2CB8 continuation calls this: task is its allocation
+ * (R6), image is its Image::Create result (R0), snapshot_matched is 1 only
+ * if the source passed the 0xBA78CE comparison in this construction.
+ * Copy/Share never call this. Returns the new ticket, or zero without
+ * registering. ST classification is separate. */
+uint32_t a9photo_ordinary_image_acquired(a9photo_book *book, uint32_t task,
+                                        uint32_t image, int snapshot_matched);
+/* Only the ordinary zero-reference return path calls this, after 0x4C1688
+ * and before publishing task on the native free list at 0xBA8EA8. The native
+ * caller must still own the slot exclusively. Returns whether it cleared a record. */
+int a9photo_before_final_return(a9photo_book *book, uint32_t task);
 /* Call only when native ST has been established for this ordinary task. */
 int a9photo_bind_st(a9photo_book *book, uint32_t ticket, uint32_t task);
 /* Caller must hold the original task reference AND supply its original ticket.
@@ -44,5 +50,4 @@ int a9photo_develop_grid(const a9photo_book *book, const uint32_t *a,
  * Return the owner's seven source records, without touching the native slots. */
 int a9photo_pqd_sources(const a9photo_book *book, uint32_t ticket, uint32_t p,
                         const uint8_t *sources[7]);
-int a9photo_return(a9photo_book *book, uint32_t ticket);
 #endif

@@ -1,7 +1,8 @@
 """Interleave two real A7M4 looks on independent simulated capture-pool owners.
 
-The harness supplies native lifetime events, ordinary ST classification and
-the carried ticket. It does not insert an allocator/ISP hook or render pixels.
+The harness supplies the native pool and Image events, the snapshot comparison,
+ordinary ST classification and the explicit PQD ticket. It does not run the
+native allocator or worker, insert an ISP hook, or render pixels.
 """
 import ctypes
 import hashlib
@@ -16,10 +17,70 @@ from test_photo_look_apply import APWithCP, ap, cp
 
 ROOT = Path(__file__).resolve().parents[1]
 STRIDE, DESC = 0x6900, 0x343c
+POOL = 0x013bf54c
 FILES = {
     'acros': 'ffd83376abc31fcbe1d67241064db69af0f36e631ea81e4b0dd3ea6c5eda3dff',
     'velvia': '1622a5110557acfd83de60d9069f23c1b412e4173491622af7ab7be56b272baa',
 }
+
+
+class CapturePoolReplay:
+    """Replay the native words and event order at the two adapter boundaries."""
+
+    def __init__(self, peer, book, base):
+        self.peer, self.mu, self.book = peer, peer.mu, book
+        self.image_cursor = peer.SCRATCH + 0x2000
+        self.mu.mem_map(base, (490 * STRIDE + 0xfff) & ~0xfff)
+
+    def call(self, name, *args):
+        return self.peer.call(self.peer.syms['a9photo_' + name], self.book, *args)
+
+    def word(self, address):
+        return struct.unpack('<I', self.mu.mem_read(address, 4))[0]
+
+    def put(self, address, value):
+        self.mu.mem_write(address, struct.pack('<I', value))
+
+    def activate(self, base, count, first=()):
+        slots = [base + i * STRIDE for i in range(count)]
+        assert len(set(first)) == len(first) and set(first) <= set(slots)
+        slots = list(first) + [p for p in slots if p not in first]
+        for slot, nxt in zip(slots, slots[1:] + [0], strict=True):
+            self.put(slot, nxt)
+            self.put(slot + 4, 0)
+        self.mu.mem_write(POOL, struct.pack('<6I', slots[0], count, count, 0,
+                                            base, count * STRIDE))
+
+    def take_native(self):
+        task = self.word(POOL)
+        if not task:
+            return 0
+        self.put(POOL, self.word(task))
+        self.put(POOL + 8, self.word(POOL + 8) - 1)
+        self.put(task + 4, 1)
+        return task
+
+    def image(self, task):
+        image = self.image_cursor
+        self.image_cursor += 0x48
+        self.put(image, task)
+        return image
+
+    def release_native(self, task, *, registered):
+        refs = self.word(task + 4)
+        assert refs
+        self.put(task + 4, refs - 1)
+        before = bytes(self.mu.mem_read(POOL, 0x18))
+        next_word = self.word(task)
+        # The real integration calls the adapter only on the final branch.
+        # Also try it on a nonfinal release here to exercise its guard.
+        assert bool(self.call('before_final_return', task)) == (refs == 1 and registered)
+        assert bytes(self.mu.mem_read(POOL, 0x18)) == before
+        assert self.word(task) == next_word and self.word(task + 4) == refs - 1
+        if refs == 1:
+            self.put(task, self.word(POOL))
+            self.put(POOL, task)
+            self.put(POOL + 8, self.word(POOL + 8) + 1)
 
 
 def check_payload(peer, ptr, look):
@@ -69,16 +130,11 @@ def main():
         for i in range(3):
             assert host.request(ap.REQ_IMPORT, i, i) == 0
         book, base = peer.SCRATCH + 0x10000, 0x12345000
-        def call(name, *args):
-            return peer.call(peer.syms['a9photo_' + name], book, *args)
-        assert not call('take', base)
-        assert not call('configure', 0xffff0000, 2 + 1)
-        assert not call('configure', base, 491)
-        assert call('configure', base, 490)
-        assert not any(call('take', v) for v in (base-4, base+2, base+490*STRIDE))
+        pool = CapturePoolReplay(peer, book, base)
+        call = pool.call
+        acquired = 'ordinary_image_acquired'
         ta, tb, tc, td_disable = base, base+489*STRIDE, base+STRIDE, base+2*STRIDE
-        for task in (ta, tb):
-            peer.mu.mem_map((task+DESC+0x1a0) & ~0xfff, 0x1000)
+        pool.activate(base, 490, (ta, tb, tc, td_disable))
         def lookup(ticket, task):
             return call('lookup', ticket, task + DESC)
         grid_ctx = book+0x1600
@@ -145,14 +201,25 @@ def main():
                 expected.extend(ap.m1.native_codec.expand_matrix(list(terms[i:i+6]), diagonal))
             assert ok and actual == sentinel[:2] + struct.pack('<27h', *expected) + sentinel[-2:]
         select(0)
-        a = call('take', ta)
-        assert a and not call('take', ta) and not lookup(a, ta)
-        assert not call('bind_st', a, ta) and not call('created', a, tb)
-        assert call('created', a, ta) and not call('configure', base, 2)
+        assert pool.take_native() == ta
+        ia = pool.image(ta)
+        for invalid in (base-4, base+2, base+490*STRIDE):
+            assert not call(acquired, invalid, ia, 1)
+        for bad_base, bad_count in ((0xffff0000, 3), (base, 491), (base, 0)):
+            pool.put(POOL + 0x10, bad_base)
+            pool.put(POOL + 4, bad_count)
+            assert not call(acquired, ta, ia, 1)
+        pool.put(POOL + 0x10, base)
+        pool.put(POOL + 4, 490)
+        a = call(acquired, ta, ia, 1)
+        assert a and not call(acquired, ta, ia, 1) and not lookup(a, ta)
         select(1)
-        b = call('take', tb)
-        assert b and b != a and call('created', b, tb)
-        assert not call('created', a, ta) and not call('bind_st', a, tb)
+        assert pool.take_native() == tb
+        ib = pool.image(tb)
+        assert not call(acquired, tb, ia, 1)
+        # The last slot is in range even though the free count has decreased.
+        b = call(acquired, tb, ib, 1)
+        assert b and b != a and not call('bind_st', a, tb)
         assert not lookup(a, ta) and not lookup(b, tb)
         grid_source(a, ta)
         grid_source(b, tb)
@@ -163,8 +230,14 @@ def main():
         # late ST decision can consult the current menu choice.
         assert call('bind_st', b, tb) and call('bind_st', a, ta)
         assert not call('bind_st', a, ta)
-        unbound = call('take', tc)
-        assert unbound and not call('bind_st', unbound, tc) and not lookup(unbound, tc)
+        # A copied task can use the same pool, with refcount 1 and matching
+        # bytes. Its creation does not reach the ordinary continuation.
+        assert pool.take_native() == tc
+        pool.image(tc)
+        pool.put(tc + 0x138, pool.word(ta + 0x138))
+        assert not call('bind_st', a, tc)
+        cc1(None, tc, None)
+        grid_source(None, tc)
         vm = FactoryWork()
         grid_vm = FactoryGridWork(peer)
         grid_outputs = {}
@@ -196,25 +269,47 @@ def main():
         pqd(a, tb+0x20, False)
         pqd(a, ta+DESC, False)
         cc1(a, tb, None)
-        cc1(unbound, tc, None)
         grid_source(a, tb)
-        grid_source(unbound, tc)
         grid_source(a, ta, null_ctx=True)
         grid_source(a, ta, null_out=True)
         grid_source(0, ta)
-        assert call('return', a) and not lookup(a, ta) and not call('return', a)
+        pool.put(ta + 4, 2)  # replay a native additional reference
+        pool.release_native(ta, registered=True)
+        assert pool.word(ta + 4) == 1 and lookup(a, ta)
+        cc1(None, ta, looks[0])
+        pool.release_native(ta, registered=True)
+        assert not lookup(a, ta) and not call('before_final_return', ta)
         cc1(None, ta, None)
         grid_source(None, ta)
         matrix(None, ta, None, [1536]*3, 0)
         for invalid in (ta+4, base-STRIDE, base+490*STRIDE, -DESC):
             grid_source(None, invalid)
-        off = call('take', ta)
-        assert off and off != a and call('created', off, ta)
+        # Reuse the exact address first for a derived Image: no adapter call,
+        # no inherited recipe even with the previous task's data still there.
+        assert pool.take_native() == ta
+        pool.image(ta)
+        cc1(None, ta, None)
+        pqd(a, ta+0x20, False)
+        pool.release_native(ta, registered=False)
+        # A successful Image with a refreshed-looking field but failed source
+        # comparison may not create a record either, even with a look active.
+        select(0)
+        assert pool.take_native() == ta
+        mismatch = pool.image(ta)
+        pool.put(ta + 0x138, 0)
+        assert not call(acquired, ta, mismatch, 0)
+        assert not call(acquired, ta, mismatch, -1)
+        cc1(None, ta, None)
+        assert not call('bind_st', a, ta)
+        pool.release_native(ta, registered=False)
+        assert host.request(ap.REQ_OFF) == 0
+        assert pool.take_native() == ta
+        off = call(acquired, ta, pool.image(ta), 1)
+        assert off and off != a
         select(0)
         assert call('bind_st', off, ta) and not lookup(off, ta)
         cc1(None, ta, None)
         grid_source(None, ta)
-        assert not lookup(unbound, tc)
         cc1(off, ta, None)
         cc1(a, ta, None)
         grid_source(off, ta)
@@ -223,25 +318,27 @@ def main():
         matrix(a, ta, None, [1536]*3, 0)
         pqd(a, ta+0x20, False)
         pqd(off, ta+0x20, False)
-        assert not call('created', a, ta) and not call('bind_st', a, ta) and not call('return', a)
+        assert not call('bind_st', a, ta) and not call('before_final_return', ta)
         check_payload(peer, lookup(b, tb), looks[1])
         select(2)
-        disabled = call('take', td_disable)
-        assert disabled and call('created', disabled, td_disable)
+        assert pool.take_native() == td_disable
+        disabled = call(acquired, td_disable, pool.image(td_disable), 1)
+        assert disabled
         grid_source(disabled, td_disable)
         select(0)
         assert call('bind_st', disabled, td_disable) and lookup(disabled, td_disable)
         grid_source(disabled, td_disable, 0)
         grid_source(None, td_disable, 0)
         grid_source(disabled, tb)
-        for t in (off, unbound, b, disabled):
-            assert call('return', t)
-        assert call('configure', 0, 0) and not lookup(b, tb)
-        assert call('configure', base, 2)
-        newer = call('take', ta)
+        for task, registered in ((ta, True), (tc, False), (tb, True), (td_disable, True)):
+            pool.release_native(task, registered=registered)
+        assert pool.word(POOL + 8) == 490 and not lookup(b, tb)
+        pool.activate(base, 2)
+        assert pool.take_native() == ta
         select(1)  # original A address is now a new native owner of Velvia
         grid_source(None, ta)
-        assert newer not in (0, off, a) and call('created', newer, ta) and call('bind_st', newer, ta)
+        newer = call(acquired, ta, pool.image(ta), 1)
+        assert newer not in (0, off, a) and call('bind_st', newer, ta)
         assert not lookup(a, ta) and not lookup(off, ta)
         check_payload(peer, lookup(newer, ta), looks[1])
         cc1(None, ta, looks[1])
@@ -249,18 +346,35 @@ def main():
         grid_source(None, ta, lookup(newer, ta) + ap.m1.BankPayload.photo_grid.offset)
         grid_source(a, ta)
         grid_source(newer, ta, lookup(newer, ta) + ap.m1.BankPayload.photo_grid.offset)
-        assert call('return', newer)
+        pool.release_native(ta, registered=True)
         # Last allowed serial may be used once. Even a pool relocation cannot
         # make any prior ticket valid through arithmetic wraparound.
         peer.mu.mem_write(book + 8, struct.pack('<I', (0x7fffff-1) << 8))
-        last = call('take', ta)
-        assert last and call('created', last, ta) and call('bind_st', last, ta) and call('return', last)
-        assert call('configure', base+STRIDE, 2) and not call('take', base+STRIDE)
+        assert pool.take_native() == ta
+        last = call(acquired, ta, pool.image(ta), 1)
+        assert last and call('bind_st', last, ta)
+        pool.release_native(ta, registered=True)
+        pool.activate(base+STRIDE, 2)
+        assert pool.take_native() == tc
+        assert not call(acquired, tc, pool.image(tc), 1)
         assert not lookup(last, base+STRIDE)
+        # Image pool exhaustion returns NULL without proven task cleanup.
+        # Use the other slot, whose serial is not exhausted, and leave its
+        # allocation outstanding instead of fabricating a release.
+        assert pool.take_native() == td_disable
+        assert not call(acquired, td_disable, 0, 1)
+        assert pool.word(td_disable + 4) == 1
+        assert not call('before_final_return', td_disable)
+        assert not lookup(disabled, td_disable)
+        cc1(None, td_disable, None)
+        assert pool.take_native() == 0 and pool.word(POOL + 8) == 0
+        pool.release_native(tc, registered=False)
     print('[PASS] ACROS / Velvia / Off: interleaved owners retain matrix and grid, write their own '
           '24 CC1 values and supply 28 native direct Gamma results; stale/unclassified owners use no look')
     print('[PASS] Four A9 factory Copy3DLUT runs: 405 words each match the A7 table and raw JSON, '
           'including negative values, both guards, and explicit bound grid disablement')
+    print('[PASS] Native layout: final release clears before reuse; copied tasks, failed Image '
+          'creation and failed snapshot comparison do not acquire a recipe')
 
 
 if __name__ == '__main__':

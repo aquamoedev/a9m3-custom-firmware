@@ -7,6 +7,9 @@ MEMORY {
     CLUT_RX (rx)  : ORIGIN = 0x00110000, LENGTH = 0x00018000 /* 96 KiB RX mapped at boot */
 }
 
+/* Keep the ordinary-EVF data interface in the research component. Callers
+ * must distinguish an observed ready write from actual slot publication. */
+EXTERN(a9evf_begin a9evf_record a9evf_after_copy a9evf_finish)
 SECTIONS {
     .slack : {
         KEEP(*(.slack*))

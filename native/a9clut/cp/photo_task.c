@@ -5,15 +5,22 @@
 #define DESCRIPTOR 0x343cu
 #define INDEX_MASK 511u
 #define SERIAL_MAX (UINT32_MAX >> 9)
-enum { VACANT = 0, UNBOUND = 1, STOCK = 2, PENDING_STOCK = 3, PENDING_BASE = 0x40 };
+#define NATIVE_POOL 0x013bf54cu
+#define POOL_TOTAL 0x04u
+#define POOL_BASE 0x10u
+#define TASK_REFS 0x04u
+enum { VACANT = 0, STOCK = 2, PENDING_STOCK = 3, PENDING_BASE = 0x40 };
 _Static_assert(A9PHOTO_MAX_SLOTS <= INDEX_MASK + 1, "ticket index width");
+
+static uint32_t native_word(uint32_t address) {
+    return *(const volatile uint32_t *)(uintptr_t)address;
+}
 
 /* A cell is serial:24 | state:8. A ticket is serial:23 | pool index:9.
  * Atomic transitions retain the serial on return. Exhaustion disables the
  * slot for this CP session instead of making an earlier ticket valid again. */
-int a9photo_configure(a9photo_book *b, uint32_t base, uint32_t count) {
-    if (!b || count > A9PHOTO_MAX_SLOTS || ((base == 0) != (count == 0)) ||
-        (count && ((base & 3u) || base > UINT32_MAX - (count * STRIDE - 1u)))) return 0;
+static int use_pool(a9photo_book *b, uint32_t base, uint32_t count) {
+    if (base == b->base && count == b->count) return 1;
     for (uint32_t i = 0; i < b->count; i++)
         if (__atomic_load_n(&b->cell[i], __ATOMIC_ACQUIRE) & 255u) return 0;
     b->base = base;
@@ -21,21 +28,33 @@ int a9photo_configure(a9photo_book *b, uint32_t base, uint32_t count) {
     return 1;
 }
 
-static int pool_index(const a9photo_book *b, uint32_t task, uint32_t *index) {
-    if (!b || task < b->base) return 0;
-    uint32_t delta = task - b->base, i = delta / STRIDE;
-    if (i >= b->count || delta % STRIDE) return 0;
+static int slot_index(uint32_t base, uint32_t count, uint32_t task, uint32_t *index) {
+    if (task < base) return 0;
+    uint32_t delta = task - base, i = delta / STRIDE;
+    if (i >= count || delta % STRIDE) return 0;
     *index = i;
     return 1;
 }
 
-uint32_t a9photo_take(a9photo_book *b, uint32_t task) {
+uint32_t a9photo_ordinary_image_acquired(a9photo_book *b, uint32_t task,
+                                        uint32_t image, int snapshot_matched) {
+    if (!b || !image || (image & 3u) || snapshot_matched != 1 ||
+        !g_a9clut_cp.initialized) return 0;
+    uint32_t base = native_word(NATIVE_POOL + POOL_BASE);
+    uint32_t count = native_word(NATIVE_POOL + POOL_TOTAL);
     uint32_t i;
-    if (!pool_index(b,task,&i)) return 0;
+    if (!base || (base & 3u) || !count || count > A9PHOTO_MAX_SLOTS ||
+        base > UINT32_MAX - (count * STRIDE - 1u) ||
+        !slot_index(base, count, task, &i) || native_word(image) != task ||
+        !native_word(task + TASK_REFS)) return 0;
+    uint32_t marker = __atomic_load_n(&g_a9clut_cp.active_marker, __ATOMIC_ACQUIRE);
+    if (marker && !a9clut_is_custom_marker(marker)) return 0;
+    uint32_t pending = marker ? PENDING_BASE + a9clut_marker_to_bank(marker) : PENDING_STOCK;
+    if (!use_pool(b, base, count)) return 0;
     uint32_t old = __atomic_load_n(&b->cell[i], __ATOMIC_ACQUIRE);
     uint32_t serial = (old >> 8) + 1u;
     if ((old & 255u) != VACANT || serial > SERIAL_MAX) return 0;
-    uint32_t next = (serial << 8) | UNBOUND;
+    uint32_t next = (serial << 8) | pending;
     if (!__atomic_compare_exchange_n(&b->cell[i], &old, next, 0,
                                      __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return 0;
     return (serial << 9) | i;
@@ -47,16 +66,6 @@ static int valid(const a9photo_book *b, uint32_t t) {
 
 static int matches(const a9photo_book *b, uint32_t t, uint32_t address, uint32_t offset) {
     return valid(b, t) && address == b->base + (t & INDEX_MASK) * STRIDE + offset;
-}
-
-int a9photo_created(a9photo_book *b, uint32_t t, uint32_t task) {
-    if (!matches(b, t, task, 0) || !g_a9clut_cp.initialized) return 0;
-    uint32_t marker = __atomic_load_n(&g_a9clut_cp.active_marker, __ATOMIC_ACQUIRE);
-    if (marker && !a9clut_is_custom_marker(marker)) return 0;
-    uint32_t pending = marker ? PENDING_BASE + a9clut_marker_to_bank(marker) : PENDING_STOCK;
-    uint32_t serial = (t >> 9) << 8, expected = serial | UNBOUND;
-    return __atomic_compare_exchange_n(&b->cell[t & INDEX_MASK], &expected,
-                                      serial | pending, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
 }
 
 int a9photo_bind_st(a9photo_book *b, uint32_t t, uint32_t task) {
@@ -94,11 +103,16 @@ int a9photo_pqd_sources(const a9photo_book *b, uint32_t t, uint32_t p, const uin
     return 1;
 }
 
-int a9photo_return(a9photo_book *b, uint32_t t) {
-    if (!valid(b, t)) return 0;
-    uint32_t *cell = &b->cell[t & INDEX_MASK];
+int a9photo_before_final_return(a9photo_book *b, uint32_t task) {
+    uint32_t i;
+    if (!b || !slot_index(b->base, b->count, task, &i) ||
+        b->base != native_word(NATIVE_POOL + POOL_BASE) ||
+        b->count != native_word(NATIVE_POOL + POOL_TOTAL) ||
+        native_word(task + TASK_REFS)) return 0;
+    uint32_t *cell = &b->cell[i];
     uint32_t old = __atomic_load_n(cell, __ATOMIC_ACQUIRE);
-    while ((old >> 8) == (t >> 9) && (old & 255u) != VACANT)
+    uint32_t serial = old >> 8;
+    while ((old >> 8) == serial && (old & 255u) != VACANT)
         if (__atomic_compare_exchange_n(cell, &old, old & ~255u, 0,
                                         __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return 1;
     return 0;
@@ -135,7 +149,8 @@ int a9photo_grid_source(const a9photo_book *b, uint32_t t, const uint32_t *a,
  * A[1]. A descriptor retained by an asynchronous callback is not an owner. */
 static uint32_t held_develop_ticket(const a9photo_book *b, const uint32_t *a) {
     uint32_t i;
-    if (!a || a[1] < DESCRIPTOR || !pool_index(b,a[1]-DESCRIPTOR,&i)) return 0;
+    if (!b || !a || a[1] < DESCRIPTOR ||
+        !slot_index(b->base, b->count, a[1] - DESCRIPTOR, &i)) return 0;
     uint32_t w = __atomic_load_n(&b->cell[i], __ATOMIC_ACQUIRE);
     if (!a9clut_is_custom_marker(w & 255u)) return 0;
     return ((w >> 8) << 9) | i;

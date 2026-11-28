@@ -32,7 +32,7 @@ __attribute__((retain)) void a9clut_enter_still_settings(void *settings, void *r
     uint8_t *p = settings, saved[8];
     /* Base ST alone does not distinguish a native custom slot. Only borrow
      * scalars for the direct-ST input pair; pass other inputs through intact. */
-    if (!p || word_le(p+0xf0) != 0u || word_le(p+0xf4) != 0u) goto unmodified;
+    if (!p || !a9clut_source_is_direct_st(word_le(p+0xf0),word_le(p+0xf4))) goto unmodified;
 #ifdef A9CLUT_NATIVE_SCALARS
     int16_t values[8];
     if (!a9clut_saved_still_values(values)) goto unmodified;

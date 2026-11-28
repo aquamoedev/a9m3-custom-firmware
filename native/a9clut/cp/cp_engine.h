@@ -6,6 +6,7 @@
 #include "a9clut_proto.h"
 #include "cache_core.h"
 #include "p6_blend.h"
+#include "evf_gamma.h"
 
 /* Relocated 178 x 7 Gamma pointer table in CLUT_RW (52 stock + 63*2 custom).
  * Stock 0x482F52/483876/4838C4/4839AA/B70CCE movw/movt are patched to point here. */
@@ -26,6 +27,7 @@ typedef struct {
     p6c_lease          upload_lease;
     uint8_t            stage_buf[A9CLUT_P3_FULL_BYTES];
     uint8_t            published_sha[P6C_BANKS][32];
+    a9evf_history      evf;
 
 } a9clut_cp_state;
 

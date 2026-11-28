@@ -332,7 +332,8 @@ def main():
         wrapper = root/'packet.c'
         wrapper.write_text('#include "photo_look_packet.h"\n'
                            '__declspec(dllexport) int project(uint8_t *p, size_t n, unsigned l, '
-                           'const a9clut_frame_look *s, unsigned c){return a9clut_project_look(p,n,l,s,c);}',
+                           'const a9clut_frame_look *s, unsigned c, uint32_t sel, uint32_t base)'
+                           '{return a9clut_project_look(p,n,l,s,c,sel,base);}',
                            encoding='ascii')
         dll = root/'packet.dll'
         ap.m1.zig_cc(['-shared', '-O2', '-Wall', '-Werror', '-I'+str(ap.AP_DIR),
@@ -341,7 +342,7 @@ def main():
         cleanup.callback(_ctypes.FreeLibrary, lib._handle)
         project = lib.project
         project.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint32,
-                            ctypes.c_void_p, ctypes.c_uint32]
+                            ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32]
         project.restype = ctypes.c_int
         def read_look():
             dest = host.scratch + 0x6000
@@ -360,8 +361,9 @@ def main():
             for off, cmd, val in zip(offs, cmds, (style,250,0,0,1,0,5,3,2)):
                 buf[off:off+12] = struct.pack('<BBHII', 5, 0, cmd, 0x938517ca if live else off, val)
             return buf, offs
-        def apply(buf, layout, n=None, s=look, policy=1):
-            return project((ctypes.c_ubyte*len(buf)).from_buffer(buf), len(buf) if n is None else n, layout,s,policy)
+        def apply(buf, layout, n=None, s=look, policy=1, selector=0, base=0):
+            return project((ctypes.c_ubyte*len(buf)).from_buffer(buf), len(buf) if n is None else n,
+                           layout,s,policy,selector,base)
         for is_live, key in [(0, 'photo'), (1, 'live')]:
             for native in [1,2,3,5,13,15,16,17,18,19,20,255]:
                 buf, _ = packet(native, is_live)
@@ -382,6 +384,10 @@ def main():
                         before = bytes(mixed)
                         assert not apply(mixed, 1) and mixed == before
             old = bytes(buf)
+            for selector in (*range(0x0a,0x10),0x100,0xffffffff):
+                assert not apply(buf,is_live,selector=selector) and buf==old
+            for base in (1,11,0x100,0xffffffff):
+                assert not apply(buf,is_live,base=base) and buf==old
             wrong = list(expected_adj); wrong[6] = 0
             for args in [dict(s=bytes(32)),dict(s=struct.pack('<QII8h',gen,bank+1,marker,*expected_adj)),
                          dict(s=struct.pack('<QII8h',gen,bank,marker,*wrong)),dict(n=len(buf)-1),dict(policy=0)]:
@@ -390,13 +396,15 @@ def main():
                 buf[:] = old
                 assert apply(buf, is_live, policy=policy) == 1
                 expected = bytearray(old)
-                for i,(at,v) in enumerate(zip(offs,(marker,*expected_adj))):
+                for i,(at,v) in enumerate(zip(offs,(0,*expected_adj))):
                     if i != 1 or policy == 1: expected[at+8] = v & 255
                 assert buf == expected
             out = peer.SCRATCH + 0x2500
             # This is a 48-byte mathematical endpoint fixture for each authored
             # branch, not the 32-byte stock auxiliary routine or proof of live view.
-            assert peer.call(peer.syms['a9clut_cp_cc1_gate'], out, buf[off+8], 0, is_live) == 1
+            assert buf[off:off+12]==old[off:off+12]
+            assert peer.call(peer.syms['a9clut_cp_cc1_gate'], out, buf[off+8], 0, is_live) == 0
+            assert peer.call(peer.syms['a9clut_cp_cc1_gate'], out, marker, 0, is_live) == 1
             b, d1, d2 = doc['parameters'][key]['coefficients']['values']
             expected = b + [x+y for x,y in zip(b,d1)] + [x+y for x,y in zip(b,d2)]
             assert struct.unpack('<24h', peer.mu.mem_read(out, 48)) == tuple(expected)
@@ -413,7 +421,7 @@ def main():
             for layout in (0,1):
                 records, offsets = packet(0,layout)
                 assert apply(records, layout, s=s) == 1
-                assert [records[k+8] for k in offsets] == [marker, *(v & 255 for v in values)]
+                assert [records[k+8] for k in offsets] == [0, *(v & 255 for v in values)]
         assert request(ap.REQ_PREVIEW, 0, delta=edit) == 0 and read_look() == look
         files = {k: bytes(v) for k,v in host.internal_fs.items()}
         assert request(ap.REQ_COMMIT, 0, strength=50) < 0
