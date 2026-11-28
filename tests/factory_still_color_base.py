@@ -58,6 +58,7 @@ DISPATCH_RANGE = (0xDF6350, 0xDF6354,
                   '1ba69c305cd3b1e16c605452e006948bcca0ff9327b153788385a3eb0ae77663')
 CP_VA_BASE = 0x108000
 CP_SHA256 = '5da0e9124aa927f2b2fc7b47fb362522cd617fd647a4ccd45e34a5784ac675fe'
+CN2_SHA256 = '3f34a20e950b5b13bf4de82861437bb7651490b279db90e07bfded127e5ce562'
 ROOT = Path(__file__).resolve().parents[1]
 STOCK_CP = (ROOT.parent / 'unpacked/a9m3_fw/firmware.tar_unpacked'
             / '0700_part_image/dev/nflasha8_unpacked/cpapp-b.bin')
@@ -277,7 +278,10 @@ def main():
     matrix = [v for end in candidate['block13'] for row in end for v in row]
     cp_ranges = read_cp_ranges(args.cp)
     print(f'[PASS] stock CP SHA-256 and {len(cp_ranges)} IDA-verified ranges')
-    replay = Replay(args.template.read_bytes(), cp_ranges)
+    template = args.template.read_bytes()
+    if hashlib.sha256(template).hexdigest() != CN2_SHA256:
+        raise ValueError('expected the original ILCE-9M3 4.00 CN2 settings template')
+    replay = Replay(template, cp_ranges)
     replay.build()
     replay.dispatch_case0()
     print('[PASS] stock A/B construction and dispatch-0 call edges')

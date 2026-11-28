@@ -1,5 +1,6 @@
 #include "photo_task.h"
 #include "cp_engine.h"
+#include "cache_common.h"
 
 #define STRIDE 0x6900u
 #define DESCRIPTOR 0x343cu
@@ -9,7 +10,7 @@
 #define POOL_TOTAL 0x04u
 #define POOL_BASE 0x10u
 #define TASK_REFS 0x04u
-enum { VACANT = 0, STOCK = 2, PENDING_STOCK = 3, PENDING_BASE = 0x40 };
+enum { VACANT = 0, PENDING_BASE = 0x40 };
 enum { CREATION_OPEN = 1, CREATION_COMPARED = 2 };
 #define ALLOC_FRAME 0x38u
 #define COMPARE_TO_OUTER 0xa0u
@@ -45,7 +46,8 @@ static int slot_index(uint32_t base, uint32_t count, uint32_t task, uint32_t *in
 int a9photo_ordinary_creation_begin(a9photo_creation *c, uint32_t sp,
                                     uint32_t lr, uint32_t task) {
     if (!c) return 0;
-    *c = (a9photo_creation){0};
+    c->phase = 0;
+    c->look.direct_st = 0;
     if (!sp || (sp & 7u) || sp > UINT32_MAX - ALLOC_FRAME ||
         lr != ORDINARY_RETURN || !task || (task & 3u)) return 0;
     c->outer_sp = sp + ALLOC_FRAME;
@@ -55,7 +57,8 @@ int a9photo_ordinary_creation_begin(a9photo_creation *c, uint32_t sp,
 }
 
 int a9photo_ordinary_snapshot_observed(a9photo_creation *c,
-                                       const a9photo_snapshot_site *s) {
+                                       const a9photo_snapshot_site *s,
+                                       const a9photo_snapshot_look *look) {
     if (!c || !s || c->phase != CREATION_OPEN ||
         !s->sp || s->sp > UINT32_MAX - COMPARE_TO_OUTER ||
         s->sp + COMPARE_TO_OUTER != c->outer_sp || s->saved_r4 != c->task ||
@@ -64,7 +67,24 @@ int a9photo_ordinary_snapshot_observed(a9photo_creation *c,
     c->request_id = s->r0;
     c->snapshot_id = s->r3;
     c->phase = CREATION_COMPARED;
+    if (s->r0 == s->r3 && look && look->snapshot_id == s->r3 && look->direct_st == 1u)
+        c->look = *look;
     return s->r0 == s->r3;
+}
+
+static int published_look(const a9photo_snapshot_look *look) {
+    if (look->bank >= P6C_BANKS || !look->generation) return 0;
+    p6c_lease lease = {0};
+    if (p6c_acquire(&g_a9clut_cp.cache, look->bank, look->generation, &lease) != P6C_OK)
+        return 0;
+    const a9clut_bank_payload *bp = g_a9clut_cp.bank_pool[look->bank];
+    int matched = bp && bp->strength == look->strength &&
+        cache_equal(g_a9clut_cp.published_sha[look->bank], look->content_sha256,
+                    sizeof(look->content_sha256));
+    /* The original publication reference is retained until CP reset; this
+     * temporary lease synchronizes and validates the published tuple. */
+    (void)p6c_release(&g_a9clut_cp.cache, &lease);
+    return matched;
 }
 
 uint32_t a9photo_ordinary_image_acquired(a9photo_book *b, a9photo_creation *c,
@@ -72,8 +92,10 @@ uint32_t a9photo_ordinary_image_acquired(a9photo_book *b, a9photo_creation *c,
                                         uint32_t image, uint32_t image_task) {
     if (!c || !c->phase || sp != c->outer_sp) return 0;
     int matched = c->phase == CREATION_COMPARED &&
-                  c->task == task && c->request_id == c->snapshot_id;
-    *c = (a9photo_creation){0};
+                  c->task == task && c->request_id == c->snapshot_id &&
+                  c->look.direct_st == 1u &&
+                  c->look.snapshot_id == c->snapshot_id;
+    c->phase = 0;
     if (!matched || !b || !image || (image & 3u) || image_task != task ||
         !g_a9clut_cp.initialized) return 0;
     uint32_t base = native_word(NATIVE_POOL + POOL_BASE);
@@ -83,9 +105,8 @@ uint32_t a9photo_ordinary_image_acquired(a9photo_book *b, a9photo_creation *c,
         base > UINT32_MAX - (count * STRIDE - 1u) ||
         !slot_index(base, count, task, &i) ||
         !native_word(task + TASK_REFS)) return 0;
-    uint32_t marker = __atomic_load_n(&g_a9clut_cp.active_marker, __ATOMIC_ACQUIRE);
-    if (marker && !a9clut_is_custom_marker(marker)) return 0;
-    uint32_t pending = marker ? PENDING_BASE + a9clut_marker_to_bank(marker) : PENDING_STOCK;
+    if (!published_look(&c->look)) return 0;
+    uint32_t pending = PENDING_BASE + c->look.bank;
     if (!use_pool(b, base, count)) return 0;
     uint32_t old = __atomic_load_n(&b->cell[i], __ATOMIC_ACQUIRE);
     uint32_t serial = (old >> 8) + 1u;
@@ -109,11 +130,8 @@ int a9photo_bind_st(a9photo_book *b, uint32_t t, uint32_t task) {
     uint32_t *cell = &b->cell[t & INDEX_MASK];
     uint32_t old = __atomic_load_n(cell, __ATOMIC_ACQUIRE), tag = old & 255u;
     if ((old >> 8) != (t >> 9)) return 0;
-    uint32_t next;
-    if (tag == PENDING_STOCK) next = STOCK;
-    else if (tag >= PENDING_BASE && tag < PENDING_BASE + P6C_BANKS)
-        next = a9clut_bank_to_marker(tag - PENDING_BASE);
-    else return 0;
+    if (tag < PENDING_BASE || tag >= PENDING_BASE + P6C_BANKS) return 0;
+    uint32_t next = a9clut_bank_to_marker(tag - PENDING_BASE);
     return __atomic_compare_exchange_n(cell, &old, (old & ~255u) | next, 0,
                                        __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
 }

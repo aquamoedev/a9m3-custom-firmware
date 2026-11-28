@@ -10,10 +10,22 @@ typedef struct {
     uint32_t cell[A9PHOTO_MAX_SLOTS];
 } a9photo_book;
 
+/* A trusted provider must attach this identity to the exact native settings
+ * snapshot being compared, before the task observer runs. No production
+ * provider exists. Neither an equal sequence nor a valid bank alone proves
+ * provenance. NULL means no custom look (including Off). */
+typedef struct {
+    uint64_t generation;
+    uint32_t snapshot_id, direct_st, bank, strength;
+    uint8_t content_sha256[32];
+} a9photo_snapshot_look;
+_Static_assert(sizeof(a9photo_snapshot_look) == 56, "snapshot look layout");
+
 /* Private to one live ordinary creation frame. Never share between frames,
  * save after unwind, or reuse without begin (which also clears on failure). */
 typedef struct {
     uint32_t outer_sp, task, phase, request_id, snapshot_id;
+    a9photo_snapshot_look look;
 } a9photo_creation;
 
 /* Values captured before executing CMP at 0xBA78CE, using its native SP
@@ -29,14 +41,18 @@ typedef struct {
  * and R0 (pool take result). Start a fresh scope even for a failed take. */
 int a9photo_ordinary_creation_begin(a9photo_creation *creation, uint32_t alloc_sp,
                                     uint32_t creation_lr, uint32_t task);
-/* Observe only the first matching caller/frame/task at 0xBA78CE. Returns 1
- * for equal captured operands; a genuine mismatch cannot be retried. */
+/* Observe only the first matching caller/frame/task at 0xBA78CE. Copy the
+ * supplied snapshot identity by value, never retain its pointer. Returns 1
+ * for equal captured operands even without a look; the observation cannot
+ * be retried to replace a missing or rejected identity. */
 int a9photo_ordinary_snapshot_observed(a9photo_creation *creation,
-                                       const a9photo_snapshot_site *site);
+                                       const a9photo_snapshot_site *site,
+                                       const a9photo_snapshot_look *look);
 /* Only at 0x4C2CB8: native SP, R6, R0 and the task word of the successful
  * Image (observed by the adapter on the native path; zero on failure).
  * This consumes the outer frame's evidence once, even on failure. Copy/Share
- * do not call this. Returns a ticket, or zero. ST classification is separate.
+ * do not call this. Returns a ticket only for a verified snapshot look.
+ * Native task ST qualification is still required before custom lookup.
  * Retain the zero-initialized book's serials across pool activations; serialize
  * first use and geometry changes at quiescence. */
 uint32_t a9photo_ordinary_image_acquired(a9photo_book *book, a9photo_creation *creation,

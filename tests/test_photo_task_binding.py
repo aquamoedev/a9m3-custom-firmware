@@ -1,11 +1,13 @@
 """Interleave two real A7M4 looks on independent simulated capture-pool owners.
 
-The harness supplies the pool and Image events, input IDs, ordinary ST
-classification and the explicit PQD ticket. Factory Thumb slices produce the
-comparison operands and frame words. The full native allocator, constructor,
-worker and ISP are not run.
+The harness supplies the snapshot's immutable look identity (no production
+provider exists), pool and Image events, input IDs, ordinary ST qualification
+and the explicit PQD ticket. Factory Thumb slices produce the comparison
+operands and frame words. The full allocator, constructor, worker and ISP are
+not run.
 """
 import ctypes
+from dataclasses import dataclass, replace
 import hashlib
 import json
 import struct
@@ -26,6 +28,20 @@ FILES = {
 }
 
 
+@dataclass(frozen=True)
+class SnapshotLook:
+    generation: int
+    sequence: int
+    direct_st: int
+    bank: int
+    strength: int
+    sha: bytes
+
+    def encode(self):
+        return struct.pack('<Q4I32s', self.generation, self.sequence,
+                           self.direct_st, self.bank, self.strength, self.sha)
+
+
 class CapturePoolReplay:
     """Replay the native words and event order at the adapter boundaries."""
 
@@ -33,7 +49,7 @@ class CapturePoolReplay:
 
     def __init__(self, peer, book, base):
         self.peer, self.mu, self.book = peer, peer.mu, book
-        self.scope, self.site = book + 0x1800, book + 0x1900
+        self.scope, self.site, self.identity = book + 0x1800, book + 0x1900, book + 0x1940
         self.image_cursor = peer.SCRATCH + 0x2000
         self.mu.mem_map(base, (490 * STRIDE + 0xfff) & ~0xfff)
         self.mu.mem_map(SNAPSHOT_ID & ~0xfff, 0x1000)
@@ -79,9 +95,12 @@ class CapturePoolReplay:
     def begin(self, take, *, scope=None):
         return self.creation_event('creation_begin', *take, scope=scope)
 
-    def observe(self, site, *, scope=None):
+    def observe(self, site, look=None, *, scope=None):
         self.mu.mem_write(self.site, struct.pack('<8I', *site))
-        return self.creation_event('snapshot_observed', self.site, scope=scope)
+        if look is not None:
+            self.mu.mem_write(self.identity, look.encode())
+        return self.creation_event('snapshot_observed', self.site,
+                                   self.identity if look is not None else 0, scope=scope)
 
     def acquired(self, task, image, *, frame=FRAME, scope=None, image_task=None):
         if image_task is None:
@@ -90,9 +109,10 @@ class CapturePoolReplay:
                               self.book, self.scope if scope is None else scope,
                               frame, task, stack_words=(image, image_task))
 
-    def register(self, task, image):
-        take, site = capture_comparison(self.FRAME, task, 17, 17)
-        assert self.begin(take) and self.observe(site)
+    def register(self, task, image, look):
+        sequence = look.sequence if look is not None else 17
+        take, site = capture_comparison(self.FRAME, task, sequence, sequence)
+        assert self.begin(take) and self.observe(site, look)
         return self.acquired(task, image)
 
     def release_native(self, task, *, registered):
@@ -112,22 +132,25 @@ class CapturePoolReplay:
             self.put(POOL + 8, self.word(POOL + 8) + 1)
 
 
-def check_creation_evidence(pool, task, image):
+def check_creation_evidence(pool, task, image, look, *, before_image):
     outer, other = pool.FRAME, pool.FRAME - 0x200
     take, site = capture_comparison(outer, task, 0xAA, 0xAA)
     inner_take, inner_site = capture_comparison(other, task, 0xAA, 0xAA)
-    inner_scope = pool.scope + 0x40
+    inner_scope = pool.scope + 0x80
     acquire = pool.acquired
+    def observe(site, **kwargs):
+        return pool.observe(site, look, **kwargs)
+
     assert not acquire(task, image)  # No observed creation.
     for field in (1, 2, 3, 4, 5):  # live LR, saved task and three saved LRs
         wrong = list(site)
         wrong[field] ^= 4
-        assert pool.begin(take) and not pool.observe(wrong)
+        assert pool.begin(take) and not observe(wrong)
         assert not acquire(task, image)
 
     assert pool.begin(take) and pool.begin(inner_take, scope=inner_scope)
-    assert not pool.observe(inner_site)
-    assert pool.observe(inner_site, scope=inner_scope)
+    assert not observe(inner_site)
+    assert observe(inner_site, scope=inner_scope)
     assert not acquire(task, image, frame=other)  # Inner frame cannot use outer scope.
     assert not acquire(task, image, scope=inner_scope)
     assert not acquire(task, 0, frame=other, scope=inner_scope)
@@ -135,29 +158,30 @@ def check_creation_evidence(pool, task, image):
     assert not acquire(task, image)  # Outer never got a comparison.
 
     # A new take clears even unconsumed evidence at the same frame/task address.
-    assert pool.begin(take) and pool.observe(site)
+    assert pool.begin(take) and observe(site)
     assert pool.begin(take) and not acquire(task, image)
-    assert pool.begin(take) and pool.observe(site)
+    assert pool.begin(take) and observe(site)
     assert not pool.begin((take[0], take[1], 0)) and not acquire(task, image)
-    assert pool.begin(take) and pool.observe(site)
+    assert pool.begin(take) and observe(site)
     assert not pool.begin((take[0], take[1] ^ 4, task)) and not acquire(task, image)
 
-    assert pool.begin(take) and pool.observe(site)
+    assert pool.begin(take) and observe(site)
     assert not acquire(task + STRIDE, image) and not acquire(task, image)
-    assert pool.begin(take) and pool.observe(site)
+    assert pool.begin(take) and observe(site)
     assert not acquire(task, 0xFFFF0000, image_task=0)  # Never dereference an Image address argument.
     assert not acquire(task, image)
 
     # A captured mismatch remains a mismatch after the live words become equal.
     _, mismatch = capture_comparison(outer, task, 0xAA, 0xBB)
-    assert pool.begin(take) and not pool.observe(mismatch)
+    assert pool.begin(take) and not observe(mismatch)
     pool.put(task + TASK_ID, 0xAA)
     pool.put(SNAPSHOT_ID, 0xAA)
-    assert not pool.observe(site) and not acquire(task, image)
+    assert not observe(site) and not acquire(task, image)
     assert not acquire(task, image)
 
     # Conversely, consume the proven match even after those words diverge.
-    assert pool.begin(take) and pool.observe(site)
+    assert pool.begin(take) and observe(site)
+    before_image()
     pool.put(task + TASK_ID, 0xCC)
     pool.put(SNAPSHOT_ID, 0xDD)
     ticket = acquire(task, image)
@@ -201,6 +225,7 @@ def main():
         assert looks[0]['photo'][start:end] != looks[1]['photo'][start:end]
     assert looks[0]['grids']['photo'] != looks[1]['grids']['photo']
     originals['z-disabled.json'] = ap.m1.look_v2.encode(ap.m1.make_valid_look(with_grid=False))
+    docs.append(json.loads(originals['z-disabled.json']))
     with tempfile.TemporaryDirectory() as td:
         tmp = Path(td)
         peer = cp.CpUnicornHarness(*cp.inspect_elf(cp.build_cp_elf(tmp, photo_tasks=True)),
@@ -260,6 +285,13 @@ def main():
             assert ok and bytes(peer.mu.mem_read(out-2, 52)) == sentinel[:2] + expected + b'ZZ'
         def select(slot):
             assert host.request(ap.REQ_PREVIEW, slot) == 0
+        def snapshot_look(slot, sequence=0xAA):
+            # Fixture only: capture the publication when constructing this
+            # snapshot, never when the Image is delivered.
+            status, bank, marker, generation = peer.send_rpc(cp.OP_STATUS, 0x8100 + slot)
+            assert status == 0 and marker == 0xC0 + bank and generation
+            return SnapshotLook(generation, sequence, 1, bank, 100,
+                                bytes.fromhex(docs[slot]['payload_sha256']))
         def matrix(ticket, task, look, diagonal, group):
             ctx, out = book+0x1400, book+0x1500
             sentinel = bytes(range(58))
@@ -282,32 +314,39 @@ def main():
                 expected.extend(ap.m1.native_codec.expand_matrix(list(terms[i:i+6]), diagonal))
             assert ok and actual == sentinel[:2] + struct.pack('<27h', *expected) + sentinel[-2:]
         select(0)
+        look_a = snapshot_look(0)
         assert pool.take_native() == ta
         ia = pool.image(ta)
         for invalid in (base-4, base+490*STRIDE):
-            assert not pool.register(invalid, pool.image(invalid))
+            assert not pool.register(invalid, pool.image(invalid), look_a)
         assert not pool.begin((pool.FRAME - 0x38, 0x4c2c63, base+2))
         for bad_base, bad_count in ((0xffff0000, 3), (base, 491), (base, 0)):
             pool.put(POOL + 0x10, bad_base)
             pool.put(POOL + 4, bad_count)
-            assert not pool.register(ta, ia)
+            assert not pool.register(ta, ia, look_a)
         pool.put(POOL + 0x10, base)
         pool.put(POOL + 4, 490)
-        a = check_creation_evidence(pool, ta, ia)
-        assert not pool.register(ta, ia) and not lookup(a, ta)
-        select(1)
+        def switch_to_b():
+            select(1)
+            peer.mu.mem_write(pool.identity, snapshot_look(1).encode())
+        a = check_creation_evidence(pool, ta, ia, look_a, before_image=switch_to_b)
+        assert not pool.register(ta, ia, look_a) and not lookup(a, ta)
+        look_b = snapshot_look(1)
+        assert look_b.sequence == look_a.sequence and look_b.bank != look_a.bank
         assert pool.take_native() == tb
         ib = pool.image(tb)
-        assert not pool.register(tb, ia)
+        assert not pool.register(tb, ia, look_b)
         # The last slot is in range even though the free count has decreased.
-        b = pool.register(tb, ib)
+        take, site = capture_comparison(pool.FRAME, tb, look_b.sequence, look_b.sequence)
+        assert pool.begin(take) and pool.observe(site, look_b)
+        assert host.request(ap.REQ_OFF) == 0
+        b = pool.acquired(tb, ib)
         assert b and b != a and not call('bind_st', a, tb)
         assert not lookup(a, ta) and not lookup(b, tb)
         grid_source(a, ta)
         grid_source(b, tb)
         assert not lookup(a, tb) and not lookup(b, ta)
         assert not call('lookup', a, ta+0x341c)
-        assert host.request(ap.REQ_OFF) == 0
         # Both ordinary objects are classified only now, after Off. Neither
         # late ST decision can consult the current menu choice.
         assert call('bind_st', b, tb) and call('bind_st', a, ta)
@@ -380,32 +419,54 @@ def main():
         mismatch = pool.image(ta)
         pool.put(ta + 0x138, 0)
         take, site = capture_comparison(pool.FRAME, ta, 17, 18)
-        assert pool.begin(take) and not pool.observe(site)
+        assert pool.begin(take) and not pool.observe(site, replace(look_a, sequence=18))
         assert not pool.acquired(ta, mismatch)
         cc1(None, ta, None)
         assert not call('bind_st', a, ta)
         pool.release_native(ta, registered=False)
         assert host.request(ap.REQ_OFF) == 0
         assert pool.take_native() == ta
-        off = pool.register(ta, pool.image(ta))
-        assert off and off != a
-        select(0)
-        assert call('bind_st', off, ta) and not lookup(off, ta)
-        cc1(None, ta, None)
-        grid_source(None, ta)
-        cc1(off, ta, None)
-        cc1(a, ta, None)
-        grid_source(off, ta)
-        grid_source(a, ta)
-        matrix(off, ta, None, [1536]*3, 0)
-        matrix(a, ta, None, [1536]*3, 0)
-        pqd(a, ta+0x20, False)
-        pqd(off, ta+0x20, False)
+        off_image = pool.image(ta)
+        take, site = capture_comparison(pool.FRAME, ta, look_b.sequence, look_b.sequence)
+        assert pool.begin(take) and pool.observe(site)
+        select(1)
+        assert not pool.observe(site, look_b) and not pool.acquired(ta, off_image)
+        assert not pool.acquired(ta, off_image)
+        for wrong in (
+            None,
+            replace(look_b, direct_st=0),
+            replace(look_b, direct_st=2),
+            replace(look_b, sequence=look_b.sequence + 1),
+            replace(look_b, bank=63),
+            replace(look_b, generation=0),
+            replace(look_b, generation=look_b.generation + 1),
+            replace(look_b, sha=look_a.sha),
+            replace(look_b, sha=look_b.sha[:-1] + bytes([look_b.sha[-1] ^ 1])),
+            replace(look_b, strength=look_b.strength - 1),
+        ):
+            assert pool.begin(take) and pool.observe(site, wrong)
+            assert not pool.observe(site, look_b)
+            ticket = pool.acquired(ta, off_image)
+            assert not ticket
+            cc1(None, ta, None)
+            grid_source(None, ta)
+            matrix(None, ta, None, [1536]*3, 0)
+            pqd(ticket, ta+0x20, False)
         assert not call('bind_st', a, ta) and not call('before_final_return', ta)
         check_payload(peer, lookup(b, tb), looks[1])
+        pool.release_native(ta, registered=False)
+        # Capture A before the switch, then start a fresh native task while
+        # B is active. A and B deliberately use the same sequence value.
+        select(0)
+        delayed_look = snapshot_look(0, look_b.sequence)
+        select(1)
+        assert pool.take_native() == ta
+        delayed = pool.register(ta, pool.image(ta), delayed_look)
+        assert delayed and call('bind_st', delayed, ta)
+        check_payload(peer, lookup(delayed, ta), looks[0])
         select(2)
         assert pool.take_native() == td_disable
-        disabled = pool.register(td_disable, pool.image(td_disable))
+        disabled = pool.register(td_disable, pool.image(td_disable), snapshot_look(2))
         assert disabled
         grid_source(disabled, td_disable)
         select(0)
@@ -420,9 +481,9 @@ def main():
         assert pool.take_native() == ta
         select(1)  # original A address is now a new native owner of Velvia
         grid_source(None, ta)
-        newer = pool.register(ta, pool.image(ta))
-        assert newer not in (0, off, a) and call('bind_st', newer, ta)
-        assert not lookup(a, ta) and not lookup(off, ta)
+        newer = pool.register(ta, pool.image(ta), snapshot_look(1))
+        assert newer not in (0, a) and call('bind_st', newer, ta)
+        assert not lookup(a, ta)
         check_payload(peer, lookup(newer, ta), looks[1])
         cc1(None, ta, looks[1])
         matrix(None, ta, looks[1], [1024,2048,1536], 7)
@@ -434,18 +495,18 @@ def main():
         # make any prior ticket valid through arithmetic wraparound.
         peer.mu.mem_write(book + 8, struct.pack('<I', (0x7fffff-1) << 8))
         assert pool.take_native() == ta
-        last = pool.register(ta, pool.image(ta))
+        last = pool.register(ta, pool.image(ta), look_b)
         assert last and call('bind_st', last, ta)
         pool.release_native(ta, registered=True)
         pool.activate(base+STRIDE, 2)
         assert pool.take_native() == tc
-        assert not pool.register(tc, pool.image(tc))
+        assert not pool.register(tc, pool.image(tc), look_b)
         assert not lookup(last, base+STRIDE)
         # Image pool exhaustion returns NULL without proven task cleanup.
         # Use the other slot, whose serial is not exhausted, and leave its
         # allocation outstanding instead of fabricating a release.
         assert pool.take_native() == td_disable
-        assert not pool.register(td_disable, 0)
+        assert not pool.register(td_disable, 0, look_b)
         assert not pool.acquired(td_disable, pool.image(td_disable))
         assert pool.word(td_disable + 4) == 1
         assert not call('before_final_return', td_disable)
@@ -461,6 +522,8 @@ def main():
           'creation and failed snapshot comparison do not acquire a recipe')
     print('[PASS] Factory CMP inputs and saved frame provenance: reject wrong frames, consume '
           'once and keep the historical result after native memory changes')
+    print('[PASS] Snapshot look: A survives selection of B before creation or Image; B survives Off; '
+          'Off, missing, non-ST and mismatched identities never use the active look')
 
 
 if __name__ == '__main__':
