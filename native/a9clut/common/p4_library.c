@@ -650,25 +650,29 @@ int32_t p4_library_commit_selection(p4l_context *c, uint32_t slot, const p4l_ide
     return p6_library_commit(c, slot, identity, NULL);
 }
 
-int32_t p6_library_delete(p4l_context *c, uint32_t slot_mask) {
+static int32_t delete_slots(p4l_context *c, uint32_t slot_mask, int release_selection) {
     int32_t rc = begin_op(c, P4L_INDEX);
     if (rc) return rc;
     if (!c->ready) return end_op(c, P4L_IO);
     if (slot_mask & ~((1u << P4L_SLOTS) - 1u)) return end_op(c, P4L_ARGUMENT);
     if (slot_mask == 0u) return end_op(c, P4L_NOOP);
 
-    /* Ensure no deleted slot is currently committed or preview-pinned */
-    for (uint32_t i = 0; i < P4L_SLOTS; i++) {
-        if (!(slot_mask & (1u << i))) continue;
-        if (c->current.committed_slot == i) return end_op(c, P4L_BUSY);
-        if ((c->current.mask & (1u << i)) && id_is_protected(&c->current, &c->current.slot[i].id))
-            return end_op(c, P4L_BUSY);
-    }
-
     p4l_snapshot *next = &c->tx_next;
     *next = c->current;
     for (uint32_t i = 0; i < P4L_SLOTS; i++) {
         if (!(slot_mask & (1u << i))) continue;
+        if (next->committed_slot == i) {
+            if (!release_selection) return end_op(c, P4L_BUSY);
+            next->committed_slot = P4L_OFF_SLOT;
+            l_zero(&next->committed, sizeof(next->committed));
+        }
+        for (uint32_t p = 0; p < P4L_PINS; p++) {
+            if (!(next->mask & (1u << i)) || !(next->pin_mask & (1u << p)) ||
+                !id_equal(&next->pin[p].id, &next->slot[i].id)) continue;
+            if (!release_selection) return end_op(c, P4L_BUSY);
+            next->pin_mask &= ~(1u << p);
+            l_zero(&next->pin[p], sizeof(next->pin[p]));
+        }
         next->mask &= ~(1u << i);
         next->pending_mask &= ~(1u << i);
         l_zero(&next->slot[i], sizeof(next->slot[i]));
@@ -678,6 +682,14 @@ int32_t p6_library_delete(p4l_context *c, uint32_t slot_mask) {
     rc = commit_index_tx(c, next);
     if (rc == P4L_OK) gc_unreferenced_records(c);
     return end_op(c, rc);
+}
+
+int32_t p6_library_delete(p4l_context *c, uint32_t slot_mask) {
+    return delete_slots(c, slot_mask, 0);
+}
+
+int32_t p6_library_delete_inactive(p4l_context *c, uint32_t slot_mask) {
+    return delete_slots(c, slot_mask, 1);
 }
 
 int32_t p4_library_set_preview(p4l_context *c, const p4l_identity *identity) {

@@ -83,6 +83,9 @@ int32_t p4_library_commit_selection(p4l_context *, uint32_t slot,
 int32_t p6_library_commit(p4l_context *, uint32_t slot,
                           const p4l_identity *, const p6_settings *);
 int32_t p6_library_delete(p4l_context *, uint32_t slot_mask);
+/* Caller has stopped any runtime use of the targeted slots. Remove the
+ * selection and pins for those slots in the same durable index update. */
+int32_t p6_library_delete_inactive(p4l_context *, uint32_t slot_mask);
 int32_t p4_library_set_preview(p4l_context *, const p4l_identity *identity);
 int32_t p4_library_protect(p4l_context *, const p4l_identity *, uint32_t count);
 int32_t p4_library_load(p4l_context *, const p4l_identity *, p4_json_result *);

@@ -392,20 +392,16 @@ static int32_t apply_slot_to_cp(uint32_t slot, const p6_settings *st, int is_com
     a9clut_compute_effective_adj(defs, eff_st.delta, eff_adj);
     clut_free(compiled);
 
-    if (is_commit) {
-        rc = p6_library_commit(g_a9clut_ap.lib_ctx, slot, &snap->slot[slot].id, &eff_st);
-        if (rc != P4L_OK) return rc;
-    } else {
-        (void)p4_library_set_preview(g_a9clut_ap.lib_ctx, &snap->slot[slot].id);
-    }
-
+    /* The CP already confirmed this activation. Track it even when updating
+     * the saved index or preview pin subsequently fails. */
     ap_lock();
     g_a9clut_ap.active_marker   = marker;
     g_a9clut_ap.active_slot     = slot;
     g_a9clut_ap.active_settings = eff_st;
     cache_copy(g_a9clut_ap.active_adj, eff_adj, (uint32_t)sizeof(eff_adj));
     ap_unlock();
-    return P4L_OK;
+    if (is_commit) return p6_library_commit(g_a9clut_ap.lib_ctx, slot, &snap->slot[slot].id, &eff_st);
+    return p4_library_set_preview(g_a9clut_ap.lib_ctx, &snap->slot[slot].id);
 }
 
 uint32_t a9clut_worker_submit(uint32_t kind, uint32_t slot, uint32_t cand_or_mask,
@@ -428,6 +424,17 @@ uint32_t a9clut_worker_submit(uint32_t kind, uint32_t slot, uint32_t cand_or_mas
     ap_unlock();
     a9clut_worker_kick_async();
     return gen;
+}
+
+/* Runtime selection and saved selection change at different points. Only
+ * publish OFF locally after the peer confirms, even if a later disk write fails. */
+static int32_t stop_runtime(void) {
+    if (a9clut_ap_ipc_off() != A9CLUT_ST_OK) return P4L_UNCERTAIN;
+    ap_lock();
+    g_a9clut_ap.active_marker = 0u;
+    g_a9clut_ap.active_slot = P4L_OFF_SLOT;
+    ap_unlock();
+    return P4L_OK;
 }
 
 int32_t a9clut_worker_step_once(void) {
@@ -464,13 +471,8 @@ int32_t a9clut_worker_step_once(void) {
             break;
         }
         if (req.slot == P4L_OFF_SLOT) {
-            (void)a9clut_ap_ipc_off();
-            (void)p4_library_set_preview(g_a9clut_ap.lib_ctx, NULL);
-            ap_lock();
-            g_a9clut_ap.active_marker = 0u;
-            g_a9clut_ap.active_slot = P4L_OFF_SLOT;
-            ap_unlock();
-            rc = P4L_OK;
+            rc = stop_runtime();
+            if (rc == P4L_OK) rc = p4_library_set_preview(g_a9clut_ap.lib_ctx, NULL);
         } else {
             rc = apply_slot_to_cp(req.slot, &req.settings, 0);
         }
@@ -479,18 +481,8 @@ int32_t a9clut_worker_step_once(void) {
 
     case A9CLUT_REQ_COMMIT: {
         if (req.slot == P4L_OFF_SLOT) {
-            int32_t orc = a9clut_ap_ipc_off();
-            if (orc != A9CLUT_ST_OK) {
-                rc = P4L_IO;
-            } else {
-                rc = p6_library_commit(g_a9clut_ap.lib_ctx, P4L_OFF_SLOT, NULL, NULL);
-                if (rc == P4L_OK) {
-                    ap_lock();
-                    g_a9clut_ap.active_marker = 0u;
-                    g_a9clut_ap.active_slot = P4L_OFF_SLOT;
-                    ap_unlock();
-                }
-            }
+            rc = stop_runtime();
+            if (rc == P4L_OK) rc = p6_library_commit(g_a9clut_ap.lib_ctx, P4L_OFF_SLOT, NULL, NULL);
         } else {
             rc = apply_slot_to_cp(req.slot, &req.settings, 1);
         }
@@ -499,12 +491,8 @@ int32_t a9clut_worker_step_once(void) {
     }
 
     case A9CLUT_REQ_OFF: {
-        (void)a9clut_ap_ipc_off();
-        rc = p6_library_commit(g_a9clut_ap.lib_ctx, P4L_OFF_SLOT, NULL, NULL);
-        ap_lock();
-        g_a9clut_ap.active_marker = 0u;
-        g_a9clut_ap.active_slot = P4L_OFF_SLOT;
-        ap_unlock();
+        rc = stop_runtime();
+        if (rc == P4L_OK) rc = p6_library_commit(g_a9clut_ap.lib_ctx, P4L_OFF_SLOT, NULL, NULL);
         sync_cached_meta();
         break;
     }
@@ -519,18 +507,10 @@ int32_t a9clut_worker_step_once(void) {
         break;
 
     case A9CLUT_REQ_DELETE: {
-        /* If deleting active/committed slot, transition cleanly to OFF first */
-        p4l_snapshot *snap = &g_ap_snap_buf;
-        if (p4_library_snapshot(g_a9clut_ap.lib_ctx, snap) == P4L_OK) {
-            if (snap->committed_slot < P4L_SLOTS && (req.delete_mask & (1u << snap->committed_slot))) {
-                (void)a9clut_ap_ipc_off();
-                (void)p6_library_commit(g_a9clut_ap.lib_ctx, P4L_OFF_SLOT, NULL, NULL);
-                g_a9clut_ap.active_marker = 0u;
-                g_a9clut_ap.active_slot = P4L_OFF_SLOT;
-            }
-            (void)p4_library_set_preview(g_a9clut_ap.lib_ctx, NULL);
-        }
-        rc = p6_library_delete(g_a9clut_ap.lib_ctx, req.delete_mask);
+        if (req.delete_mask & ~((1u << P4L_SLOTS) - 1u)) { rc = P4L_ARGUMENT; break; }
+        uint32_t active = g_a9clut_ap.active_slot;
+        if (active < P4L_SLOTS && (req.delete_mask & (1u << active))) rc = stop_runtime();
+        if (rc == P4L_OK) rc = p6_library_delete_inactive(g_a9clut_ap.lib_ctx, req.delete_mask);
         sync_cached_meta();
         break;
     }
