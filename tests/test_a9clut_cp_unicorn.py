@@ -84,7 +84,8 @@ def build_cp_elf(tmpdir: Path, *, st_source: Path | None = None, photo_tasks=Fal
         # The replay calls these directly; no firmware entry is redirected.
         entries = " ".join("a9photo_" + n for n in
                            ("configure", "take", "created", "bind_st", "lookup", "return",
-                            "write_cc1", "write_matrix", "pqd_sources", "grid_source"))
+                            "write_cc1", "write_matrix", "pqd_sources", "grid_source",
+                            "develop_cc1", "develop_matrix", "develop_grid"))
         source = layout.read_text(encoding="utf-8")
         layout = tmpdir / "photo_tasks.ld"
         layout.write_text(f"EXTERN({entries})\n" + source, encoding="utf-8")

@@ -32,6 +32,14 @@ int a9photo_write_matrix(const a9photo_book *book, uint32_t ticket, const uint32
  * without a bound recipe, leave *source untouched. */
 int a9photo_grid_source(const a9photo_book *book, uint32_t ticket, const uint32_t *a,
                         const int8_t **source);
+/* Ordinary 0xEB DevIPParallel, on the synchronous path that holds the
+ * native Image reference. No ticket argument crosses the stock color ABI.
+ * Never use these entries for PQD, queued work, or a bare saved descriptor. */
+int a9photo_develop_cc1(const a9photo_book *book, uint32_t *a, int16_t out[24]);
+int a9photo_develop_matrix(const a9photo_book *book, const uint32_t *a,
+                           uint32_t group, int16_t out[27]);
+int a9photo_develop_grid(const a9photo_book *book, const uint32_t *a,
+                         const int8_t **source);
 /* P is the task's PQD request before it splits into per-output handles.
  * Return the owner's seven source records, without touching the native slots. */
 int a9photo_pqd_sources(const a9photo_book *book, uint32_t ticket, uint32_t p,

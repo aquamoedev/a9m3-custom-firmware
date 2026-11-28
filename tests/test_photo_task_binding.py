@@ -87,7 +87,8 @@ def main():
             sentinel = bytes(range(12))
             peer.mu.mem_write(grid_ctx, struct.pack('<2I', 0, task+DESC))
             peer.mu.mem_write(out-4, sentinel)
-            ok = call('grid_source', ticket, 0 if null_ctx else grid_ctx, 0 if null_out else out)
+            args = (0 if null_ctx else grid_ctx, 0 if null_out else out)
+            ok = call('develop_grid', *args) if ticket is None else call('grid_source', ticket, *args)
             actual = bytes(peer.mu.mem_read(out-4, len(sentinel)))
             if expected is None:
                 assert not ok and actual == sentinel
@@ -110,7 +111,7 @@ def main():
             peer.mu.mem_write(ctx, struct.pack('<III', 0, task+DESC, 0))
             sentinel = bytes(range(50))
             peer.mu.mem_write(out-2, sentinel + b'ZZ')
-            ok = call('write_cc1', ticket, ctx, out)
+            ok = call('develop_cc1', ctx, out) if ticket is None else call('write_cc1', ticket, ctx, out)
             if look is None:
                 assert not ok and bytes(peer.mu.mem_read(out-2, 52)) == sentinel + b'ZZ'
                 return
@@ -128,8 +129,11 @@ def main():
             peer.mu.mem_write(out-2, sentinel)
             peer.mu.mem_write(ctx, struct.pack('<III', 0, task+DESC, 0))
             peer.mu.mem_write(task+DESC+0x1a0, struct.pack('<3H', *diagonal))
-            ok = peer.call(peer.syms['a9photo_write_matrix'], book, ticket, ctx, group,
-                           stack_words=(out,))
+            if ticket is None:
+                ok = call('develop_matrix', ctx, group, out)
+            else:
+                ok = peer.call(peer.syms['a9photo_write_matrix'], book, ticket, ctx, group,
+                               stack_words=(out,))
             actual = bytes(peer.mu.mem_read(out-2, len(sentinel)))
             if look is None:
                 assert not ok and actual == sentinel
@@ -164,17 +168,20 @@ def main():
         vm = FactoryWork()
         grid_vm = FactoryGridWork(peer)
         grid_outputs = {}
-        for ticket, task, look in [(b, tb, 1), (a, ta, 0), (b, tb, 1), (a, ta, 0)]:
+        for n,(ticket, task, look) in enumerate([(b, tb, 1), (a, ta, 0), (b, tb, 1), (a, ta, 0)]):
+            # Last two synchronous dispatches receive A only; Gamma still
+            # requires the explicit owner before splitting by output handle.
+            synchronous = ticket if n < 2 else None
             ptr = lookup(ticket, task)
             check_payload(peer, ptr, looks[look])
-            source = grid_source(ticket, task, ptr + ap.m1.BankPayload.photo_grid.offset)
+            source = grid_source(synchronous, task, ptr + ap.m1.BankPayload.photo_grid.offset)
             packed = grid_vm.run(grid_ctx, source, docs[look]['parameters']['grid']['photo'])
             assert grid_outputs.setdefault(look, packed) == packed
             if 1-look in grid_outputs:
                 assert packed != grid_outputs[1-look]
-            cc1(ticket, task, looks[look])
+            cc1(synchronous, task, looks[look])
             for group in range(16):
-                matrix(ticket, task, looks[look], [1024+group, 2048-group, 1536], group)
+                matrix(synchronous, task, looks[look], [1024+group, 2048-group, 1536], group)
             check_gamma_work(vm, peer, pqd(ticket, task+0x20, True), looks[look])
         domain = looks[0]['semantics']['photo']['diagonal_domain']
         for row, (lo, hi) in enumerate(domain):
@@ -196,10 +203,17 @@ def main():
         grid_source(a, ta, null_out=True)
         grid_source(0, ta)
         assert call('return', a) and not lookup(a, ta) and not call('return', a)
+        cc1(None, ta, None)
+        grid_source(None, ta)
+        matrix(None, ta, None, [1536]*3, 0)
+        for invalid in (ta+4, base-STRIDE, base+490*STRIDE, -DESC):
+            grid_source(None, invalid)
         off = call('take', ta)
         assert off and off != a and call('created', off, ta)
         select(0)
         assert call('bind_st', off, ta) and not lookup(off, ta)
+        cc1(None, ta, None)
+        grid_source(None, ta)
         assert not lookup(unbound, tc)
         cc1(off, ta, None)
         cc1(a, ta, None)
@@ -218,15 +232,21 @@ def main():
         select(0)
         assert call('bind_st', disabled, td_disable) and lookup(disabled, td_disable)
         grid_source(disabled, td_disable, 0)
+        grid_source(None, td_disable, 0)
         grid_source(disabled, tb)
         for t in (off, unbound, b, disabled):
             assert call('return', t)
         assert call('configure', 0, 0) and not lookup(b, tb)
         assert call('configure', base, 2)
         newer = call('take', ta)
+        select(1)  # original A address is now a new native owner of Velvia
+        grid_source(None, ta)
         assert newer not in (0, off, a) and call('created', newer, ta) and call('bind_st', newer, ta)
         assert not lookup(a, ta) and not lookup(off, ta)
-        check_payload(peer, lookup(newer, ta), looks[0])
+        check_payload(peer, lookup(newer, ta), looks[1])
+        cc1(None, ta, looks[1])
+        matrix(None, ta, looks[1], [1024,2048,1536], 7)
+        grid_source(None, ta, lookup(newer, ta) + ap.m1.BankPayload.photo_grid.offset)
         grid_source(a, ta)
         grid_source(newer, ta, lookup(newer, ta) + ap.m1.BankPayload.photo_grid.offset)
         assert call('return', newer)

@@ -21,10 +21,17 @@ int a9photo_configure(a9photo_book *b, uint32_t base, uint32_t count) {
     return 1;
 }
 
-uint32_t a9photo_take(a9photo_book *b, uint32_t task) {
+static int pool_index(const a9photo_book *b, uint32_t task, uint32_t *index) {
     if (!b || task < b->base) return 0;
     uint32_t delta = task - b->base, i = delta / STRIDE;
     if (i >= b->count || delta % STRIDE) return 0;
+    *index = i;
+    return 1;
+}
+
+uint32_t a9photo_take(a9photo_book *b, uint32_t task) {
+    uint32_t i;
+    if (!pool_index(b,task,&i)) return 0;
     uint32_t old = __atomic_load_n(&b->cell[i], __ATOMIC_ACQUIRE);
     uint32_t serial = (old >> 8) + 1u;
     if ((old & 255u) != VACANT || serial > SERIAL_MAX) return 0;
@@ -121,4 +128,32 @@ int a9photo_grid_source(const a9photo_book *b, uint32_t t, const uint32_t *a,
     if (!bp) return 0;
     *source = bp->has_grid ? bp->photo_grid : 0;
     return 1;
+}
+
+/* DevIPParallel owns the Image's pool reference until its synchronous color
+ * calls return. Only those callers may infer the current occupation from
+ * A[1]. A descriptor retained by an asynchronous callback is not an owner. */
+static uint32_t held_develop_ticket(const a9photo_book *b, const uint32_t *a) {
+    uint32_t i;
+    if (!a || a[1] < DESCRIPTOR || !pool_index(b,a[1]-DESCRIPTOR,&i)) return 0;
+    uint32_t w = __atomic_load_n(&b->cell[i], __ATOMIC_ACQUIRE);
+    if (!a9clut_is_custom_marker(w & 255u)) return 0;
+    return ((w >> 8) << 9) | i;
+}
+
+int a9photo_develop_cc1(const a9photo_book *b, uint32_t *a, int16_t out[24]) {
+    uint32_t t = held_develop_ticket(b,a);
+    return t && a9photo_write_cc1(b,t,a,out);
+}
+
+int a9photo_develop_matrix(const a9photo_book *b, const uint32_t *a,
+                           uint32_t group, int16_t out[27]) {
+    uint32_t t = held_develop_ticket(b,a);
+    return t && a9photo_write_matrix(b,t,a,group,out);
+}
+
+int a9photo_develop_grid(const a9photo_book *b, const uint32_t *a,
+                         const int8_t **source) {
+    uint32_t t = held_develop_ticket(b,a);
+    return t && a9photo_grid_source(b,t,a,source);
 }
