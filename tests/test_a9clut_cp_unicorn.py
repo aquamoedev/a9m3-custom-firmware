@@ -37,6 +37,7 @@ A9M3_CP_BIN = ROOT.parent / "unpacked" / "a9m3_fw" / "firmware.tar_unpacked" / "
 sys.path.insert(0, str(ROOT / "tests"))
 import test_a9clut_host as m1  # reuse make_valid_look & native_codec
 
+ST_STATE = -7
 A9CLUT_IPC_API_ID = 0x41F0
 A9CLUT_RPC_MAGIC = 0x41394C54
 OP_PING, OP_BEGIN, OP_WRITE, OP_COMMIT, OP_SELECT, OP_OFF, OP_ABORT, OP_STATUS = 1, 2, 3, 4, 5, 6, 7, 9
@@ -489,6 +490,15 @@ def main():
             before, ptr, en1, en2, after = struct.unpack("<BIBBB", h.mu.mem_read(r5_p + 0x183, 8))
             assert (before, en1, en2, after) == (0xa5, 1, 1, 0xa5)
             assert h.mu.mem_read(ptr, 1215) == struct.pack("<1215b", *m1.look_v2.flatten(doc_grid["parameters"]["grid"][key]))
+        # Losing the first fragment of a fresh transfer must not disturb
+        # the look currently in use or publish part of the new transfer.
+        state = h.send_rpc(OP_STATUS, 290)
+        assert h.send_rpc(OP_BEGIN, 291, arg0=len(env_grid))[0] == 0
+        missing_prefix = env_grid[1024:2048]
+        assert h.send_rpc(OP_WRITE, 292, 1024, len(missing_prefix), payload=missing_prefix)[0] == ST_STATE
+        assert h.send_rpc(OP_COMMIT, 293, payload=commit_tail)[0] == ST_STATE
+        assert h.send_rpc(OP_STATUS, 294) == state
+
         assert commit(env_plain, 55)[0] == -1, '55% is not a supported strength step'
         assert h.send_rpc(OP_STATUS, 100)[2:] == (grid_marker, grid_gen)
         assert commit(env_plain, 50)[0] == -8, "missing ST reference must reject partial strength"

@@ -142,11 +142,16 @@ int32_t a9clut_cp_rpc_dispatch(const void *msg, uint32_t msg_src) {
             init_reply(&rep, req, A9CLUT_ST_BAD_ARG);
             break;
         }
+        /* The AP sends a contiguous stream. A later fragment cannot prove
+         * the missing prefix arrived, even if a previous upload used this buffer. */
+        if (off != g_a9clut_cp.upload_received) {
+            abort_upload_locked();
+            init_reply(&rep, req, A9CLUT_ST_STATE);
+            break;
+        }
         const a9clut_rpc_write_req *wreq = (const a9clut_rpc_write_req *)msg;
         cache_copy(g_a9clut_cp.stage_buf + off, wreq->data, len);
-        if (off + len > g_a9clut_cp.upload_received) {
-            g_a9clut_cp.upload_received = off + len;
-        }
+        g_a9clut_cp.upload_received += len;
         init_reply(&rep, req, A9CLUT_ST_OK);
         rep.bank = g_a9clut_cp.upload_lease.slot;
         break;
