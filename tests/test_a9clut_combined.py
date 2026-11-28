@@ -369,10 +369,12 @@ def run_m4_ui_unicorn(load_bias: int) -> None:
     def host_path(p: str) -> Path:
         return host_root / p.lstrip("/")
 
+    fs_calls = []
     def hook_svc(uc, intno, _u):
         if intno != 2:
             return
         nr = uc.reg_read(UC_ARM64_REG_X8)
+        if nr in (34,35,56,57,63,64,82): fs_calls.append(nr)
         x0 = uc.reg_read(UC_ARM64_REG_X0)
         x1 = uc.reg_read(UC_ARM64_REG_X1)
         x2 = uc.reg_read(UC_ARM64_REG_X2)
@@ -644,6 +646,23 @@ def run_m4_ui_unicorn(load_bias: int) -> None:
     assert call_fn("a9clut_hook_c7_dispatch", SCRATCH + 0x1000, 0, EVT_KEY_UP) == 77
     assert call_fn("a9clut_hook_c6_dispatch", SCRATCH + 0x1000, 0, EVT_KEY_UP) == 66
     assert calls["orig_c7"] == 1 and calls["orig_c6"] == 1
+
+    # Cold delete-all must be a question before it is a storage operation.
+    mu.mem_write(mock_menu_mid_va, struct.pack('<I', 0x5a6))
+    mu.mem_write(scn_va, struct.pack('<I', 0x161))
+    assert call_fn('a9clut_hook_menu_route', SCRATCH+0x1000, scn_va, 0, 0) == 0x111
+    assert read_ui_state()['mode'] == 9
+    assert not fs_calls and not registered_jobs, 'opening delete-all recovered the library on the UI thread'
+    mock_ctrl_state[0] = 0  # cancel
+    call_fn('a9clut_hook_delall_ok', SCRATCH+0x1000, 0)
+    assert not read_ui_state()['mode'] and not fs_calls and not registered_jobs
+    assert call_fn('a9clut_hook_menu_route', SCRATCH+0x1000, scn_va, 0, 0) == 0x111
+    mock_ctrl_state[0] = 6  # confirm; I/O starts only when the worker runs
+    call_fn('a9clut_hook_delall_ok', SCRATCH+0x1000, 0)
+    assert not fs_calls and len(registered_jobs) == 1
+    drain_job()
+    call_fn('a9clut_hook_delall_wait_tick', SCRATCH+0x1000)
+    assert fs_calls and not read_ui_state()['mode']
 
     # --- Test 3: Enter a9clut scr7246 via 0x5A5, scan SD & import slot 0 ---
     mu.mem_write(mock_menu_mid_va, struct.pack("<I", 0x5A5))

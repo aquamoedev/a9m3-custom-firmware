@@ -587,7 +587,8 @@ uintptr_t a9clut_hook_menu_route(void *controller, const uint32_t *scene,
         return clut_original_menu_route(controller, scene, secondary, third);
     }
     if (mid == A9CLUT_MENU_DELETE_ALL && *scene == A9CLUT_SCENE_DELALL_CONFIRM) {
-        (void)a9clut_ap_backend_init();
+        /* The confirmation has no slot data to display. Only a confirmed
+         * request needs to open the library, on the storage worker. */
         ui->scene = A9CLUT_SCENE_DELALL_CONFIRM;
         __atomic_store_n(&ui->mode, A9CLUT_UIM_SCR_DELALL, __ATOMIC_RELEASE);
         set_clut_headers(1);

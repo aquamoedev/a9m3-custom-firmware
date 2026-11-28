@@ -4,7 +4,7 @@
 extern void *memset(void *, int, size_t);
 
 static a9clut_ap_state ap;
-static uint32_t next_ticket, owner, running;
+static uint32_t next_ticket, owner, running, initializing;
 static uint64_t queued_at;
 static uint32_t ui_detached;
 
@@ -18,8 +18,8 @@ a9clut_ap_state *a9clut_ap_get_state(void) { return &ap; }
 int32_t a9clut_ap_backend_init(void) {
     lock();
     if (ap.initialized) { unlock(); return P4L_OK; }
-    if (ap.worker_queued) { unlock(); return P4L_BUSY; }
-    ap.worker_queued = 1;
+    if (initializing) { unlock(); return P4L_BUSY; }
+    initializing = 1;
     unlock();
     p4l_context *ctx = clut_malloc(p4_library_context_bytes());
     p4l_ports ports;
@@ -31,7 +31,7 @@ int32_t a9clut_ap_backend_init(void) {
     ap.lib_ctx = ctx;
     ap.active_slot = ap.cached_committed_slot = P4L_OFF_SLOT;
     ap.initialized = (rc == P4L_OK);
-    ap.worker_queued = 0;
+    initializing = 0;
     unlock();
     return rc;
 }
@@ -53,12 +53,20 @@ static void destroy(library_job *j) { abandon(j); clut_native_base_destroy(j); }
 static void dispose(library_job *j) { destroy(j); clut_native_sized_delete(j, sizeof(*j)); }
 
 static void execute(library_job *j) {
+    uint64_t now = now_seconds();
     lock();
     if (owner != j->ticket || !owner || running) { unlock(); return; }
+    /* The confirmation page might have left without another poll. Enforce
+     * the same admission deadline here, before opening any saved originals. */
+    if (!now || now < queued_at || now - queued_at >= 15u) {
+        end_locked(P4L_CANCELED); unlock(); return;
+    }
     running = 1; ap.req_pending = 0;
     const a9clut_worker_req req = ap.pending_req;
     ap.selected_card = req.card_index;
     unlock();
+    int32_t opened = a9clut_ap_backend_init();
+    if (opened != P4L_OK) { lock(); end_locked(opened); unlock(); return; }
     p4l_context *ctx = ap.lib_ctx;
     if (!ctx->ready) {
         int32_t recovered = p4_library_recover(ctx);
@@ -85,7 +93,7 @@ uint32_t a9clut_worker_submit(uint32_t kind, uint32_t slot, uint32_t arg, uint32
     if (kind != A9CLUT_REQ_SCAN && kind != A9CLUT_REQ_IMPORT && kind != A9CLUT_REQ_DELETE) return 0;
     uint64_t now = now_seconds();
     lock();
-    if (owner || !ap.initialized) { unlock(); return 0; }
+    if (owner || initializing) { unlock(); return 0; }
     if (!++next_ticket) ++next_ticket;
     uint32_t ticket = next_ticket;
     owner = ticket; queued_at = now; ui_detached = 0;

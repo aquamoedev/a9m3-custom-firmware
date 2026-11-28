@@ -73,7 +73,7 @@ def run(bias):
     h.mock_manager = 0
     h.call('a9clut_hook_power_resume')
     assert not h.registered_jobs and not h.internal_fs
-    assert h.call('a9clut_ap_backend_init') == 0
+    # Rejecting or canceling a job before it runs must leave a cold library unopened.
     assert h.poll(h.submit(base.REQ_SCAN)) == -1403  # no manager
     h.mock_manager = h.scratch + 8192
     h.fail_alloc = True
@@ -85,6 +85,8 @@ def run(bias):
         h.callback(job,1)
     late = h.submit(base.REQ_SCAN); old_job = h.registered_jobs[-1][1]; h.seconds += 16
     assert h.poll(late) == -1410
+    state = h.call('a9clut_ap_get_state')
+    assert bytes(h.mu.mem_read(state,4)) == bytes(4)
     for kind,arg in ((base.REQ_SCAN,0),(base.REQ_IMPORT,0),(base.REQ_DELETE,0xffff)):
         t = h.submit(kind,0,arg); job = h.registered_jobs[-1][1]
         assert h.poll(t) == 'waiting' and h.submit(base.REQ_DELETE,0,1) == 0
@@ -95,6 +97,16 @@ def run(bias):
         if kind == base.REQ_IMPORT: assert h.internal_fs[path] == sample
         if kind == base.REQ_DELETE: assert path not in h.internal_fs
     assert h.request(base.REQ_SCAN) == h.request(base.REQ_IMPORT, 0) == 0
+    # The progress page may disappear before it polls. A delayed scheduler
+    # callback must not execute a stale clear-all against saved originals.
+    cold = Harness(secs, syms, relocs, bias, {'01.json':sample})
+    cold.internal_fs = dict(h.internal_fs)
+    old = cold.submit(base.REQ_DELETE, 0, 0xffff)
+    assert old and len(cold.registered_jobs) == 1
+    cold.seconds += 16
+    cold.callback(cold.registered_jobs[0][1], 2)
+    assert cold.poll(old) == -1410 and cold.internal_fs == h.internal_fs, 'expired clear-all changed the library'
+    assert bytes(cold.mu.mem_read(cold.call('a9clut_ap_get_state'),4)) == bytes(4)
     h.reject_index = True
     assert h.request(base.REQ_DELETE, 0, 1) == -1412
     h.reject_index = False
