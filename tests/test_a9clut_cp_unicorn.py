@@ -10,11 +10,10 @@
      over 0x38E2AC -> verifies 0x95AAEA reply frames, SOLID_malloc slab alloc,
      Gamma table rows 52/53 wired with +0x23C=2, and active marker 0xC0.
   4. Replays ALL CP color consumer gates in Unicorn Thumb-2:
-     - CC1 photo (0x7AB8B4) & live (0x7ABC0C): custom vs stock passthrough!
+     - CC1 24-halfword custom expansion and stock 16-halfword auxiliary passthrough.
      - Block13 matrix (0x7AB662): exact expansion vs native_codec.expand_matrix!
      - Gamma selector (0x482C20): custom photo row 52 & live row 53 vs stock passthrough!
      - 405-Grid producer (0x245B78): custom grid ptr/enable & disabled=0!
-     - P3 selector (0x248E94): custom marker passthrough!
      - MakerNote (0x259B5C): stock sees 0x13 (FL2) during call & original 0xC0 restored!
      - Partial strength without a complete ST baseline must leave the active look intact.
      - Delayed consumers retain their published marker and tables until CP reset.
@@ -199,7 +198,6 @@ class CpUnicornHarness:
             0x007ABC14: ("stock_cc1_live", False),
             0x007AB66A: ("stock_blk13", False),
             0x00482C28: ("stock_gamma", False),
-            0x00248E9C: ("stock_p3_sel", False),
             0x00245B80: ("stock_grid405", False),
             0x00259B64: ("stock_makernote", False),
         }
@@ -266,11 +264,6 @@ class CpUnicornHarness:
                 regs = struct.unpack("<9I", mu.mem_read(sp, 36))
                 mu.reg_write(A.UC_ARM_REG_SP, sp + 36)
                 mu.reg_write(A.UC_ARM_REG_LR, regs[8])
-            elif name == "stock_p3_sel":
-                sp = mu.reg_read(A.UC_ARM_REG_SP)
-                regs = struct.unpack("<4I", mu.mem_read(sp, 16))
-                mu.reg_write(A.UC_ARM_REG_SP, sp + 16)
-                mu.reg_write(A.UC_ARM_REG_LR, regs[3])
 
     def call(self, addr, r0=0, r1=0, r2=0, r3=0, r4=0, stack_words=(), thumb=True, sp_offset=0):
         sp = self.STACK_TOP - 0x400 - sp_offset
@@ -437,13 +430,7 @@ def main():
         h.call(syms["a9clut_gate_grid405"], fp_p, r8_p, thumb=True)
         assert bytes(h.mu.mem_read(r5_p + 0x184, 6)) == bytes(6), "stale grid on unavailable bank"
 
-        # 8. Replay P3 Selector (0x248E94) & MakerNote Safe Fallback (0x259B5C)
-        sel_in, sel_inner, sel_out = h.SCRATCH + 0x2B00, h.SCRATCH + 0x2B20, h.SCRATCH + 0x2BA0
-        h.mu.mem_write(sel_inner + 0x2E, bytes([0xC0]))
-        h.mu.mem_write(sel_in, struct.pack("<I", sel_inner))
-        h.call(syms["a9clut_gate_p3_sel"], sel_in, sel_out, thumb=True)
-        assert h.mu.mem_read(sel_out, 1)[0] == 0xC0
-
+        # 8. Replay MakerNote fallback. The native mode-pair selector is untouched.
         mn_in, mn_inner = h.SCRATCH + 0x2C00, h.SCRATCH + 0x2C20
         h.mu.mem_write(mn_inner + 0x3F, bytes([0xC0]))
         h.mu.mem_write(mn_in, struct.pack("<I", mn_inner))

@@ -180,39 +180,7 @@ a9clut_gate_gamma:
     movt    r12, #0x0048
     bx      r12
 
-/* ---------- Hook 6: P3 Style Selector @ 0x00248E94 ----------
- * Passes custom style marker 0xC0..0xFE cleanly into out[0] (`r1[0]`).
- * Uses r12 ONLY + pointer guard so stock passthrough alters ZERO argument regs.
- * Displaced 8 bytes @ 0x248E94..0x248E9C:
- *   d0 b5 / 02 af / d0 e9 00 3e
- * Resume target: 0x00248E9D (Thumb-2). */
-    .global a9clut_gate_p3_sel
-    .type a9clut_gate_p3_sel, %function
-    .thumb_func
-a9clut_gate_p3_sel:
-    cbz     r0, 1f
-    ldr     r12, [r0]
-    cmp     r12, #0x00100000
-    blo     1f
-    ldrb.w  r12, [r12, #0x2e]
-    cmp     r12, #0xC0
-    blo     1f
-    cmp     r12, #0xFE
-    bhi     1f
-    strb.w  r12, [r1, #0]           /* color_id = custom marker 0xC0..0xFE */
-    movs    r12, #0
-    strb.w  r12, [r1, #1]
-    strb.w  r12, [r1, #7]
-    bx      lr
-1:
-    push    {r4, r6, r7, lr}
-    add     r7, sp, #8
-    ldrd    r3, lr, [r0]
-    movw    r12, #0x8E9D
-    movt    r12, #0x0024
-    bx      r12
-
-/* ---------- Hook 7: 405-Grid Producer @ 0x00245B78 ----------
+/* ---------- Hook 6: 405-Grid Producer @ 0x00245B78 ----------
  * Checks color_id = [[r1+8]+4] using r12 ONLY + pointer guards (zero reg clobber).
  * Displaced 8 bytes @ 0x245B78..0x245B80:
  *   f0 b5 / 03 af / 2d e9 00 0f
@@ -243,7 +211,7 @@ a9clut_gate_grid405:
     movt    r12, #0x0024
     bx      r12
 
-/* ---------- Hook 8: MakerNote Safe Fallback @ 0x00259B5C ----------
+/* ---------- Hook 7: MakerNote Safe Fallback @ 0x00259B5C ----------
  * Temporarily maps private custom style 0xC0..0xFE at [[r0]+0x3F] -> stock FL2 (0x13)
  * while stock 0x259B5C builds EXIF MakerNote tags, then restores original byte.
  * Uses r12 ONLY + pointer guards on fast path (zero reg clobber).

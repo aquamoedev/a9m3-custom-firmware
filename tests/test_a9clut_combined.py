@@ -9,7 +9,7 @@ Verifies:
 3. All 68 UXC banks parse cleanly (even count) AND real stock libObj.so @ 0x123560
    resolves BOTH a9csnd (0x0200AB44..5D) AND a9clut (0x0200AB5E..6F) ZH/EN strings in Unicorn!
 4. Combined cpapp-b.bin Capstone disassembly audit (ZERO overlap between a9csnd & a9clut;
-   ARM boot BL, 2 a9csnd hooks, 8 B.W a9clut gates, original capture snapshot copy, 5 Gamma movw/movt -> a9clut_gamma_table,
+   ARM boot BL, 2 a9csnd hooks, 7 B.W a9clut gates, original color selector and capture snapshot copy, 5 Gamma movw/movt -> a9clut_gamma_table,
    3 cmp r0, #0xB2)
 5. Full M4 AArch64 Unicorn replay of combined a9clut_ap.elf at TWO distinct ASLR biases
    (0x10000000 & 0x40000000):
@@ -229,14 +229,15 @@ def audit_cpapp(manifest: dict) -> None:
 
     assert raw[0xBA57AC - BASE:0xBA57B4 - BASE] == bytes.fromhex("d0f8ec1ac6f80c1b")
 
-    # 3. 8 a9clut Thumb-2 entry points
+    assert raw[0x248E94 - BASE:0x248E9C - BASE] == bytes.fromhex("d0b502afd0e9003e")
+
+    # 3. 7 a9clut Thumb-2 entry points
     gates = [
         (0x0038E2AC, "a9clut_gate_ipc",       "b.w"),
         (0x007AB8B4, "a9clut_gate_cc1_photo", "b.w"),
         (0x007ABC0C, "a9clut_gate_cc1_live",  "b.w"),
         (0x007AB662, "a9clut_gate_blk13",     "b.w"),
         (0x00482C20, "a9clut_gate_gamma",     "b.w"),
-        (0x00248E94, "a9clut_gate_p3_sel",    "b.w"),
         (0x00245B78, "a9clut_gate_grid405",   "b.w"),
         (0x00259B5C, "a9clut_gate_makernote", "b.w"),
     ]

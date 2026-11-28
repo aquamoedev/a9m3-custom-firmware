@@ -837,7 +837,7 @@ def patch_cpapp_combined(
     assert out[post_off:post_off + 8] == bytes.fromhex("000094e530ff2fe1")
     out[post_off:post_off + 4] = encode_arm32_bl(0x00108758, clut_cp_syms["a9clut_post_mmu_init"])
 
-    # --- C. Patch 8 Thumb-2 entry points; the native capture snapshot copy stays untouched ---
+    # --- C. Patch 7 Thumb-2 entry points; preserve the native selector and capture copy ---
     cp_gate_specs = [
         # (site_va, expected_8_bytes_hex, target_sym)
         (0x0038E2AC, "f0b503af2de9000b", "a9clut_gate_ipc"),
@@ -845,7 +845,6 @@ def patch_cpapp_combined(
         (0x007ABC0C, "f0b503af2de9000b", "a9clut_gate_cc1_live"),
         (0x007AB662, "f0b503af2de9000f", "a9clut_gate_blk13"),
         (0x00482C20, "f0b503af2de9000b", "a9clut_gate_gamma"),
-        (0x00248E94, "d0b502afd0e9003e", "a9clut_gate_p3_sel"),
         (0x00245B78, "f0b503af2de9000f", "a9clut_gate_grid405"),
         (0x00259B5C, "f0b503af2de9000f", "a9clut_gate_makernote"),
     ]
@@ -882,10 +881,15 @@ def patch_cpapp_combined(
         assert out[c_off:c_off + 2] == b"\x34\x28", f"Gamma cmp mismatch @ {hex(c_va)}"
         out[c_off:c_off + 2] = b"\xb2\x28"
 
-    copy_off = 0x00BA57AC - CP_LOAD_BASE
-    capture_copy = bytes.fromhex("d0f8ec1ac6f80c1b")
-    if stock_cp[copy_off:copy_off+8] != capture_copy or out[copy_off:copy_off+8] != capture_copy:
-        raise ValueError("expected the original capture snapshot copy in input and output")
+    # The selector emits a native pair of modes and also updates flags.
+    # The snapshot copy does not need a hook while tables stay immutable.
+    for site, expected, label in (
+        (0x00248E94, "d0b502afd0e9003e", "color selector"),
+        (0x00BA57AC, "d0f8ec1ac6f80c1b", "capture snapshot copy"),
+    ):
+        off, original = site - CP_LOAD_BASE, bytes.fromhex(expected)
+        if stock_cp[off:off+8] != original or out[off:off+8] != original:
+            raise ValueError(f"expected the original {label} in input and output")
     assert len(out) == len(stock_cp)
     out_cp.parent.mkdir(parents=True, exist_ok=True)
     out_cp.write_bytes(out)
@@ -901,7 +905,7 @@ def patch_cpapp_combined(
         "clut_rw_va": hex(CP_CLUT_RW_VA),
         "clut_rw_bytes": rw_bytes_used,
         "gamma_table_va": hex(gamma_tbl_va),
-        "gates_patched": len(cp_gate_specs) + 2,  # pre_mmu + post_mmu + 8 clut gates
+        "gates_patched": len(cp_gate_specs) + 2,  # pre_mmu + post_mmu + 7 clut gates
     }
 
 
