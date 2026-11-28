@@ -168,8 +168,9 @@ def original_json(elf,path):
 if __name__=='__main__':
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--look',type=Path)
+    parser.add_argument('--elf', type=Path, help='replay the exact linked AP from the partition build')
     args=parser.parse_args()
     with tempfile.TemporaryDirectory() as d:
-        elf=ap.parse_ap_elf(ap.build_ap_m3_elf(Path(d),native_scalars=True))
+        elf=ap.parse_ap_elf(args.elf or ap.build_ap_m3_elf(Path(d),native_scalars=True))
         for bias in (0x10000000,0x40000000):run(elf,bias)
         if args.look:original_json(elf,args.look)

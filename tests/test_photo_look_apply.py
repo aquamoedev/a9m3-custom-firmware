@@ -131,6 +131,11 @@ def exercise_still_entry(host, effective):
     run(mode=1,flag=1,idx=22,checks='none')
     run(mode=1,flag=2,idx=0xffffffff)
     run(first=16,checks='none');run(style=4,checks='none')
+    # A native custom slot can have the same ST base as a direct selection.
+    # These are batch input pairs; the stock formatter below checks the bytes.
+    for selector in (*range(0x0a, 0x10), 0xffffffff):
+        run(first=selector, style=0, checks='none')
+    run(first=0x0a, style=0, mode=1, flag=1, idx=0, checks='none')
     run(invalid=True,checks='none');run(locked=True,checks='none')
     print('[PASS] ordinary still-mode wrapper: whole object restored; actual stock packing instructions, table/direct/fallback/assert boundaries; no extra transport')
     return run

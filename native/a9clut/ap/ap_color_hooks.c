@@ -30,7 +30,9 @@ static uint32_t word_le(const uint8_t *p) {
 __attribute__((retain)) void a9clut_enter_still_settings(void *settings, void *result) {
     static const int8_t lo[8] = {-9,-9,-9,0,-9,0,1,0}, hi[8] = {9,9,9,9,9,9,5,9};
     uint8_t *p = settings, saved[8];
-    if (!p || word_le(p+0xf0) == 0x10u || word_le(p+0xf4) != 0u) goto unmodified;
+    /* Base ST alone does not distinguish a native custom slot. Only borrow
+     * scalars for the direct-ST input pair; pass other inputs through intact. */
+    if (!p || word_le(p+0xf0) != 0u || word_le(p+0xf4) != 0u) goto unmodified;
 #ifdef A9CLUT_NATIVE_SCALARS
     int16_t values[8];
     if (!a9clut_saved_still_values(values)) goto unmodified;
