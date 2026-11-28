@@ -412,6 +412,8 @@ class VirtualFS:
         self.open_log = []
         self.fail_next_write_path = None
         self.partial_corrupt_path = None
+        self.fail_read_paths = set()
+        self.cancel_io = False
 
     def make_ports(self):
         def cb_snapshot(_op, row_ptr):
@@ -447,7 +449,7 @@ class VirtualFS:
             # Internal storage
             if mode == 0:  # READ
                 if path not in self.internal:
-                    return -1
+                    return -1411
                 fd = self.next_fd; self.next_fd += 1
                 self.open_fds[fd] = {"path": path, "mode": mode, "buf": bytearray(self.internal[path]), "pos": 0, "sd": False}
                 fd_out[0] = fd
@@ -469,6 +471,8 @@ class VirtualFS:
         def cb_read(_op, fd, dst, n, got_out):
             st = self.open_fds.get(fd)
             if not st:
+                return -1
+            if st["path"] in self.fail_read_paths:
                 return -1
             rem = len(st["buf"]) - st["pos"]
             take = min(n, rem)
@@ -514,7 +518,7 @@ class VirtualFS:
 
         def cb_prepare(_op): return 0
         def cb_dirsync(_op): return 0
-        def cb_canceled(_op): return 0
+        def cb_canceled(_op): return int(self.cancel_io)
 
         self._refs = (
             SNAPSHOT_CB(cb_snapshot), LIST_CB(cb_list), OPEN_CB(cb_open),
@@ -606,6 +610,36 @@ def test_p4_library_and_cache(lib, raw0, raw1):
     opened_paths = [p for p, m in vfs.open_log if m == 0]
     assert "/setting/clut/looks/C00.BIN" in opened_paths
     assert "/setting/clut/looks/L00.JSON" not in opened_paths, "Cache hit should NOT re-read L00.JSON!"
+
+    # A temporary failure cannot select an older generation or erase records.
+    base = dict(vfs.internal)
+    prefix = '/setting/clut/looks/'
+    idx_files = [prefix+'IDX0.BIN', prefix+'IDX1.BIN']
+    for fault, want in [('index', -1403), ('record', -1403), ('canceled', -1410),
+                        ('bad CRCs', -1412), ('lost indices', -1412), ('cold missing indices', -1412)]:
+        test_ctx = (ctypes.c_uint8 * ctx_size)()
+        assert lib.p4_library_init(test_ctx, ctypes.byref(ports)) == 0
+        if fault == 'index': vfs.fail_read_paths = {idx_files[1]}
+        elif fault == 'record': vfs.fail_read_paths = {prefix+'C00.BIN', prefix+'L00.JSON'}
+        elif fault == 'canceled': vfs.cancel_io = True
+        elif fault == 'bad CRCs':
+            for path in idx_files: vfs.internal[path] = base[path][:-1] + bytes([base[path][-1] ^ 1])
+        elif fault in ('lost indices', 'cold missing indices'):
+            if fault == 'lost indices': assert lib.p4_library_recover(test_ctx) == 0
+            for path in idx_files: del vfs.internal[path]
+        # An unreferenced real file makes accidental GC visible even if every
+        # indexed record remains accessible in the VFS dictionary.
+        vfs.internal[prefix+'L63.JSON'] = raw1
+        before = dict(vfs.internal)
+        assert lib.p4_library_recover(test_ctx) == want, fault
+        assert vfs.internal == before, fault
+        vfs.fail_read_paths.clear(); vfs.cancel_io = False
+        vfs.internal = dict(base)
+        assert lib.p4_library_recover(test_ctx) == 0
+        restored = P4lSnapshot()
+        assert lib.p4_library_snapshot(test_ctx, ctypes.byref(restored)) == 0
+        assert (restored.mask, restored.committed_slot, restored.settings[0].strength) == (3, 0, 70)
+    print('[PASS] Recovery preserved JSON and indices under six read, cancellation and corruption faults')
 
     # Corrupt C00.BIN -> must fall back to L00.JSON transparently and repair C00.BIN!
     corrupted = bytearray(vfs.internal["/setting/clut/looks/C00.BIN"])

@@ -135,7 +135,8 @@ static int valid_json_filename(const char *name) {
 static int32_t read_entire_file(p4l_context *c, const char *path, uint8_t *buf, uint32_t cap, uint32_t *out_len) {
     uint64_t fd = 0;
     if (is_canceled(c)) return P4L_CANCELED;
-    if (c->io.open(c->io.opaque, path, P4L_READ, &fd) != 0) return P4L_IO;
+    int32_t opened = c->io.open(c->io.opaque, path, P4L_READ, &fd);
+    if (opened != 0) return opened == P4L_NOTFOUND ? P4L_NOTFOUND : P4L_IO;
     uint32_t total = 0;
     int32_t rc = P4L_OK;
     for (;;) {
@@ -270,8 +271,8 @@ static int32_t read_index_copy(p4l_context *c, uint32_t which, p4l_snapshot *out
     char path[64];
     uint32_t got = 0;
     make_index_path(path, which);
-    if (read_entire_file(c, path, c->wire, (uint32_t)sizeof(c->wire), &got) != P4L_OK)
-        return P4L_NOTFOUND;
+    int32_t rc = read_entire_file(c, path, c->wire, (uint32_t)sizeof(c->wire), &got);
+    if (rc != P4L_OK) return rc == P4L_LIMIT ? P4L_FORMAT : rc;
     if (got != (uint32_t)sizeof(p4l_index_wire)) return P4L_FORMAT;
     const p4l_index_wire *w = (const p4l_index_wire *)c->wire;
     if (!cache_equal(w->magic, "A9LIDX02", 8u) ||
@@ -373,36 +374,58 @@ static void remember_defaults(p4l_context *c, uint32_t record) {
         c->record_defaults[record][i] = (int16_t)(p[2*i] | ((uint16_t)p[2*i+1] << 8));
 }
 
-static int verify_snapshot_records(p4l_context *c, const p4l_snapshot *s) {
+static int32_t verify_snapshot_records(p4l_context *c, const p4l_snapshot *s) {
     for (uint32_t i = 0; i < P4L_SLOTS; i++) {
         if (s->mask & (1u << i)) {
-            if (lut_read_cached(c, &s->slot[i]) != P4L_OK) return 0;
+            int32_t rc = lut_read_cached(c, &s->slot[i]);
+            if (rc) return rc;
             remember_defaults(c, s->slot[i].record);
         }
         if (s->pending_mask & (1u << i)) {
-            if (lut_read_cached(c, &s->pending[i]) != P4L_OK) return 0;
+            int32_t rc = lut_read_cached(c, &s->pending[i]);
+            if (rc) return rc;
             remember_defaults(c, s->pending[i].record);
         }
     }
     for (uint32_t i = 0; i < P4L_PINS; i++) {
-        if ((s->pin_mask & (1u << i)) && lut_read_cached(c, &s->pin[i]) != P4L_OK) return 0;
+        if (s->pin_mask & (1u << i)) {
+            int32_t rc = lut_read_cached(c, &s->pin[i]);
+            if (rc) return rc;
+        }
     }
-    return 1;
+    return P4L_OK;
+}
+
+/* With both indices missing on first open we have no record bitmap. Do not
+ * grant a writer access to a supposedly empty library that contains JSON. */
+static int32_t check_no_originals(p4l_context *c) {
+    for (uint32_t i = 0; i < P4L_RECORDS; ++i) {
+        if (is_canceled(c)) return P4L_CANCELED;
+        char path[64];
+        uint64_t fd;
+        make_record_path(path, i);
+        int32_t rc = c->io.open(c->io.opaque, path, P4L_READ, &fd);
+        if (rc == P4L_NOTFOUND) continue;
+        if (rc != P4L_OK || c->io.close(c->io.opaque, fd) != 0) return P4L_IO;
+        return P4L_UNCERTAIN;
+    }
+    return P4L_OK;
 }
 
 int32_t p4_library_recover(p4l_context *c) {
     int32_t rc = begin_op(c, P4L_RECOVER);
     if (rc) return rc;
+    c->ready = 0u;
     if (c->io.prepare(c->io.opaque) != 0) return end_op(c, P4L_IO);
-
-    c->index_valid[0] = 0u;
-    c->index_valid[1] = 0u;
-    int32_t r0 = read_index_copy(c, 0u, &c->index[0]);
-    int32_t r1 = read_index_copy(c, 1u, &c->index[1]);
-
-    if (r0 == P4L_OK && verify_snapshot_records(c, &c->index[0])) c->index_valid[0] = 1u;
-    if (r1 == P4L_OK && verify_snapshot_records(c, &c->index[1])) c->index_valid[1] = 1u;
-
+    int absent[2];
+    for (unsigned i = 0; i < 2; ++i) {
+        rc = read_index_copy(c, i, &c->index[i]);
+        absent[i] = rc == P4L_NOTFOUND;
+        if (rc == P4L_OK) rc = verify_snapshot_records(c, &c->index[i]);
+        if (rc != P4L_OK && rc != P4L_FORMAT && rc != P4L_NOTFOUND && rc != P4L_LIMIT)
+            return end_op(c, rc); /* cannot tell which generation is latest */
+        c->index_valid[i] = rc == P4L_OK;
+    }
     if (c->index_valid[0] && c->index_valid[1]) {
         /* Choose higher generation (with wrap-safe signed diff) */
         int32_t diff = (int32_t)(c->index[1].generation - c->index[0].generation);
@@ -416,6 +439,10 @@ int32_t p4_library_recover(p4l_context *c) {
         c->selected_index = 1u;
         c->current = c->index[1];
     } else {
+        /* An unreadable library must not be converted into an empty one. */
+        if (!absent[0] || !absent[1] || c->current.generation) return end_op(c, P4L_UNCERTAIN);
+        rc = check_no_originals(c);
+        if (rc != P4L_OK) return end_op(c, rc);
         l_zero(&c->current, sizeof(c->current));
         c->current.committed_slot = P4L_OFF_SLOT;
         for (uint32_t i = 0; i < P4L_SLOTS; i++) p6_settings_reset(&c->current.settings[i]);
@@ -427,7 +454,7 @@ int32_t p4_library_recover(p4l_context *c) {
         c->current.pin_mask &= ~2u;
         l_zero(&c->current.pin[1], sizeof(c->current.pin[1]));
     }
-    gc_unreferenced_records(c);
+    if (c->current.generation) gc_unreferenced_records(c);
     c->ready = 1u;
     return end_op(c, P4L_OK);
 }

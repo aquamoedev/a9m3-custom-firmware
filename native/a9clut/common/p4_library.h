@@ -49,6 +49,7 @@ typedef struct {
     void *opaque;
     int32_t (*snapshot)(void *, uint8_t row[112]);
     int32_t (*list)(void *, const char *directory, uint32_t ordinal, char name[64], uint32_t *regular);
+    /* Internal READ: return P4L_NOTFOUND only for a missing file. */
     int32_t (*open)(void *, const char *, uint32_t mode, uint64_t *);
     int32_t (*read)(void *, uint64_t, void *, uint32_t, uint32_t *);
     int32_t (*write)(void *, uint64_t, const void *, uint32_t, uint32_t *);

@@ -303,6 +303,7 @@ typedef struct {
  * individual edits. An obsolete callback can never claim a newer job. */
 static uint32_t owner, executing, running_ticket, detached, initializing;
 static uint32_t completed_ticket, storage_ticket;
+static uint32_t revert_if_save_fails;  /* pending save ticket, set only by explicit MENU */
 static int32_t completed_result, storage_result;
 static uint64_t queued_at, started_at;
 static int is_storage(uint32_t k) { return k >= A9CLUT_REQ_SCAN && k <= A9CLUT_REQ_DELETE; }
@@ -314,6 +315,7 @@ static void record_result(const a9clut_worker_req *req, int32_t rc) {
     g_a9clut_ap.last_error = rc;
 }
 static void release_job(void) {
+    revert_if_save_fails = 0;
     owner = executing = running_ticket = detached = g_a9clut_ap.worker_queued = 0;
     g_a9clut_ap.worker_state = g_a9clut_ap.last_error < 0 ? A9CLUT_WST_ERROR : A9CLUT_WST_DONE;
 }
@@ -346,6 +348,8 @@ static void clut_job_execute(a9clut_seq_job *j) {
     executing = 1;
     for (;;) {
         a9clut_worker_req req = g_a9clut_ap.pending_req;
+        int revert_on_failure = req.gen == revert_if_save_fails;
+        revert_if_save_fails = 0;
         g_a9clut_ap.req_pending = 0;
         if (req.session != power_session() || !now || (now >= queued_at && now - queued_at >= 15u)) {
             record_result(&req, P4L_CANCELED); release_job(); ap_unlock(); return;
@@ -354,6 +358,17 @@ static void clut_job_execute(a9clut_seq_job *j) {
         g_a9clut_ap.selected_card = req.card_index;
         ap_unlock();
         int32_t rc = run_request(req);
+        if (rc < 0 && revert_on_failure) {
+            ap_lock();
+            int revert = !detached && !g_a9clut_ap.req_pending && req.session == power_session();
+            ap_unlock();
+            if (revert) {
+                /* MENU arrived before we claimed the save. Retain its result,
+                 * but preview the selection the index actually contains. */
+                a9clut_worker_req cancel = { .kind = A9CLUT_REQ_REVERT, .session = req.session };
+                (void)run_request(cancel);
+            }
+        }
         now = now_seconds();
         ap_lock();
         record_result(&req, rc);
@@ -463,7 +478,7 @@ static int32_t apply_slot_to_cp(uint32_t slot, const p6_settings *st, int is_com
 
 uint32_t a9clut_worker_submit(uint32_t kind, uint32_t slot, uint32_t cand_or_mask,
                               uint32_t card_idx, const p6_settings *st) {
-    if (kind < A9CLUT_REQ_PREVIEW || kind > A9CLUT_REQ_QUIESCE) return 0;
+    if (kind < A9CLUT_REQ_PREVIEW || kind > A9CLUT_REQ_REVERT) return 0;
     uint32_t session = power_session();
     uint64_t now = now_seconds();
     ap_lock();
@@ -473,6 +488,14 @@ uint32_t a9clut_worker_submit(uint32_t kind, uint32_t slot, uint32_t cand_or_mas
     if (owner && !executing && now && now >= queued_at && now - queued_at >= 15u) {
         record_result(&g_a9clut_ap.pending_req, P4L_CANCELED);
         g_a9clut_ap.req_pending = 0; release_job();
+    }
+    if (kind == A9CLUT_REQ_REVERT && now && !detached && g_a9clut_ap.req_pending &&
+        g_a9clut_ap.pending_req.session == session && session == power_session() &&
+        (g_a9clut_ap.pending_req.kind == A9CLUT_REQ_COMMIT || g_a9clut_ap.pending_req.kind == A9CLUT_REQ_OFF)) {
+        /* The queued save still owns its ticket, deadline and result. */
+        uint32_t save = g_a9clut_ap.pending_req.gen;
+        revert_if_save_fails = save;
+        ap_unlock(); return save;
     }
     if (!now || session != power_session() || detached || (executing && (is_storage(kind) || is_storage(g_a9clut_ap.pending_req.kind))) ||
         (g_a9clut_ap.req_pending && g_a9clut_ap.pending_req.kind != A9CLUT_REQ_PREVIEW)) {
@@ -547,7 +570,24 @@ static int32_t run_request(a9clut_worker_req req) {
     }
 
     int32_t rc = P4L_OK;
+    p4l_context *ctx = g_a9clut_ap.lib_ctx;
+    if (req.kind != A9CLUT_REQ_QUIESCE && !ctx->ready) {
+        rc = p4_library_recover(ctx);
+        if (rc != P4L_OK) return rc;
+        if (req.session != power_session()) return P4L_CANCELED;
+        sync_meta_from(ctx);
+    }
     switch (req.kind) {
+    case A9CLUT_REQ_REVERT: {
+        uint32_t slot = ctx->current.committed_slot;
+        if (slot == P4L_OFF_SLOT) {
+            rc = stop_runtime(req.session);
+        } else {
+            rc = apply_slot_to_cp(slot, &ctx->current.settings[slot], 0, req.session);
+        }
+        if (rc == P4L_OK) rc = p4_library_set_preview(ctx, NULL);
+        break;
+    }
     case A9CLUT_REQ_PREVIEW: {
         /* Coalesce: if a newer request already arrived, skip obsolete preview */
         if (req.gen != __atomic_load_n(&g_a9clut_ap.req_gen_counter, __ATOMIC_ACQUIRE)) {

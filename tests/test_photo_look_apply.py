@@ -23,6 +23,10 @@ class APWithCP(ap.ApUnicornHarness):
             if (rd(ap.A64.UC_ARM64_REG_X2) & 3) and path.rsplit('/', 1)[-1] in ('IDX0.BIN', 'IDX1.BIN'):
                 mu.reg_write(ap.A64.UC_ARM64_REG_X0, (-5) & 0xffffffffffffffff)
                 return
+        if getattr(self, 'fail_dirsync', False) and rd(ap.A64.UC_ARM64_REG_X8) == 82:
+            if self.fds[rd(ap.A64.UC_ARM64_REG_X0)]['dir']:
+                mu.reg_write(ap.A64.UC_ARM64_REG_X0, (-5) & 0xffffffffffffffff)
+                return
         return super()._on_svc(mu, intno, data)
 
     def _on_code(self, mu, addr, size, data):
@@ -280,6 +284,74 @@ def main():
         host.sd_files['02.json'] = ap.m1.look_v2.encode(other)
         assert request(ap.REQ_SCAN, 0) == request(ap.REQ_IMPORT, 0) == 0
         assert request(ap.REQ_IMPORT, 1, arg=1) == request(ap.REQ_COMMIT, 0) == 0
+        # A detail edit that was rejected by CP, or activated but not saved,
+        # must never become the target when MENU restores the saved look.
+        assert request(ap.REQ_COMMIT, 0, delta=edit) == 0
+        saved = dict(host.internal_fs)
+        saved_identity = peer.send_rpc(cp.OP_STATUS, 512)[1:]
+        assert host.call('a9clut_ui_open_selector') == 0
+        ui = host.call('a9clut_ui_get_state')
+        for cause in ('strength', 'index'):
+            host.call('a9clut_menu_select_setter', 2)  # second slot
+            assert host.call('a9clut_ui_enter_detail') == 0
+            # 90% is explicitly rejected by the synthetic CP; in the other
+            # case CP accepts 100% and the storage backend rejects the write.
+            if cause == 'strength':
+                host.mu.mem_write(ui + 20 + 16, struct.pack('<H', 90))
+            host.fail_index = cause == 'index'
+            assert host.call('a9clut_hook_c7_dispatch', 0, 0, 0x0201000c) == 1
+            host.callback(host.registered_jobs[-1][1], 2)
+            host.fail_index = False
+            assert host.internal_fs == saved
+            host.rpc_log.clear()
+            host.call('a9clut_ui_close_selector', 0)  # same close operation as MENU
+            host.callback(host.registered_jobs[-1][1], 2)
+            assert peer.send_rpc(cp.OP_STATUS, 513)[1:] == saved_identity, cause
+            assert host.internal_fs == saved, 'cancel rewrote the saved index after '+cause
+            assert host.call('a9clut_ui_open_selector') == 0
+            assert struct.unpack('<I',host.mu.mem_read(ui+16,4)) == (0,)
+            assert struct.unpack('<8h',host.mu.mem_read(ui+40,16)) == edit
+        # MENU can arrive while the detail save is still in the native queue.
+        # The CP may accept the new appearance before the index write fails.
+        host.call('a9clut_menu_select_setter', 2)
+        assert host.call('a9clut_ui_enter_detail') == 0
+        assert host.call('a9clut_hook_c7_dispatch', 0, 0, 0x0201000c) == 1
+        job = host.registered_jobs[-1][1]
+        host.call('a9clut_ui_close_selector', 0)
+        host.fail_index = True
+        host.callback(job, 2)
+        host.fail_index = False
+        assert peer.send_rpc(cp.OP_STATUS, 517)[1:] == saved_identity, 'MENU before save callback'
+        assert host.internal_fs == saved
+        assert host.call('a9clut_ui_open_selector') == 0
+        print('[PASS] MENU restored the saved selection after CP rejection and index failure without writing the index')
+        # Both cases leave a complete newer index readable. In the second
+        # case directory fsync fails, so success cannot be reported to the UI.
+        for late_error in (True, False):
+            host.call('a9clut_ui_close_selector', 0)
+            host.callback(host.registered_jobs[-1][1], 2)
+            assert request(ap.REQ_OFF, 16) == 0
+            assert host.call('a9clut_ui_open_selector') == 0  # last saved: Off
+            host.fail_dirsync = late_error
+            rc = request(ap.REQ_COMMIT, 1)
+            host.fail_dirsync = False
+            assert rc == (-1412 if late_error else 0), ('directory fsync', rc)
+            new_identity = peer.send_rpc(cp.OP_STATUS, 514)[1:]
+            written = dict(host.internal_fs)
+            if not late_error:
+                host.call('a9clut_menu_select_setter', 0)  # preview Off in this session
+                host.callback(host.registered_jobs[-1][1], 2)
+                assert peer.send_rpc(cp.OP_STATUS, 515)[2] == 0
+            host.call('a9clut_ui_close_selector', 0)
+            host.callback(host.registered_jobs[-1][1], 2)
+            assert peer.send_rpc(cp.OP_STATUS, 516)[1:] == new_identity, ('restore B', late_error)
+            assert host.internal_fs == written
+            assert host.call('a9clut_menu_select_getter') == 2
+            assert host.call('a9clut_ui_open_selector') == 0
+        host.call('a9clut_ui_close_selector', 0)
+        host.callback(host.registered_jobs[-1][1], 2)
+        assert request(ap.REQ_COMMIT, 0, delta=edit) == 0
+        print('[PASS] MENU restored B after a successful save or uncertain directory sync with readable index')
         assert request(ap.REQ_PREVIEW, 1) == 0
         active = peer.send_rpc(cp.OP_STATUS, 506)
         assert active[2] != marker and active[2] != 0

@@ -21,7 +21,8 @@ enum a9clut_req_kind {
     A9CLUT_REQ_SCAN         = 5u,
     A9CLUT_REQ_IMPORT       = 6u,
     A9CLUT_REQ_DELETE       = 7u,
-    A9CLUT_REQ_QUIESCE      = 8u
+    A9CLUT_REQ_QUIESCE      = 8u,
+    A9CLUT_REQ_REVERT       = 9u    /* explicit MENU cancel: preview durable selection */
 };
 
 enum a9clut_worker_state {

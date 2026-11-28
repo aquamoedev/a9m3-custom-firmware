@@ -170,7 +170,7 @@ static int32_t port_open(void *opaque, const char *path, uint32_t mode, uint64_t
     if (mode == P4L_EXCLUSIVE) flags = O_WRONLY | O_CREAT | O_EXCL;
     else if (mode == P4L_REPLACE) flags = O_WRONLY | O_CREAT | O_TRUNC;
     long fd = sc4(SYS_openat, AT_FDCWD, (long)path, flags, 0644);
-    if (fd < 0) return -1;
+    if (fd < 0) return fd == -2 && mode == P4L_READ ? P4L_NOTFOUND : P4L_IO;
     *fd_out = (uint64_t)fd;
     return 0;
 }
@@ -223,19 +223,19 @@ static int32_t port_remove(void *opaque, const char *path) {
 static int32_t port_prepare(void *opaque) {
     (void)opaque;
     /* Create /setting/clut and /setting/clut/looks (ignore EEXIST) */
-    (void)sc3(SYS_mkdirat, AT_FDCWD, (long)"/setting/clut", 0755);
-    (void)sc3(SYS_mkdirat, AT_FDCWD, (long)P4L_INTERNAL_DIR, 0755);
-    return 0;
+    long rc = sc3(SYS_mkdirat, AT_FDCWD, (long)"/setting/clut", 0755);
+    if (rc < 0 && rc != -17) return P4L_IO;
+    rc = sc3(SYS_mkdirat, AT_FDCWD, (long)P4L_INTERNAL_DIR, 0755);
+    return rc < 0 && rc != -17 ? P4L_IO : P4L_OK;
 }
 
 static int32_t port_dirsync(void *opaque) {
     (void)opaque;
     long dfd = sc4(SYS_openat, AT_FDCWD, (long)P4L_INTERNAL_DIR, O_RDONLY | O_DIRECTORY, 0);
-    if (dfd >= 0) {
-        (void)sc1(SYS_fsync, dfd);
-        (void)sc1(SYS_close, dfd);
-    }
-    return 0;
+    if (dfd < 0) return P4L_IO;
+    long sync_rc = sc1(SYS_fsync, dfd);
+    long close_rc = sc1(SYS_close, dfd);
+    return sync_rc < 0 || close_rc < 0 ? P4L_IO : P4L_OK;
 }
 
 static int32_t port_canceled(void *opaque) {

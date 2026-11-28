@@ -60,6 +60,10 @@ static void execute(library_job *j) {
     ap.selected_card = req.card_index;
     unlock();
     p4l_context *ctx = ap.lib_ctx;
+    if (!ctx->ready) {
+        int32_t recovered = p4_library_recover(ctx);
+        if (recovered != P4L_OK) { lock(); end_locked(recovered); unlock(); return; }
+    }
     int32_t rc = P4L_ARGUMENT;
     if (req.kind == A9CLUT_REQ_SCAN) rc = p4_library_scan(ctx);
     if (req.kind == A9CLUT_REQ_IMPORT) rc = p4_library_import(ctx, req.candidate_idx, req.slot);

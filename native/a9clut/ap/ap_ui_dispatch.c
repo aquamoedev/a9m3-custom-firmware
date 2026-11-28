@@ -188,14 +188,18 @@ static void ui_queue_preview(a9clut_ui_state *ui) {
     ui->preview_count++;
 }
 
+static int ui_needs_saved_selection(const a9clut_ui_state *ui, const a9clut_ap_state *ap) {
+    return ui->commit_count || ui->saved_slot != P4L_OFF_SLOT || !ap_is_already_off_idle(ap) ||
+           (__atomic_load_n(&ap->initialized, __ATOMIC_ACQUIRE) &&
+            __atomic_load_n(&ap->cached_committed_slot, __ATOMIC_ACQUIRE) < P4L_SLOTS);
+}
+
 static void ui_restore_saved(a9clut_ui_state *ui) {
     a9clut_ap_state *ap = a9clut_ap_get_state();
-    if (ui->saved_slot < P4L_SLOTS &&
-        ((ui->occupied_mask >> ui->saved_slot) & 1u) != 0u) {
-        (void)a9clut_worker_submit(A9CLUT_REQ_COMMIT, ui->saved_slot,
-                                   0u, 0u, &ui->saved_settings);
-    } else if (!ap_is_already_off_idle(ap)) {
-        (void)a9clut_worker_submit(A9CLUT_REQ_OFF, P4L_OFF_SLOT, 0u, 0u, NULL);
+    if (ui_needs_saved_selection(ui, ap)) {
+        /* The last OK may be pending, rejected or durably written even if
+         * an error was reported. Resolve the saved selection on the worker. */
+        (void)a9clut_worker_submit(A9CLUT_REQ_REVERT, P4L_OFF_SLOT, 0u, 0u, NULL);
     }
     ui->cancel_count++;
 }
@@ -255,7 +259,7 @@ void a9clut_ui_close_selector(int commit) {
             ((ui->occupied_mask >> ui->focused_slot) & 1u) != 0u) {
             (void)a9clut_worker_submit(A9CLUT_REQ_COMMIT, ui->focused_slot,
                                        0u, 0u, &ui->edit_settings);
-        } else if (ui->saved_slot != P4L_OFF_SLOT || !ap_is_already_off_idle(ap)) {
+        } else if (ui_needs_saved_selection(ui, ap)) {
             (void)a9clut_worker_submit(A9CLUT_REQ_OFF, P4L_OFF_SLOT, 0u, 0u, NULL);
         }
         ui->commit_count++;
@@ -500,8 +504,6 @@ int32_t a9clut_hook_c7_dispatch(void *ctrl, const void *msg, uint32_t event) {
         return 1;
     }
     if (event == A9CLUT_EVT_KEY_OK) {
-        ui->saved_slot = ui->focused_slot;
-        ui->saved_settings = ui->edit_settings;
         (void)a9clut_worker_submit(A9CLUT_REQ_COMMIT, ui->focused_slot,
                                    0u, 0u, &ui->edit_settings);
         ui->commit_count++;
@@ -511,7 +513,7 @@ int32_t a9clut_hook_c7_dispatch(void *ctrl, const void *msg, uint32_t event) {
         return 1;
     }
     if (event == A9CLUT_EVT_KEY_MENU) {
-        ui->edit_settings = ui->saved_settings;
+        ui_load_slot_settings(ui, ui->focused_slot);
         ui_restore_saved(ui);
         ui->scene = A9CLUT_SCENE_CL_LIST;
         __atomic_store_n(&ui->mode, A9CLUT_UIM_CL_LIST, __ATOMIC_RELEASE);

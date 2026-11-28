@@ -17,6 +17,10 @@ class Harness(base.ApUnicornHarness):
         if mu.reg_read(reg.UC_ARM64_REG_X8) == 113:
             mu.mem_write(mu.reg_read(reg.UC_ARM64_REG_X1), struct.pack('<qq', self.seconds, 0))
             mu.reg_write(reg.UC_ARM64_REG_X0, 0)
+        elif (getattr(self, 'reject_index', False) and mu.reg_read(reg.UC_ARM64_REG_X8) == 56
+              and mu.reg_read(reg.UC_ARM64_REG_X2) & 3
+              and self._read_cstr(mu.reg_read(reg.UC_ARM64_REG_X1)).endswith(('IDX0.BIN', 'IDX1.BIN'))):
+            mu.reg_write(reg.UC_ARM64_REG_X0, (-5) & 0xffffffffffffffff)
         else: super()._on_svc(mu, num, data)
 
     def _on_code(self, mu, addr, size, data):
@@ -90,6 +94,12 @@ def run(bias):
         path = '/setting/clut/looks/L00.JSON'
         if kind == base.REQ_IMPORT: assert h.internal_fs[path] == sample
         if kind == base.REQ_DELETE: assert path not in h.internal_fs
+    assert h.request(base.REQ_SCAN) == h.request(base.REQ_IMPORT, 0) == 0
+    h.reject_index = True
+    assert h.request(base.REQ_DELETE, 0, 1) == -1412
+    h.reject_index = False
+    assert h.request(base.REQ_SCAN) == 0 and h.internal_fs[path] == sample
+    assert h.request(base.REQ_DELETE, 0, 1) == 0 and path not in h.internal_fs
     assert h.submit(base.REQ_BOOT_RESTORE) == h.submit(base.REQ_PREVIEW) == h.submit(base.REQ_COMMIT) == 0
     assert not h.rpc_log
 
