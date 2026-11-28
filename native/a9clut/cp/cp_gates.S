@@ -235,15 +235,11 @@ a9clut_gate_grid405:
     blo     1f
     cmp     r12, #0xFE
     bhi     1f
-    push    {r0, r1, r2, r3, lr}
-    mov     r2, r12                 /* arg2 = color_id (0xC0..0xFE) */
-    sub     sp, #16
-    add     r3, sp, #4              /* &out_ptr */
-    add     r12, sp, #8             /* &out_enable */
-    str     r12, [sp, #0]
-    bl      a9clut_cp_grid_gate
-    add     sp, #16
-    pop     {r0, r1, r2, r3, pc}
+    push    {r0-r4, lr}
+    mov     r2, r12                 /* color_id */
+    ldr     r1, [r1, #8]            /* actual descriptor */
+    bl      a9clut_cp_set_custom_grid
+    pop     {r0-r4, pc}
 1:
     push    {r4, r5, r6, r7, lr}
     add     r7, sp, #0x0c

@@ -4,7 +4,8 @@
      SLACK <= 1984 B, CLUT_RW <= 24 KiB, CLUT_RX <= 96 KiB, zero undefined syms.
   2. Replays ARM boot_mmu_wrapper in Unicorn ARMv7 with real stock Gamma table
      from A9M3 cpapp-b.bin -> verifies MMU calls (0x10A000 RW 0xC, 0x110000 RX 0xF),
-     178-row Gamma table copy of stock rows 0..51, and ST baseline capture.
+     copy of original rows 0..51 into the 178-row Gamma table. Pass
+     --synthetic-gamma to use distinct generated records without reading stock data.
   3. Replays full chunked RPC flow (PING -> BEGIN -> WRITE*N -> COMMIT -> STATUS)
      over 0x38E2AC -> verifies 0x95AAEA reply frames, SOLID_malloc slab alloc,
      Gamma table rows 52/53 wired with +0x23C=2, and active marker 0xC0.
@@ -15,7 +16,7 @@
      - 405-Grid producer (0x245B78): custom grid ptr/enable & disabled=0!
      - P3 selector (0x248E94): custom marker passthrough!
      - MakerNote (0x259B5C): stock sees 0x13 (FL2) during call & original 0xC0 restored!
-     - Strength=50% commit -> bank 1 (0xC1) blended & monotone!
+     - Partial strength without a complete ST baseline must leave the active look intact.
      - GFW capture pin/unpin + 63-bank BUSY + safe reclamation on release!
 """
 import struct
@@ -128,7 +129,7 @@ class CpUnicornHarness:
     SCRATCH   = 0x06000000
     RET_SENTINEL = 0x07FFFF00
 
-    def __init__(self, secs, syms):
+    def __init__(self, secs, syms, *, synthetic_gamma=False):
         self.syms = syms
         self.mu = uc.Uc(uc.UC_ARCH_ARM, uc.UC_MODE_ARM)
         # Map regions
@@ -154,11 +155,18 @@ class CpUnicornHarness:
                 if data:
                     self.mu.mem_write(addr, data)
 
-        # Load real stock A9M3 Gamma pointer table + Gamma records from cpapp-b.bin
-        cp = A9M3_CP_BIN.read_bytes()
-        base = 0x108000
-        self.mu.mem_write(0x013B94A8, cp[0x013B94A8 - base : 0x013B94A8 - base + 52 * 28])
-        self.mu.mem_write(0x0109E000, cp[0x0109E000 - base : 0x0109E000 - base + 0x9000])
+        if synthetic_gamma:
+            # Distinct records for photo contexts and live; no stock image is opened.
+            start = 0x0109E000
+            ptrs = [start + 576 * ((r + c) % 17) for r in range(52) for c in range(7)]
+            self.mu.mem_write(0x013B94A8, struct.pack("<364I", *ptrs))
+            for i in range(17):
+                self.mu.mem_write(start + 576*i, struct.pack("<129I", *(x*(900+i) for x in range(129))))
+        else:
+            cp = A9M3_CP_BIN.read_bytes()
+            base = 0x108000
+            self.mu.mem_write(0x013B94A8, cp[0x013B94A8 - base : 0x013B94A8 - base + 52 * 28])
+            self.mu.mem_write(0x0109E000, cp[0x0109E000 - base : 0x0109E000 - base + 0x9000])
 
         # Tracking state for stub traps
         self.mmu_calls = []
@@ -250,7 +258,7 @@ class CpUnicornHarness:
     def call(self, addr, r0=0, r1=0, r2=0, r3=0, r4=0, stack_words=(), thumb=True):
         sp = self.STACK_TOP - 0x400
         if stack_words:
-            sp -= len(stack_words) * 4
+            sp -= (len(stack_words) * 4 + 7) & ~7
             self.mu.mem_write(sp, struct.pack(f"<{len(stack_words)}I", *stack_words))
         self.mu.reg_write(A.UC_ARM_REG_SP, sp)
         self.mu.reg_write(A.UC_ARM_REG_R0, r0)
@@ -261,6 +269,7 @@ class CpUnicornHarness:
         self.mu.reg_write(A.UC_ARM_REG_LR, self.RET_SENTINEL | (1 if thumb else 0))
         start = (addr | 1) if thumb else (addr & ~1)
         self.mu.emu_start(start, self.RET_SENTINEL, timeout=2_000_000)
+        assert self.mu.reg_read(A.UC_ARM_REG_PC) == self.RET_SENTINEL, "call did not return"
         return self.mu.reg_read(A.UC_ARM_REG_R0)
 
     def send_rpc(self, op, seq, arg0=0, arg1=0, arg2=0, arg3=0, payload=b""):
@@ -285,7 +294,7 @@ def main():
     with tempfile.TemporaryDirectory() as td:
         elf = build_cp_elf(Path(td))
         secs, syms = inspect_elf(elf)
-        h = CpUnicornHarness(secs, syms)
+        h = CpUnicornHarness(secs, syms, synthetic_gamma="--synthetic-gamma" in sys.argv)
 
         # 1. Replay ARM pre-MMU map hook (0x1086D0) + post-MMU init hook (0x108758)
         h.call(syms["a9clut_pre_mmu_map"], r0=0x01C44000, r1=0x00008000, r2=0x01C44000, r3=0x08, thumb=False)
@@ -392,6 +401,11 @@ def main():
         expected_grid_bytes = struct.pack("<1215b", *m1.look_v2.flatten(doc_grid["parameters"]["grid"]["photo"]))
         assert bytes(h.mu.mem_read(g_ptr, 1215)) == expected_grid_bytes
 
+        # Switch a previously populated descriptor to an unavailable custom bank.
+        h.mu.mem_write(r5_p + 4, b"\xfe")
+        h.call(syms["a9clut_gate_grid405"], fp_p, r8_p, thumb=True)
+        assert bytes(h.mu.mem_read(r5_p + 0x184, 6)) == bytes(6), "stale grid on unavailable bank"
+
         # 8. Replay P3 Selector (0x248E94) & MakerNote Safe Fallback (0x259B5C)
         sel_in, sel_inner, sel_out = h.SCRATCH + 0x2B00, h.SCRATCH + 0x2B20, h.SCRATCH + 0x2BA0
         h.mu.mem_write(sel_inner + 0x2E, bytes([0xC0]))
@@ -419,7 +433,7 @@ def main():
             for off in range(0, len(env_grid), 1024):
                 ch = env_grid[off : off + 1024]
                 assert h.send_rpc(OP_WRITE, 1000 + i * 16 + off // 1024, arg0=off, arg1=len(ch), payload=ch)[0] == 0
-            ct = struct.pack("<8hHHI", 0, 0, 0, 0, 0, 0, 0, 0, 50, 0, crc)
+            ct = struct.pack("<8hHHI", 0, 0, 0, 0, 0, 0, 0, 0, 100, 0, crc)
             st, _, _, _ = h.send_rpc(OP_COMMIT, 301 + i * 3, payload=ct)
             assert st == 0
             h.call(syms["a9clut_cp_cap_pin"], 0xDEAD0002 + i, 0xC0 + b_i, thumb=True)
@@ -430,6 +444,39 @@ def main():
         h.call(syms["a9clut_cp_cap_unpin"], 0xDEAD0001, thumb=True)
         st_ok, b_reclaim, _, g_reclaim = h.send_rpc(OP_BEGIN, 10000, arg0=len(env_grid))
         assert st_ok == 0 and b_reclaim == 0 and g_reclaim == 2
+
+        # New independent session: a real v2 grid-on -> grid-off upload on the
+        # SAME descriptor. Check photo, live, and guard bytes around all six fields.
+        env_plain = compile_p3_envelope_host(m1.make_valid_look(with_grid=False))
+        h = CpUnicornHarness(secs, syms, synthetic_gamma="--synthetic-gamma" in sys.argv)
+        h.call(syms["a9clut_cp_boot_init"])
+        def commit(env, strength):
+            assert h.send_rpc(OP_BEGIN, 1, arg0=len(env))[0] == 0
+            for off in range(0, len(env), 1024):
+                chunk = env[off:off+1024]
+                assert h.send_rpc(OP_WRITE, 10+off, off, len(chunk), payload=chunk)[0] == 0
+            tail = struct.pack("<8hHHI", *([0]*8), strength, 1, zlib.crc32(env))
+            return h.send_rpc(OP_COMMIT, 99, payload=tail)
+        status, _, grid_marker, grid_gen = commit(env_grid, 100)
+        assert status == 0
+        h.mu.mem_write(fp_p, struct.pack("<I", sl_p))
+        h.mu.mem_write(r8_p + 8, struct.pack("<I", r5_p))
+        h.mu.mem_write(r5_p + 4, bytes([grid_marker]))
+        h.mu.mem_write(r5_p + 0x183, b"\xa5"*8)
+        for photo_flag, key in [(1, "photo"), (0, "live")]:
+            h.mu.mem_write(sl_p, bytes([0, photo_flag]))
+            h.call(syms["a9clut_gate_grid405"], fp_p, r8_p)
+            before, ptr, en1, en2, after = struct.unpack("<BIBBB", h.mu.mem_read(r5_p + 0x183, 8))
+            assert (before, en1, en2, after) == (0xa5, 1, 1, 0xa5)
+            assert h.mu.mem_read(ptr, 1215) == struct.pack("<1215b", *m1.look_v2.flatten(doc_grid["parameters"]["grid"][key]))
+        assert commit(env_plain, 50)[0] == -8, "missing ST reference must reject partial strength"
+        assert h.send_rpc(OP_STATUS, 100)[2:] == (grid_marker, grid_gen)
+        status, _, plain_marker, _ = commit(env_plain, 100)
+        assert status == 0 and plain_marker != grid_marker
+        h.mu.mem_write(r5_p + 4, bytes([plain_marker]))
+        h.call(syms["a9clut_gate_grid405"], fp_p, r8_p)
+        assert bytes(h.mu.mem_read(r5_p + 0x183, 8)) == b"\xa5" + bytes(6) + b"\xa5"
+        print("[PASS] Grid photo/live -> disabled/missing; partial strength rejection preserves active look")
 
         print("[PASS] All CP color gates (CC1, Block13, Gamma, 405-Grid, P3-Sel, MakerNote) + 63-bank BUSY/reclamation verified in Unicorn!")
         print("\n=== ALL M2 CP UNICORN ARMv7/THUMB-2 TESTS PASSED 100% ===")

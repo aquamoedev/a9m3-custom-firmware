@@ -9,7 +9,7 @@
  *   96 KiB, flags=0xF) with MMU OFF so Core 0 & secondary cores share clean L1/L2.
  * - 0x00108758: `ldr r0, [r4]; blx r0` (MMU & caches now ON, 0x013B94A8 mapped!).
  *   Patched to `bl a9clut_post_mmu_init`: calls Thumb-2 a9clut_cp_boot_init()
- *   to copy 52 stock Gamma rows + ST baselines into CLUT_RW, executes displaced
+ *   to copy 52 stock Gamma pointer rows into CLUT_RW, executes displaced
  *   `ldr r0, [r4]`, and returns to 0x10875C (`blx r0` -> SOLID RTOS entry).
  * ============================================================================ */
 

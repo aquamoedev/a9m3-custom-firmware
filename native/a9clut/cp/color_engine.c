@@ -45,26 +45,6 @@ void a9clut_cp_boot_init(void) {
         }
     }
 
-    /* 2. Capture fixed ST Gamma baselines from stock ROM:
-     *    - Row 0 (ctx 0..6): ST Photo Gamma
-     *    - Row 10 (ctx 6):   ST Live Gamma */
-    for (uint32_t c = 0; c < A9CLUT_CP_GAMMA_COLS; c++) {
-        uint32_t ptr = a9clut_gamma_table[0][c];
-        if (ptr) {
-            const uint32_t *y = (const uint32_t *)(uintptr_t)ptr;
-            for (uint32_t i = 0; i < 129u; i++) {
-                g_a9clut_cp.st_base.photo_gamma_y[c][i] = y[i];
-            }
-        }
-    }
-    uint32_t live_ptr = a9clut_gamma_table[10][6];
-    if (live_ptr) {
-        const uint32_t *y = (const uint32_t *)(uintptr_t)live_ptr;
-        for (uint32_t i = 0; i < 129u; i++) {
-            g_a9clut_cp.st_base.live_gamma_y[i] = y[i];
-        }
-    }
-
     __asm__ volatile("dmb sy" ::: "memory");
     g_a9clut_cp.initialized = 1u;
 }
@@ -234,49 +214,23 @@ int32_t a9clut_cp_gamma_gate(const void *cfg, uint32_t is_live, uint32_t flag,
 }
 
 /* ---------- Consumer Gate 4: 405-Grid Producer (0x245B78) ---------- */
-int32_t a9clut_cp_grid_gate(void *fp, void *r8, uint32_t color_id,
-                            const int8_t **out_ptr, uint32_t *out_enable) {
-    if (!g_a9clut_cp.initialized || !a9clut_is_custom_marker(color_id) || !out_ptr || !out_enable)
-        return 0;
-
+void a9clut_cp_set_custom_grid(void *fp, uint8_t *desc, uint32_t color_id) {
+    /* The entry wrapper handles stock styles separately. It passes the actual
+     * descriptor, which is reused when a later look has no grid. */
     uint32_t bank_idx = a9clut_marker_to_bank(color_id);
     p6c_lease lease = { 0, 0, 0 };
-    if (p6c_acquire_current(&g_a9clut_cp.cache, bank_idx, &lease) != P6C_OK) {
-        *out_ptr = NULL;
-        *out_enable = 0u;
-        return 1;
-    }
-
-    const a9clut_bank_payload *bp = g_a9clut_cp.bank_pool[bank_idx];
-    if (!bp || !bp->has_grid) {
-        *out_ptr = NULL;
-        *out_enable = 0u;
-        (void)p6c_release(&g_a9clut_cp.cache, &lease);
-        return 1;
-    }
-
-    /* Determine live vs photo from [[fp] + 1] (0 = live, 1 = photo; verified @ 0x245B8A) */
-    uint32_t is_photo = 1u;
-    if (fp) {
-        const uint8_t *sl = *(const uint8_t *const *)fp;
-        if (sl) is_photo = sl[1];
-    }
-    const int8_t *gptr = is_photo ? bp->photo_grid : bp->live_grid;
-    *out_ptr = gptr;
-    *out_enable = 1u;
-
-    /* Populate stock grid descriptor fields at r5 = [r8 + 8]: +0x184 ptr, +0x188=1, +0x189=1 */
-    if (r8) {
-        uint8_t *r5 = *(uint8_t **)((uint8_t *)r8 + 8u);
-        if (r5) {
-            *(const int8_t **)(r5 + 0x184u) = gptr;
-            r5[0x188u] = 1u;
-            r5[0x189u] = 1u;
+    const int8_t *grid = NULL;
+    if (g_a9clut_cp.initialized &&
+        p6c_acquire_current(&g_a9clut_cp.cache, bank_idx, &lease) == P6C_OK) {
+        const a9clut_bank_payload *bp = g_a9clut_cp.bank_pool[bank_idx];
+        if (bp && bp->has_grid) {
+            const uint8_t *hdr = fp ? *(const uint8_t *const *)fp : NULL;
+            grid = hdr && hdr[1] == 0 ? bp->live_grid : bp->photo_grid;
         }
     }
-
-    (void)p6c_release(&g_a9clut_cp.cache, &lease);
-    return 1;
+    *(const int8_t **)(desc + 0x184u) = grid;
+    desc[0x188u] = desc[0x189u] = (grid != NULL);
+    if (lease.held) (void)p6c_release(&g_a9clut_cp.cache, &lease);
 }
 
 /* ---------- Consumer Gate 5: MakerNote Safe Fallback (0x259B5C) ---------- */

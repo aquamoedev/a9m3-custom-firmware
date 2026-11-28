@@ -165,6 +165,15 @@ int32_t a9clut_cp_rpc_dispatch(const void *msg, uint32_t msg_src) {
             init_reply(&rep, req, A9CLUT_ST_CRC);
             break;
         }
+        /* We do not have matched photo/live ST CC1, Block13 and Gamma data.
+         * Reject before allocating or publishing; keep the current bank active. */
+        if (creq->strength != 100u) {
+            int32_t why = creq->strength < 10u || creq->strength > 100u
+                        ? A9CLUT_ST_BAD_ARG : A9CLUT_ST_NOT_READY;
+            abort_upload_locked();
+            init_reply(&rep, req, why);
+            break;
+        }
         uint32_t bank = g_a9clut_cp.upload_lease.slot;
         a9clut_bank_payload *bp = g_a9clut_cp.bank_pool[bank];
         if (!bp) {
@@ -178,7 +187,7 @@ int32_t a9clut_cp_rpc_dispatch(const void *msg, uint32_t msg_src) {
         }
 
         int32_t mrc = a9clut_materialize_bank(g_a9clut_cp.stage_buf, g_a9clut_cp.upload_total,
-                                              &g_a9clut_cp.st_base, creq->strength, creq->delta, bp);
+                                              NULL, creq->strength, creq->delta, bp);
         if (mrc != A9CLUT_ST_OK) {
             abort_upload_locked();
             init_reply(&rep, req, mrc);

@@ -105,6 +105,7 @@ int32_t a9clut_materialize_bank(const uint8_t *env, uint32_t env_bytes,
                                 uint16_t strength, const int16_t delta[8],
                                 a9clut_bank_payload *out) {
     if (!out || strength < 10u || strength > 100u) return A9CLUT_ST_BAD_ARG;
+    if (strength < 100u && !base) return A9CLUT_ST_NOT_READY;
     int32_t rc = a9clut_p3_validate(env, env_bytes);
     if (rc != A9CLUT_ST_OK) return rc;
 
@@ -116,7 +117,7 @@ int32_t a9clut_materialize_bank(const uint8_t *env, uint32_t env_bytes,
     for (uint32_t i = 0; i < 24u; i++) {
         int16_t pc = rd_i16(photo + A9CLUT_BR_CC1_OFF + i * 2u);
         int16_t lc = rd_i16(live  + A9CLUT_BR_CC1_OFF + i * 2u);
-        if (strength == 100u || !base) {
+        if (strength == 100u) {
             out->photo_cc1[i] = pc;
             out->live_cc1[i]  = lc;
         } else {
@@ -129,7 +130,7 @@ int32_t a9clut_materialize_bank(const uint8_t *env, uint32_t env_bytes,
     for (uint32_t i = 0; i < 288u; i++) {
         int16_t pm = rd_i16(photo + A9CLUT_BR_BLK13_OFF + i * 2u);
         int16_t lm = rd_i16(live  + A9CLUT_BR_BLK13_OFF + i * 2u);
-        if (strength == 100u || !base) {
+        if (strength == 100u) {
             out->photo_blk13[i] = pm;
             out->live_blk13[i]  = lm;
         } else {

@@ -21,7 +21,6 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 COMMON = ROOT / "native" / "a9clut" / "common"
 A7M4_TRAIN = ROOT.parent / "sony-a7m4-custom-firmware" / "training" / "source"
-A9M3_CP_BIN = ROOT.parent / "unpacked" / "a9m3_fw" / "firmware.tar_unpacked" / "0700_part_image" / "dev" / "nflasha8_unpacked" / "cpapp-b.bin"
 
 sys.path.insert(0, str(A7M4_TRAIN))
 import look_v2  # noqa: E402
@@ -671,23 +670,24 @@ def test_p6_blend(lib, env1):
     ]
     lib.a9clut_materialize_bank.restype = ctypes.c_int32
 
-    # Load real A9M3 ST photo Gamma row 0 from cpapp-b.bin as baseline!
+    # Synthetic, deliberately different photo/live endpoints. This exercises
+    # interpolation; it is not a source of A9M3 calibration for the firmware.
     base = StBaseline()
-    if A9M3_CP_BIN.exists():
-        cp = A9M3_CP_BIN.read_bytes()
-        tbl_off = 0x13B94A8 - 0x108000
-        ptrs = struct.unpack_from("<7I", cp, tbl_off)
+    for i in range(129):
         for c in range(7):
-            ys = struct.unpack_from("<129I", cp, ptrs[c] - 0x108000)
-            for i in range(129):
-                base.photo_gamma_y[c][i] = ys[i]
-        # Use FL2 live ctx6 scaled linearly for live baseline check
-        for i in range(129):
-            base.live_gamma_y[i] = (i * 122844) // 128
+            base.photo_gamma_y[c][i] = i * (910 + c)
+        base.live_gamma_y[i] = i * 870
+    for key in ("cc1", "blk13"):
+        for branch, value in (("photo", 113), ("live", -73)):
+            a = getattr(base, f"{branch}_{key}")
+            a[:] = [value] * len(a)
 
     deltas = (ctypes.c_int16 * 8)(10, -20, 0, 9, 0, 0, 5, 0)  # test clamping!
     bank100 = BankPayload()
-    assert lib.a9clut_materialize_bank(env1, len(env1), ctypes.byref(base), 100, deltas, ctypes.byref(bank100)) == 0
+    before = bytes(bank100)
+    assert lib.a9clut_materialize_bank(env1, len(env1), None, 50, deltas, ctypes.byref(bank100)) == -8
+    assert bytes(bank100) == before
+    assert lib.a9clut_materialize_bank(env1, len(env1), None, 100, deltas, ctypes.byref(bank100)) == 0
     assert bank100.has_grid == 1 and bank100.strength == 100
     # Verify A9M3 mandatory tail word +0x23C == 2 on ALL 7 photo + 1 live Gamma records
     for c in range(7):
@@ -703,6 +703,10 @@ def test_p6_blend(lib, env1):
     assert lib.a9clut_materialize_bank(env1, len(env1), ctypes.byref(base), 50, deltas, ctypes.byref(bank50)) == 0
     assert lib.a9clut_materialize_bank(env1, len(env1), ctypes.byref(base), 10, deltas, ctypes.byref(bank10)) == 0
     for b in (bank50, bank10):
+        for key in ("photo_cc1", "live_cc1", "photo_blk13", "live_blk13"):
+            for st, full, actual in zip(getattr(base, key), getattr(bank100, key), getattr(b, key)):
+                num = st * (100-b.strength) + full * b.strength
+                assert actual == ((abs(num) + 50)//100) * (1 if num >= 0 else -1)
         for c in range(7):
             rec = bytes(b.photo_gamma[c])
             ys = struct.unpack_from("<129I", rec, 0)

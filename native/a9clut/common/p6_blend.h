@@ -28,8 +28,8 @@ typedef struct {
     uint8_t  pad;
 } a9clut_bank_payload;
 
-/* Fixed baseline endpoints for strength < 100% blending (ST stock defaults).
- * On CP, these are initialized once at boot from stock A9M3 ST ROM tables. */
+/* Complete photo and live ST endpoints. Never substitute zero-filled fields
+ * for unknown calibration. The experimental CP has no complete source yet. */
 typedef struct {
     int16_t  photo_cc1[24];
     int16_t  live_cc1[24];
@@ -47,8 +47,9 @@ void a9clut_compute_effective_adj(const int16_t defaults[8], const int16_t delta
                                   int16_t out_adj[8]);
 
 /* Materialize a validated P3 envelope into a CP-ready a9clut_bank_payload with
- * strength (10..100) interpolation against `base` (or neutral identity if base==NULL),
- * monotone Gamma enforcement, and A9M3 trailing word [0x23C] = 2 on all 8 Gamma records. */
+ * strength (10..100) interpolation against a complete ST reference. A NULL
+ * reference is allowed only for 100%; other strengths return NOT_READY.
+ * Blended gamma is monotone. All eight records carry the A9M3 tail word 2. */
 int32_t a9clut_materialize_bank(const uint8_t *env, uint32_t env_bytes,
                                 const a9clut_st_baseline *base,
                                 uint16_t strength, const int16_t delta[8],

@@ -34,9 +34,6 @@ typedef struct {
     p6c_lease          upload_lease;
     uint8_t            stage_buf[A9CLUT_P3_FULL_BYTES];
 
-    /* Fixed A9M3 ST baseline captured at boot from stock ROM */
-    a9clut_st_baseline st_base;
-
     /* Capture task snapshot leases (for GFW freeze / retire safety) */
     uint32_t           cap_lock;
     a9clut_cap_slot    cap_slots[A9CLUT_CAP_SLOTS];
@@ -63,8 +60,8 @@ int32_t a9clut_cp_cc1_gate(int16_t out24[24], uint32_t color_id, void *ctx, uint
 int32_t a9clut_cp_blk13_gate(int16_t *out, uint32_t mode, void *ctx, uint32_t color_id);
 int32_t a9clut_cp_gamma_gate(const void *cfg, uint32_t is_live, uint32_t flag,
                              uint32_t *out_row1, uint32_t *out_row2);
-int32_t a9clut_cp_grid_gate(void *fp, void *r8, uint32_t color_id,
-                            const int8_t **out_ptr, uint32_t *out_enable);
+/* Called only for a custom marker with a non-null descriptor. */
+void a9clut_cp_set_custom_grid(void *fp, uint8_t *desc, uint32_t color_id);
 uint32_t a9clut_cp_makernote_map(uint32_t style_marker);
 
 #endif /* A9CLUT_CP_ENGINE_H */
