@@ -25,6 +25,7 @@ typedef struct {
     uint32_t           upload_received;
     p6c_lease          upload_lease;
     uint8_t            stage_buf[A9CLUT_P3_FULL_BYTES];
+    uint8_t            published_sha[P6C_BANKS][32];
 
 } a9clut_cp_state;
 

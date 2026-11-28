@@ -275,7 +275,7 @@ def compile_a9clut_ap(chain_ld: Path | None = None, *, library_only: bool = Fals
     if library_only or native_scalars:
         # EXTERN roots for the full transport must not introduce undefined symbols.
         text = script.read_text(encoding="utf-8")
-        for name in ("ipc_ping", "ipc_upload", "ipc_select", "ipc_off"):
+        for name in ("ipc_ping", "ipc_upload", "ipc_off"):
             text = text.replace(f"    a9clut_ap_{name}\n", "")
         script = HERE / "build" / "ap-library" / "layout.ld"
         script.parent.mkdir(parents=True, exist_ok=True)

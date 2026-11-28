@@ -11,7 +11,7 @@
 
 #define A9CLUT_IPC_API_ID           0x41F0u
 #define A9CLUT_RPC_MAGIC            0x41394C54u /* "A9LT" */
-#define A9CLUT_RPC_PROTO_VER        1u
+#define A9CLUT_RPC_PROTO_VER        2u
 #define A9CLUT_RPC_CHUNK_MAX        1024u       /* Safe inside OSAL MQ frame */
 
 /* Compiled P3 Envelope Header (128 bytes) + Payload:
@@ -69,11 +69,13 @@ enum a9clut_rpc_op {
     A9CLUT_OP_BEGIN       = 2u, /* Reserve a bank via p6c_reserve() & start upload */
     A9CLUT_OP_WRITE       = 3u, /* Stream chunk [offset, len] into staging buffer */
     A9CLUT_OP_COMMIT      = 4u, /* Validate CRC, apply strength, materialize Gamma (+0x23C=2), p6c_publish() */
-    A9CLUT_OP_SELECT      = 5u, /* Bind published (bank, gen) as live active style marker or preview */
+    /* Former op 5 selected by bank/generation alone. These repeat after a CP
+     * restart. Never interpret an older, shorter request as a checked select. */
     A9CLUT_OP_OFF         = 6u, /* Disable custom LUT, release active reference, restore stock ST */
     A9CLUT_OP_ABORT       = 7u, /* Abort in-progress upload & p6c_abort() reserved bank */
     A9CLUT_OP_SET_PARAMS  = 8u, /* Reserved; not implemented */
-    A9CLUT_OP_STATUS      = 9u  /* Read bank occupancy, refcounts, active marker & generation */
+    A9CLUT_OP_STATUS      = 9u, /* Read bank occupancy, refcounts, active marker & generation */
+    A9CLUT_OP_SELECT      = 10u /* Select only if bank, generation, content and strength still match */
 };
 
 /* RPC status codes (0 = OK) */
@@ -89,7 +91,7 @@ enum a9clut_rpc_status {
     A9CLUT_ST_NOT_READY   = -8  /* CP engine not initialized */
 };
 
-/* Common 24-byte RPC Request Header (placed at msg[0..23] on MQ 0x90030001) */
+/* Common 32-byte RPC request header. */
 typedef struct __attribute__((packed)) {
     uint8_t  msg_type;      /* +0x00: 5 (standard CP set-param request class) */
     uint8_t  op;            /* +0x01: enum a9clut_rpc_op */
@@ -100,10 +102,16 @@ typedef struct __attribute__((packed)) {
     uint32_t arg1;          /* +0x10: op-specific (chunk_len / strength / flags) */
     uint32_t arg2;          /* +0x14: op-specific (gen_lo / crc32 / slot) */
     uint32_t arg3;          /* +0x18: op-specific (gen_hi / reserved) */
-    uint32_t reserved;      /* +0x1C: 0 */
+    uint32_t reserved;      /* +0x1C: SELECT fixed request size; otherwise 0 */
 } a9clut_rpc_req_hdr;
 
 _Static_assert(sizeof(a9clut_rpc_req_hdr) == 32, "RPC req header must be 32 bytes");
+
+typedef struct __attribute__((packed)) {
+    a9clut_rpc_req_hdr hdr; /* arg0: bank, arg1: strength, arg2/3: generation */
+    uint8_t content_sha256[32];
+} a9clut_rpc_select_req;
+_Static_assert(sizeof(a9clut_rpc_select_req) == 64, "checked SELECT wire layout");
 
 typedef struct __attribute__((packed)) {
     a9clut_rpc_req_hdr hdr;

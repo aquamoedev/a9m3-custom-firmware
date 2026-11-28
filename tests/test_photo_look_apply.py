@@ -49,6 +49,8 @@ class APWithCP(ap.ApUnicornHarness):
         assert len(peer.replies) == 1
         dst, reply = peer.replies[0]
         assert dst == 0x80020002 and len(reply) == rd(regs.UC_ARM64_REG_X5)
+        if raw[1] == getattr(self, 'lose_reply_op', None):
+            return  # the peer processed the request; the AP did not see the reply
         if raw[1] == getattr(self, 'bad_identity_op', None):
             reply = bytearray(reply)
             struct.pack_into('<I', reply, 20, 0xff)  # valid ACK framing; wrong look
@@ -132,6 +134,52 @@ def exercise_still_entry(host, effective):
     run(invalid=True,checks='none');run(locked=True,checks='none')
     print('[PASS] ordinary still-mode wrapper: whole object restored; actual stock packing instructions, table/direct/fallback/assert boundaries; no extra transport')
     return run
+
+def exercise_peer_restart(ap_elf, cp_elf):
+    docs = [ap.m1.make_valid_look(uid=f'12345678-1234-4234-8234-{i:012x}',
+                                  name=f'Curve {i}', curve_power=0.7+i*0.6) for i in range(3)]
+    host = APWithCP(*ap_elf, 0x10000000, {f'{i}.json': ap.m1.look_v2.encode(d) for i,d in enumerate(docs)})
+    peer = host.peer = cp.CpUnicornHarness(*cp_elf, synthetic_gamma=True)
+    boot = peer.syms['a9clut_cp_boot_init']
+    peer.call(boot)
+    assert host.request(ap.REQ_SCAN) == 0
+    for i in range(3):
+        assert host.request(ap.REQ_IMPORT,i,i) == 0
+    def check_color(i):
+        ok,bank,marker,gen = peer.send_rpc(cp.OP_STATUS,900)
+        assert ok == 0 and marker == 0xc0+bank and gen
+        for n,row in enumerate((52+2*bank,53+2*bank)):
+            branch = ('photo','live')[n]
+            for c in range(7):
+                ptr, = struct.unpack('<I',peer.mu.mem_read(peer.syms['a9clut_gamma_table']+(row*7+c)*4,4))
+                want = bytes(docs[i]['parameters'][branch]['gamma']['records'][0 if n else c])
+                assert bytes(peer.mu.mem_read(ptr,576)) == want+struct.pack('<I',2), ('wrong active curve',i,branch,c)
+        return bank, gen
+    assert host.request(ap.REQ_PREVIEW,0) == 0 and check_color(0) == (0,1)
+    peer.call(boot)  # CP alone restarted; AP saw no standby event
+    host.lose_reply_op = cp.OP_COMMIT
+    assert host.request(ap.REQ_PREVIEW,1) < 0 and check_color(1) == (0,1)
+    del host.lose_reply_op
+    assert host.request(ap.REQ_PREVIEW,2) == 0 and check_color(2) == (1,1)
+    # The AP still remembers A at (0,1); the new CP has B there. A third
+    # selection restored communication without overwriting the AP's old entry.
+    peer.fail_alloc = True
+    assert host.request(ap.REQ_PREVIEW,0) < 0
+    assert not host.call('a9clut_ap_frame_look', host.scratch+0x6200)
+    check_color(2)  # refused SELECT and failed COMMIT did not activate B
+    peer.fail_alloc = False
+    host.rpc_log.clear()
+    assert host.request(ap.REQ_PREVIEW,0) == 0
+    check_color(0)
+    assert cp.OP_COMMIT in host.rpc_log
+    host.rpc_log.clear()
+    assert host.request(ap.REQ_PREVIEW,0) == 0 and host.rpc_log == [cp.OP_SELECT]
+    peer.call(boot)  # an empty bank must also be repaired by the next preview
+    host.rpc_log.clear()
+    assert host.request(ap.REQ_PREVIEW,0) == 0 and cp.OP_COMMIT in host.rpc_log
+    check_color(0)
+    print('[PASS] After CP-only restart, both reused and empty bank identities recover the requested photo/live curves')
+
 
 def exercise_all_slots(ap_elf, cp_elf):
     docs = [ap.m1.make_valid_look(uid=f'12345678-1234-4234-8234-{i:012x}',
@@ -509,6 +557,7 @@ def main():
         assert active[2] != 0
         assert struct.unpack('<II', host.mu.mem_read(state + 12, 8)) == (active[2], 1)
         print('[PASS] Confirmed look and eight edits, stock-shaped still/live records, session rollover with distinct Gamma bytes, uncertain ACKs, and deletion')
+        exercise_peer_restart(ap_elf, cp_elf)
         exercise_all_slots(ap_elf, cp_elf)
 
 

@@ -38,7 +38,7 @@ import test_a9clut_host as m1
 R_AARCH64_RELATIVE = 0x403
 A9CLUT_IPC_API_ID = 0x41F0
 A9CLUT_RPC_MAGIC = 0x41394C54
-OP_PING, OP_BEGIN, OP_WRITE, OP_COMMIT, OP_SELECT, OP_OFF, OP_ABORT, OP_STATUS = 1, 2, 3, 4, 5, 6, 7, 9
+OP_PING, OP_BEGIN, OP_WRITE, OP_COMMIT, OP_SELECT, OP_OFF, OP_ABORT, OP_STATUS = 1, 2, 3, 4, 10, 6, 7, 9
 REQ_BOOT_RESTORE, REQ_PREVIEW, REQ_COMMIT, REQ_OFF, REQ_SCAN, REQ_IMPORT, REQ_DELETE, REQ_QUIESCE = 1, 2, 3, 4, 5, 6, 7, 8
 
 
@@ -137,6 +137,7 @@ class ApUnicornHarness:
         self.cp_stage = bytearray()
         self.cp_total = 0
         self.cp_bank_gen = {}
+        self.cp_looks = {}
         self.cp_next_bank = 0
         self.cp_active_marker = 0
         self.leaf_402f_seen = []
@@ -382,7 +383,7 @@ class ApUnicornHarness:
             rep_p = mu.reg_read(A64.UC_ARM64_REG_X4)
             assert mq == 0x90030001 and api == A9CLUT_IPC_API_ID
             raw = bytes(mu.mem_read(req_p, req_len))
-            mt, op, rapi, mag, seq, a0, a1, a2, a3, _ = struct.unpack_from("<BBHIIIIIII", raw, 0)
+            mt, op, rapi, mag, seq, a0, a1, a2, a3, declared = struct.unpack_from("<BBHIIIIIII", raw, 0)
             assert mt == 5 and rapi == A9CLUT_IPC_API_ID and mag == A9CLUT_RPC_MAGIC
             self.rpc_log.append(op)
             st_code, bank, gen = 0, 0xFFFFFFFF, 0
@@ -405,12 +406,14 @@ class ApUnicornHarness:
                 assert calc_crc == expected_crc
                 bank = self._cur_bank
                 gen = self.cp_bank_gen[bank]
+                self.cp_looks[bank] = (bytes(self.cp_stage[48:80]), struct.unpack_from("<H", raw, 48)[0])
                 flags = struct.unpack_from("<H", raw, 32 + 18)[0]
                 if flags & 1:
                     self.cp_active_marker = 0xC0 + bank
             elif op == OP_SELECT:
                 want_gen = a2 | (a3 << 32)
-                if self.cp_bank_gen.get(a0) == want_gen:
+                assert req_len == declared == 64
+                if self.cp_bank_gen.get(a0) == want_gen and self.cp_looks.get(a0) == (raw[32:],a1):
                     bank, gen = a0, want_gen
                     self.cp_active_marker = 0xC0 + bank
                 else:

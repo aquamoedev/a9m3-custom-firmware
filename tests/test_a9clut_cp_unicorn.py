@@ -40,7 +40,7 @@ import test_a9clut_host as m1  # reuse make_valid_look & native_codec
 ST_STATE = -7
 A9CLUT_IPC_API_ID = 0x41F0
 A9CLUT_RPC_MAGIC = 0x41394C54
-OP_PING, OP_BEGIN, OP_WRITE, OP_COMMIT, OP_SELECT, OP_OFF, OP_ABORT, OP_STATUS = 1, 2, 3, 4, 5, 6, 7, 9
+OP_PING, OP_BEGIN, OP_WRITE, OP_COMMIT, OP_SELECT, OP_OFF, OP_ABORT, OP_STATUS = 1, 2, 3, 4, 10, 6, 7, 9
 
 
 def run_zig(args):
@@ -219,6 +219,9 @@ class CpUnicornHarness:
             r3 = mu.reg_read(A.UC_ARM_REG_R3)
             self.mmu_calls.append((r0, r1, r2, r3))
         elif name == "malloc":
+            if getattr(self, 'fail_alloc', False):
+                mu.reg_write(A.UC_ARM_REG_R0, 0)
+                return
             sz = (mu.reg_read(A.UC_ARM_REG_R0) + 15) & ~15
             ptr = self.heap_ptr
             self.heap_ptr += sz
@@ -285,7 +288,8 @@ class CpUnicornHarness:
         return self.mu.reg_read(A.UC_ARM_REG_R0)
 
     def send_rpc(self, op, seq, arg0=0, arg1=0, arg2=0, arg3=0, payload=b""):
-        hdr = struct.pack("<BBHIIIIIII", 5, op, A9CLUT_IPC_API_ID, A9CLUT_RPC_MAGIC, seq, arg0, arg1, arg2, arg3, 0)
+        declared = 32+len(payload) if op == OP_SELECT else 0
+        hdr = struct.pack("<BBHIIIIIII", 5, op, A9CLUT_IPC_API_ID, A9CLUT_RPC_MAGIC, seq, arg0, arg1, arg2, arg3, declared)
         msg_addr = self.SCRATCH + 0x100
         self.mu.mem_write(msg_addr, hdr + payload)
         self.replies.clear()
@@ -465,7 +469,14 @@ def main():
         assert h.send_rpc(OP_STATUS, 10000) == held
         assert h.mu.mem_read(g_ptr, 1215) == expected_grid_bytes
         assert h.mu.mem_read(row52[0], 576) == saved_gamma
-        assert h.send_rpc(OP_SELECT, 10001, arg0=bank0, arg2=gen0) == (0, bank0, 0xc0, gen0)
+        digest = bytes.fromhex(m1.look_v2.runtime_hash(doc_grid))
+        wrong = digest[:-1] + bytes([digest[-1]^1])
+        for op, strength, identity, expect in (
+                (5, 0, b'', -1), (OP_SELECT, 100, b'', -1),
+                (OP_SELECT, 100, wrong, -3), (OP_SELECT, 90, digest, -3)):
+            assert h.send_rpc(op, 10001, arg0=bank0, arg1=strength, arg2=gen0, payload=identity)[0] == expect
+            assert h.send_rpc(OP_STATUS, 10002) == held
+        assert h.send_rpc(OP_SELECT, 10003, arg0=bank0, arg1=100, arg2=gen0, payload=digest) == (0, bank0, 0xc0, gen0)
 
         # New independent session: a real v2 grid-on -> grid-off upload on the
         # SAME descriptor. Check photo, live, and guard bytes around all six fields.

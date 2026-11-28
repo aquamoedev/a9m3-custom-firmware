@@ -127,7 +127,6 @@ int32_t a9clut_ap_ipc_ping(uint32_t *out_active_marker);
 int32_t a9clut_ap_ipc_upload(const p4_json_result *res, const p6_settings *st,
                              uint32_t activate, uint32_t *out_bank,
                              uint32_t *out_marker, uint64_t *out_gen);
-int32_t a9clut_ap_ipc_select(uint32_t bank, uint64_t gen, uint32_t *out_marker);
 int32_t a9clut_ap_ipc_off(void);
 
 uint32_t a9clut_worker_submit(uint32_t kind, uint32_t slot, uint32_t cand_or_mask,

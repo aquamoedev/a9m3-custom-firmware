@@ -108,18 +108,22 @@ int32_t a9clut_ap_ipc_ping(uint32_t *out_active_marker) {
     return rc;
 }
 
-static int32_t select_in_session(uint32_t bank, uint64_t gen, uint32_t *out_marker, uint32_t session) {
-    a9clut_rpc_req_hdr req;
+static int32_t select_in_session(uint32_t bank, uint64_t gen, const uint8_t sha[32],
+                                 uint16_t strength, uint32_t *out_marker, uint32_t session) {
+    a9clut_rpc_select_req req;
     a9clut_rpc_reply rep;
     ap_zero(&req, sizeof(req));
-    req.msg_type = 5u;
-    req.op       = A9CLUT_OP_SELECT;
-    req.api_id   = A9CLUT_IPC_API_ID;
-    req.magic    = A9CLUT_RPC_MAGIC;
-    req.seq      = next_seq();
-    req.arg0     = bank;
-    req.arg2     = (uint32_t)gen;
-    req.arg3     = (uint32_t)(gen >> 32);
+    req.hdr.msg_type = 5u;
+    req.hdr.op       = A9CLUT_OP_SELECT;
+    req.hdr.api_id   = A9CLUT_IPC_API_ID;
+    req.hdr.magic    = A9CLUT_RPC_MAGIC;
+    req.hdr.seq      = next_seq();
+    req.hdr.arg0     = bank;
+    req.hdr.arg1     = strength;
+    req.hdr.arg2     = (uint32_t)gen;
+    req.hdr.arg3     = (uint32_t)(gen >> 32);
+    req.hdr.reserved = sizeof(req);
+    cache_copy(req.content_sha256, sha, sizeof(req.content_sha256));
 
     int32_t rc = rpc_call(&req, sizeof(req), &rep, session);
     if (rc == A9CLUT_ST_OK && (bank >= A9CLUT_MAX_BANKS || !gen || rep.bank != bank ||
@@ -129,10 +133,6 @@ static int32_t select_in_session(uint32_t bank, uint64_t gen, uint32_t *out_mark
         *out_marker = rep.style_marker;
     }
     return rc;
-}
-
-int32_t a9clut_ap_ipc_select(uint32_t bank, uint64_t gen, uint32_t *out_marker) {
-    return select_in_session(bank, gen, out_marker, power_session());
 }
 
 static int32_t off_in_session(uint32_t session) {
@@ -188,7 +188,7 @@ static int32_t upload_in_session(const p4_json_result *res, const p6_settings *s
         if (bank < A9CLUT_MAX_BANKS) {
             uint64_t gen = resident[bank].generation;
             uint32_t mk = 0;
-            int32_t src = select_in_session(bank, gen, &mk, session);
+            int32_t src = select_in_session(bank, gen, res->content_sha256, st->strength, &mk, session);
             if (session != power_session()) return A9CLUT_ST_NOT_READY;
             if (src == A9CLUT_ST_OK) {
                 if (out_bank)   *out_bank   = bank;
@@ -198,6 +198,9 @@ static int32_t upload_in_session(const p4_json_result *res, const p6_settings *s
             }
             if (src != A9CLUT_ST_STALE) return src;
             resident[bank].generation = 0;
+            /* The peer contradicted our directory. Do not supply old camera
+             * settings if the following replacement upload cannot complete. */
+            __atomic_store_n(&g_a9clut_ap.cp_synced, 0u, __ATOMIC_RELEASE);
         }
     }
 

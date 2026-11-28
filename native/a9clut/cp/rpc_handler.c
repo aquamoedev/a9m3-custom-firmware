@@ -32,11 +32,22 @@ static void init_reply(a9clut_rpc_reply *rep, const a9clut_rpc_req_hdr *req, int
 
 /* Activate a published (bank, gen) as the live active marker, holding a lease
  * throughout and releasing the prior active lease only AFTER the switch. */
-static int32_t activate_bank_locked(uint32_t bank, uint64_t gen) {
+static int32_t activate_bank_locked(uint32_t bank, uint64_t gen, const a9clut_rpc_select_req *want) {
+    if (bank >= P6C_BANKS || !gen) return A9CLUT_ST_BAD_ARG;
     p6c_lease new_lease = { 0, 0, 0 };
     int rc = p6c_acquire(&g_a9clut_cp.cache, bank, gen, &new_lease);
-    if (rc == P6C_STALE) return A9CLUT_ST_STALE;
+    if (rc == P6C_STALE || (want && rc == P6C_BUSY && !p6c_refs(&g_a9clut_cp.cache, bank)))
+        return A9CLUT_ST_STALE;
     if (rc != P6C_OK)    return A9CLUT_ST_BUSY;
+
+    if (want) {
+        const a9clut_bank_payload *bp = g_a9clut_cp.bank_pool[bank];
+        if (!bp || bp->strength != want->hdr.arg1 ||
+            !cache_equal(g_a9clut_cp.published_sha[bank], want->content_sha256, 32u)) {
+            (void)p6c_release(&g_a9clut_cp.cache, &new_lease);
+            return A9CLUT_ST_STALE;
+        }
+    }
 
     p6c_lease old_lease = g_a9clut_cp.active_lease;
     g_a9clut_cp.active_lease  = new_lease;
@@ -207,6 +218,8 @@ int32_t a9clut_cp_rpc_dispatch(const void *msg, uint32_t msg_src) {
             a9clut_gamma_table[row_photo][c] = (uint32_t)(uintptr_t)&bp->photo_gamma[c][0];
             a9clut_gamma_table[row_live][c]  = (uint32_t)(uintptr_t)&bp->live_gamma[0];
         }
+        cache_copy(g_a9clut_cp.published_sha[bank],
+                   g_a9clut_cp.stage_buf + offsetof(a9clut_p3_header, content_sha256), 32u);
         __asm__ volatile("dmb sy" ::: "memory");
 
         /* The packet carries only a slot number and the ISP may retain grid
@@ -227,7 +240,7 @@ int32_t a9clut_cp_rpc_dispatch(const void *msg, uint32_t msg_src) {
         uint64_t pub_gen = pub.generation;
         int32_t act_rc = A9CLUT_ST_OK;
         if (creq->flags & 1u) {
-            act_rc = activate_bank_locked(bank, pub_gen);
+            act_rc = activate_bank_locked(bank, pub_gen, NULL);
         }
 
         init_reply(&rep, req, act_rc);
@@ -238,9 +251,14 @@ int32_t a9clut_cp_rpc_dispatch(const void *msg, uint32_t msg_src) {
     }
 
     case A9CLUT_OP_SELECT: {
+        if (req->reserved != sizeof(a9clut_rpc_select_req) ||
+            req->arg1 > 100u || !p6_strength_valid((uint16_t)req->arg1)) {
+            init_reply(&rep, req, A9CLUT_ST_BAD_ARG);
+            break;
+        }
         uint32_t bank = req->arg0;
         uint64_t gen  = (uint64_t)req->arg2 | ((uint64_t)req->arg3 << 32);
-        int32_t rc = activate_bank_locked(bank, gen);
+        int32_t rc = activate_bank_locked(bank, gen, (const a9clut_rpc_select_req *)msg);
         init_reply(&rep, req, rc);
         break;
     }

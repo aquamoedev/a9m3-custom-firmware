@@ -10,7 +10,6 @@ EXTERN(
     a9clut_ap_backend_init
     a9clut_ap_ipc_ping
     a9clut_ap_ipc_upload
-    a9clut_ap_ipc_select
     a9clut_ap_ipc_off
     a9clut_worker_submit
     a9clut_library_poll
