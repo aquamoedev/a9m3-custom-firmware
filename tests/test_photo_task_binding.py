@@ -10,6 +10,7 @@ import struct
 import tempfile
 from pathlib import Path
 
+from factory_grid_work import FactoryGridWork
 from test_factory_gamma_work import FactoryWork
 from test_photo_look_apply import APWithCP, ap, cp
 
@@ -46,15 +47,17 @@ def check_gamma_work(vm, peer, pointers, look):
 
 
 def main():
-    originals, looks = {}, []
+    originals, looks, docs = {}, [], []
     for name, sha in FILES.items():
         raw = (ROOT / 'build/a7m4-public-looks' / f'filters_fuji_{name}.json').read_bytes()
         assert hashlib.sha256(raw).hexdigest() == sha
         originals[name + '.json'] = raw
-        looks.append(ap.m1.look_v2.compile_native(json.loads(raw)))
+        docs.append(json.loads(raw))
+        looks.append(ap.m1.look_v2.compile_native(docs[-1]))
     for start, end in [(0, 48), (48, 624)] + [(624+572*i, 1196+572*i) for i in range(7)]:
         assert looks[0]['photo'][start:end] != looks[1]['photo'][start:end]
     assert looks[0]['grids']['photo'] != looks[1]['grids']['photo']
+    originals['z-disabled.json'] = ap.m1.look_v2.encode(ap.m1.make_valid_look(with_grid=False))
     with tempfile.TemporaryDirectory() as td:
         tmp = Path(td)
         peer = cp.CpUnicornHarness(*cp.inspect_elf(cp.build_cp_elf(tmp, photo_tasks=True)),
@@ -63,7 +66,7 @@ def main():
         host.peer = peer
         peer.call(peer.syms['a9clut_cp_boot_init'])
         assert host.request(ap.REQ_SCAN) == 0
-        for i in range(2):
+        for i in range(3):
             assert host.request(ap.REQ_IMPORT, i, i) == 0
         book, base = peer.SCRATCH + 0x10000, 0x12345000
         def call(name, *args):
@@ -73,11 +76,24 @@ def main():
         assert not call('configure', base, 491)
         assert call('configure', base, 490)
         assert not any(call('take', v) for v in (base-4, base+2, base+490*STRIDE))
-        ta, tb, tc = base, base+489*STRIDE, base+STRIDE
+        ta, tb, tc, td_disable = base, base+489*STRIDE, base+STRIDE, base+2*STRIDE
         for task in (ta, tb):
             peer.mu.mem_map((task+DESC+0x1a0) & ~0xfff, 0x1000)
         def lookup(ticket, task):
             return call('lookup', ticket, task + DESC)
+        grid_ctx = book+0x1600
+        def grid_source(ticket, task, expected=None, *, null_ctx=False, null_out=False):
+            out = book+0x1700
+            sentinel = bytes(range(12))
+            peer.mu.mem_write(grid_ctx, struct.pack('<2I', 0, task+DESC))
+            peer.mu.mem_write(out-4, sentinel)
+            ok = call('grid_source', ticket, 0 if null_ctx else grid_ctx, 0 if null_out else out)
+            actual = bytes(peer.mu.mem_read(out-4, len(sentinel)))
+            if expected is None:
+                assert not ok and actual == sentinel
+                return
+            assert ok == 1 and actual == sentinel[:4] + struct.pack('<I', expected) + sentinel[8:]
+            return struct.unpack_from('<I', actual, 4)[0]
         def pqd(ticket, p, present):
             out = book+0x1200
             sentinel = bytes(range(32))
@@ -134,6 +150,8 @@ def main():
         assert b and b != a and call('created', b, tb)
         assert not call('created', a, ta) and not call('bind_st', a, tb)
         assert not lookup(a, ta) and not lookup(b, tb)
+        grid_source(a, ta)
+        grid_source(b, tb)
         assert not lookup(a, tb) and not lookup(b, ta)
         assert not call('lookup', a, ta+0x341c)
         assert host.request(ap.REQ_OFF) == 0
@@ -144,9 +162,16 @@ def main():
         unbound = call('take', tc)
         assert unbound and not call('bind_st', unbound, tc) and not lookup(unbound, tc)
         vm = FactoryWork()
+        grid_vm = FactoryGridWork(peer)
+        grid_outputs = {}
         for ticket, task, look in [(b, tb, 1), (a, ta, 0), (b, tb, 1), (a, ta, 0)]:
             ptr = lookup(ticket, task)
             check_payload(peer, ptr, looks[look])
+            source = grid_source(ticket, task, ptr + ap.m1.BankPayload.photo_grid.offset)
+            packed = grid_vm.run(grid_ctx, source, docs[look]['parameters']['grid']['photo'])
+            assert grid_outputs.setdefault(look, packed) == packed
+            if 1-look in grid_outputs:
+                assert packed != grid_outputs[1-look]
             cc1(ticket, task, looks[look])
             for group in range(16):
                 matrix(ticket, task, looks[look], [1024+group, 2048-group, 1536], group)
@@ -165,6 +190,11 @@ def main():
         pqd(a, ta+DESC, False)
         cc1(a, tb, None)
         cc1(unbound, tc, None)
+        grid_source(a, tb)
+        grid_source(unbound, tc)
+        grid_source(a, ta, null_ctx=True)
+        grid_source(a, ta, null_out=True)
+        grid_source(0, ta)
         assert call('return', a) and not lookup(a, ta) and not call('return', a)
         off = call('take', ta)
         assert off and off != a and call('created', off, ta)
@@ -173,13 +203,23 @@ def main():
         assert not lookup(unbound, tc)
         cc1(off, ta, None)
         cc1(a, ta, None)
+        grid_source(off, ta)
+        grid_source(a, ta)
         matrix(off, ta, None, [1536]*3, 0)
         matrix(a, ta, None, [1536]*3, 0)
         pqd(a, ta+0x20, False)
         pqd(off, ta+0x20, False)
         assert not call('created', a, ta) and not call('bind_st', a, ta) and not call('return', a)
         check_payload(peer, lookup(b, tb), looks[1])
-        for t in (off, unbound, b):
+        select(2)
+        disabled = call('take', td_disable)
+        assert disabled and call('created', disabled, td_disable)
+        grid_source(disabled, td_disable)
+        select(0)
+        assert call('bind_st', disabled, td_disable) and lookup(disabled, td_disable)
+        grid_source(disabled, td_disable, 0)
+        grid_source(disabled, tb)
+        for t in (off, unbound, b, disabled):
             assert call('return', t)
         assert call('configure', 0, 0) and not lookup(b, tb)
         assert call('configure', base, 2)
@@ -187,6 +227,8 @@ def main():
         assert newer not in (0, off, a) and call('created', newer, ta) and call('bind_st', newer, ta)
         assert not lookup(a, ta) and not lookup(off, ta)
         check_payload(peer, lookup(newer, ta), looks[0])
+        grid_source(a, ta)
+        grid_source(newer, ta, lookup(newer, ta) + ap.m1.BankPayload.photo_grid.offset)
         assert call('return', newer)
         # Last allowed serial may be used once. Even a pool relocation cannot
         # make any prior ticket valid through arithmetic wraparound.
@@ -197,6 +239,8 @@ def main():
         assert not lookup(last, base+STRIDE)
     print('[PASS] ACROS / Velvia / Off: interleaved owners retain matrix and grid, write their own '
           '24 CC1 values and supply 28 native direct Gamma results; stale/unclassified owners use no look')
+    print('[PASS] Four A9 factory Copy3DLUT runs: 405 words each match the A7 table and raw JSON, '
+          'including negative values, both guards, and explicit bound grid disablement')
 
 
 if __name__ == '__main__':

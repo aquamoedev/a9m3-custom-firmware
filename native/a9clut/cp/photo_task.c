@@ -113,3 +113,12 @@ int a9photo_write_matrix(const a9photo_book *b, uint32_t t, const uint32_t *a,
     const uint8_t *d = (const uint8_t *)(uintptr_t)a[1];
     return a9clut_expand_matrix(bp, 0, group, (const uint16_t *)(d+0x1a0u), out);
 }
+
+int a9photo_grid_source(const a9photo_book *b, uint32_t t, const uint32_t *a,
+                        const int8_t **source) {
+    if (!a || !source) return 0;
+    const a9clut_bank_payload *bp = a9photo_lookup(b, t, a[1]);
+    if (!bp) return 0;
+    *source = bp->has_grid ? bp->photo_grid : 0;
+    return 1;
+}

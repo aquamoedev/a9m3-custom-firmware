@@ -27,6 +27,11 @@ const a9clut_bank_payload *a9photo_lookup(const a9photo_book *book,
 int a9photo_write_cc1(const a9photo_book *book, uint32_t ticket, uint32_t *a, int16_t out[24]);
 int a9photo_write_matrix(const a9photo_book *book, uint32_t ticket, const uint32_t *a,
                          uint32_t group, int16_t out[27]);
+/* Select from the bound photo recipe using A[1]. On success, *source is the
+ * immutable photo grid, or NULL if the recipe disables it. On failure or
+ * without a bound recipe, leave *source untouched. */
+int a9photo_grid_source(const a9photo_book *book, uint32_t ticket, const uint32_t *a,
+                        const int8_t **source);
 /* P is the task's PQD request before it splits into per-output handles.
  * Return the owner's seven source records, without touching the native slots. */
 int a9photo_pqd_sources(const a9photo_book *book, uint32_t ticket, uint32_t p,
