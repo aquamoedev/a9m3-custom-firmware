@@ -335,8 +335,13 @@ int32_t a9clut_hook_c6_dispatch(void *ctrl, const void *msg, uint32_t event) {
             return 0;
         }
         prev_slot = ui->focused_slot;
+        uint32_t touch_row = m[6];  /* the native handler may consume the message */
+        ui->native_row = A9CLUT_OPT_COUNT;
+        ui->transition = A9CLUT_UI_NAVIGATING;
         (void)clut_orig_c6_dispatch(ctrl, msg, event);
-        slot = row_to_slot(m[6]);
+        ui->transition = A9CLUT_UI_IDLE;
+        if (ui->mode != A9CLUT_UIM_CL_LIST) return 1;
+        slot = row_to_slot(ui->native_row < A9CLUT_OPT_COUNT ? ui->native_row : touch_row);
         if (slot != prev_slot) {
             ui->focused_slot = slot;
             ui_load_slot_settings(ui, slot);
@@ -345,39 +350,27 @@ int32_t a9clut_hook_c6_dispatch(void *ctrl, const void *msg, uint32_t event) {
         return 1;
     }
 
-    /* 2. Key / dial navigation on 0xC6 (delegates to stock No4_Verticallist first!) */
-    if (is_evt_up(event) || is_evt_dccw(event)) {
-        uint32_t *opt_p = clut_native_c6_opt_id();
-        uint32_t before = opt_p ? *opt_p : 0u;
-        uint32_t after;
+    int up = is_evt_up(event) || is_evt_dccw(event);
+    if (up || is_evt_down(event) || is_evt_dcw(event)) {
+        uint32_t *opt = clut_native_c6_opt_id();
+        uint32_t before = opt ? *opt : 0u;
+        uint32_t row = slot_to_row(ui->focused_slot);
+        ui->native_row = A9CLUT_OPT_COUNT;
+        ui->transition = A9CLUT_UI_NAVIGATING;
         (void)clut_orig_c6_dispatch(ctrl, msg, event);
-        after = opt_p ? *opt_p : 0u;
-        if (after != before && after >= A9CLUT_OPT_OFF && after < A9CLUT_OPT_OFF + A9CLUT_OPT_COUNT) {
-            ui->focused_slot = row_to_slot(after - A9CLUT_OPT_OFF);
-        } else {
-            uint32_t row = slot_to_row(ui->focused_slot);
-            row = (row == 0u) ? P4L_SLOTS : (row - 1u);
+        ui->transition = A9CLUT_UI_IDLE;
+        if (ui->mode != A9CLUT_UIM_CL_LIST) return 1;
+        uint32_t after = opt ? *opt : 0u;
+        if (ui->native_row < A9CLUT_OPT_COUNT) row = ui->native_row;
+        else if (after != before && after >= A9CLUT_OPT_OFF && after < A9CLUT_OPT_OFF + A9CLUT_OPT_COUNT)
+            row = after - A9CLUT_OPT_OFF;
+        else if (up) row = row ? row - 1u : P4L_SLOTS;
+        else row = row < P4L_SLOTS ? row + 1u : 0u;
+        if (row_to_slot(row) != ui->focused_slot) {
             ui->focused_slot = row_to_slot(row);
+            ui_load_slot_settings(ui, ui->focused_slot);
+            ui_queue_preview(ui);
         }
-        ui_load_slot_settings(ui, ui->focused_slot);
-        ui_queue_preview(ui);
-        return 1;
-    }
-    if (is_evt_down(event) || is_evt_dcw(event)) {
-        uint32_t *opt_p = clut_native_c6_opt_id();
-        uint32_t before = opt_p ? *opt_p : 0u;
-        uint32_t after;
-        (void)clut_orig_c6_dispatch(ctrl, msg, event);
-        after = opt_p ? *opt_p : 0u;
-        if (after != before && after >= A9CLUT_OPT_OFF && after < A9CLUT_OPT_OFF + A9CLUT_OPT_COUNT) {
-            ui->focused_slot = row_to_slot(after - A9CLUT_OPT_OFF);
-        } else {
-            uint32_t row = slot_to_row(ui->focused_slot);
-            row = (row >= P4L_SLOTS) ? 0u : (row + 1u);
-            ui->focused_slot = row_to_slot(row);
-        }
-        ui_load_slot_settings(ui, ui->focused_slot);
-        ui_queue_preview(ui);
         return 1;
     }
     if (is_evt_right(event) || is_evt_sub_dial(event)) {
@@ -387,14 +380,12 @@ int32_t a9clut_hook_c6_dispatch(void *ctrl, const void *msg, uint32_t event) {
         }
         return 1;
     }
-    if (event == A9CLUT_EVT_KEY_OK) {
-        a9clut_ui_close_selector(1);
-        (void)clut_orig_c6_dispatch(ctrl, msg, event);
-        return 1;
-    }
-    if (event == A9CLUT_EVT_KEY_MENU || is_evt_left(event)) {
-        a9clut_ui_close_selector(0);
-        (void)clut_orig_c6_dispatch(ctrl, msg, A9CLUT_EVT_KEY_MENU);
+    if (event == A9CLUT_EVT_KEY_OK || event == A9CLUT_EVT_KEY_MENU || is_evt_left(event)) {
+        int commit = event == A9CLUT_EVT_KEY_OK;
+        ui->transition = A9CLUT_UI_CLOSING;
+        a9clut_ui_close_selector(commit);
+        (void)clut_orig_c6_dispatch(ctrl, msg, commit ? event : A9CLUT_EVT_KEY_MENU);
+        ui->transition = A9CLUT_UI_IDLE;
         return 1;
     }
     return clut_orig_c6_dispatch(ctrl, msg, event);

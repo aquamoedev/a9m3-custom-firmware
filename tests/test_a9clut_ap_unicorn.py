@@ -488,9 +488,35 @@ def run_at_bias(secs, syms, relocs, bias, sd_files):
 
     # Fresh AP, existing dual-index library: the UI must use the author's
     # defaults even before its first preview upload, including a positive range.
-    reboot = ApUnicornHarness(secs, syms, relocs, bias, sd_files)
+    class RenderHarness(ApUnicornHarness):
+        def _on_svc(self, mu, intno, data):
+            nr = mu.reg_read(A64.UC_ARM64_REG_X8)
+            if nr in (34,35,56,57,63,64,82): self.file_calls.append(nr)
+            super()._on_svc(mu, intno, data)
+    reboot = RenderHarness(secs, syms, relocs, bias, sd_files)
+    reboot.file_calls = []
     reboot.internal_fs = dict(h.internal_fs)
+    # Reading the summary and availability of all 16 options may happen
+    # without entering the selector; it must not start recovery or disk I/O.
+    assert reboot.call('a9clut_menu_select_getter') == 0
+    assert [reboot.call(f'a9clut_slot_prohib_{i}') for i in range(16)] == [1]*16
+    assert not reboot.file_calls and not reboot.registered_jobs and not reboot.rpc_log, 'menu paint performed storage I/O'
     assert reboot.call('a9clut_ui_open_selector') == 0
+    assert reboot.call('a9clut_menu_select_getter') == 1
+    assert [reboot.call(f'a9clut_slot_prohib_{i}') for i in range(16)] == [0]+[1]*15
+    # An actual model write on a cold AP must still apply the saved edits;
+    # observe the request at the receiving end after the worker executes.
+    cold = RenderHarness(secs, syms, relocs, bias, sd_files)
+    cold.file_calls = []
+    cold.internal_fs = dict(h.internal_fs)
+    cold.call('a9clut_menu_select_setter', 1)
+    assert len(cold.registered_jobs) == 1 and not cold.file_calls and not cold.rpc_log
+    cold.callback(cold.registered_jobs[0][1], 2)
+    assert cold.file_calls and OP_COMMIT in cold.rpc_log and cold.cp_active_marker == 0xc0
+    # Re-enter the page and check the persisted deltas, not only the menu label.
+    assert cold.call('a9clut_ui_open_selector') == 0
+    cold_ui = cold.call('a9clut_ui_get_state')
+    assert struct.unpack('<8h', cold.mu.mem_read(cold_ui+20, 16)) == (2,-1,0,0,0,0,0,0)
     ui = reboot.call('a9clut_ui_get_state')
     defaults = (2, -3, 4, 1, -2, 5, 3, 2)
     assert struct.unpack('<8h', reboot.mu.mem_read(ui + 60, 16)) == defaults, 'editor lost author defaults'

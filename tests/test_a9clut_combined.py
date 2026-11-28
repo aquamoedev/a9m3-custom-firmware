@@ -561,7 +561,17 @@ def run_m4_ui_unicorn(load_bias: int) -> None:
         calls["orig_t1_ranges"].append((beg - load_bias, end - beg))
     reg_stub(0x01d4a0ec, st_orig_t1)
     reg_stub(0x0223d86c, lambda uc: (calls.__setitem__("orig_menu_route", calls["orig_menu_route"] + 1), uc.reg_write(UC_ARM64_REG_X0, 0x111)))
-    reg_stub(0x01b3d2f4, lambda uc: (calls.__setitem__("orig_c6", calls["orig_c6"] + 1), uc.reg_write(UC_ARM64_REG_X0, 66)))
+    # Let the substitute native list report a row by calling the real menu
+    # setter before returning. It need not change the global option ID.
+    native_reports = [None]
+    def orig_list(uc):
+        calls['orig_c6'] += 1
+        if native_reports[0] is None:
+            uc.reg_write(UC_ARM64_REG_X0, 66)
+        else:
+            uc.reg_write(UC_ARM64_REG_X0, native_reports[0])
+            uc.reg_write(UC_ARM64_REG_PC, load_bias + syms['a9clut_menu_select_setter'])
+    reg_stub(0x01b3d2f4, orig_list)
     reg_stub(0x01b3d94c, lambda uc: (calls.__setitem__("orig_c7", calls["orig_c7"] + 1), uc.reg_write(UC_ARM64_REG_X0, 77)))
     reg_stub(0x02269c0c, lambda uc: None)
     reg_stub(0x0226e698, lambda uc: None)
@@ -682,12 +692,26 @@ def run_m4_ui_unicorn(load_bias: int) -> None:
     st = read_ui_state()
     assert st["mode"] == 1 and st["blocked_right_cnt"] == 5
 
+    # A single UP may synchronously report the next selectable row (slot 0)
+    # without changing the option-ID cell. Do not step a second time to Off.
+    native_reports[0] = 1
+    call_fn('a9clut_hook_c6_dispatch', SCRATCH + 0x1000, 0, EVT_KEY_UP)
+    assert read_ui_state()['focused_slot'] == 0, 'wheel disagrees with synchronous native setter'
+    drain_job()
+    native_reports[0] = 0
+    call_fn('a9clut_hook_c6_dispatch', SCRATCH + 0x1000, 0, EVT_KEY_DOWN)
+    assert read_ui_state()['focused_slot'] == 16
+    drain_job()
+    # MENU may also call the setter after our custom mode has already closed.
+    # Such a callback must not persist a slot merely by leaving the selector.
+    native_reports[0] = 1
     # 4a-bis. MENU while already OFF must exit cleanly with ZERO redundant IPC RPCs!
     ipc_before = len(calls["ipc_ops"])
     call_fn("a9clut_hook_c6_dispatch", SCRATCH + 0x1000, 0, EVT_KEY_MENU)
     assert call_fn("a9clut_ui_cl_is_active") == 0
     assert not registered_jobs
     assert len(calls["ipc_ops"]) == ipc_before
+    native_reports[0] = None
     # Re-open 0xC6 for remaining tests
     mu.mem_write(mock_menu_mid_va, struct.pack("<I", 0x5A4))
     mu.mem_write(scn_va, struct.pack("<I", 0xC6))

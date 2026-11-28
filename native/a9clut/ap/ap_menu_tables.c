@@ -120,9 +120,7 @@ uint32_t a9clut_menu_select_getter(void) {
     return 0;
 #endif
     a9clut_ap_state *st = a9clut_ap_get_state();
-    if (!__atomic_load_n(&st->initialized, __ATOMIC_ACQUIRE)) {
-        (void)a9clut_ap_backend_init();
-    }
+    if (!__atomic_load_n(&st->initialized, __ATOMIC_ACQUIRE)) return 0u;
     uint32_t mask  = __atomic_load_n(&st->cached_mask, __ATOMIC_ACQUIRE);
     uint32_t cslot = __atomic_load_n(&st->cached_committed_slot, __ATOMIC_ACQUIRE);
     if (cslot < P4L_SLOTS && ((mask >> cslot) & 1u) != 0u) {
@@ -136,13 +134,16 @@ void a9clut_menu_select_setter(uint32_t val) {
     (void)val; return;
 #endif
     a9clut_ap_state *ap = a9clut_ap_get_state();
-    if (a9clut_ap_backend_init() != P4L_OK) return;
-    uint32_t mask = __atomic_load_n(&ap->cached_mask, __ATOMIC_ACQUIRE);
+    a9clut_ui_state *ui = a9clut_ui_get_state();
+    if (ui->transition == A9CLUT_UI_CLOSING) return;
+    if (ui->transition == A9CLUT_UI_NAVIGATING) {
+        ui->native_row = val <= P4L_SLOTS ? val : 0u;
+        return;
+    }
 
     /* While scrolling in 0xC6 selector, Sony calls setter_cb under UI model mutex.
      * NEVER run blocking CP IPC synchronously here: submit async coalesced preview! */
     if (a9clut_ui_cl_is_active()) {
-        a9clut_ui_state *ui = a9clut_ui_get_state();
         if (val == 0u || val > P4L_SLOTS) {
             ui->focused_slot = P4L_OFF_SLOT;
             a9clut_ui_load_slot_settings(ui, P4L_OFF_SLOT);
@@ -169,22 +170,16 @@ void a9clut_menu_select_setter(uint32_t val) {
     if (val == 0u || val > P4L_SLOTS) {
         (void)a9clut_worker_submit(A9CLUT_REQ_OFF, P4L_OFF_SLOT, 0u, 0u, NULL);
     } else {
-        uint32_t slot = val - 1u;
-        p6_settings st;
-        p6_settings_reset(&st);
-        if (((mask >> slot) & 1u) != 0u) {
-            st = ap->cached_settings[slot];
-        }
-        (void)a9clut_worker_submit(A9CLUT_REQ_COMMIT, slot, 0u, 0u, &st);
+        /* A model write outside the page selects the slot's durable edits.
+         * Resolve them on the worker, including on the first use after boot. */
+        (void)a9clut_worker_submit(A9CLUT_REQ_COMMIT, val - 1u, 0u, 0u, NULL);
     }
 }
 
 /* Native enable_cb: 0 = selectable, 1 = grayed-out / empty (lock-free atomic read) */
 static uint32_t slot_prohibited(uint32_t slot) {
     a9clut_ap_state *st = a9clut_ap_get_state();
-    if (!__atomic_load_n(&st->initialized, __ATOMIC_ACQUIRE)) {
-        (void)a9clut_ap_backend_init();
-    }
+    if (!__atomic_load_n(&st->initialized, __ATOMIC_ACQUIRE)) return 1u;
     uint32_t mask = __atomic_load_n(&st->cached_mask, __ATOMIC_ACQUIRE);
     return ((mask >> slot) & 1u) ? 0u : 1u;
 }

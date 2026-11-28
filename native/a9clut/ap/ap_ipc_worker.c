@@ -513,6 +513,7 @@ uint32_t a9clut_worker_submit(uint32_t kind, uint32_t slot, uint32_t cand_or_mas
     g_a9clut_ap.pending_req.candidate_idx = cand_or_mask;
     g_a9clut_ap.pending_req.delete_mask   = cand_or_mask;
     g_a9clut_ap.pending_req.card_index    = card_idx;
+    g_a9clut_ap.pending_req.use_saved_settings = !st;
     if (st) g_a9clut_ap.pending_req.settings = *st;
     else    p6_settings_reset(&g_a9clut_ap.pending_req.settings);
     g_a9clut_ap.req_pending = g_a9clut_ap.worker_queued = 1u;
@@ -598,7 +599,7 @@ static int32_t run_request(a9clut_worker_req req) {
             rc = stop_runtime(req.session);
             if (rc == P4L_OK) rc = p4_library_set_preview(g_a9clut_ap.lib_ctx, NULL);
         } else {
-            rc = apply_slot_to_cp(req.slot, &req.settings, 0, req.session);
+            rc = apply_slot_to_cp(req.slot, req.use_saved_settings ? NULL : &req.settings, 0, req.session);
         }
         break;
     }
@@ -608,7 +609,7 @@ static int32_t run_request(a9clut_worker_req req) {
             rc = stop_runtime(req.session);
             if (rc == P4L_OK) rc = p6_library_commit(g_a9clut_ap.lib_ctx, P4L_OFF_SLOT, NULL, NULL);
         } else {
-            rc = apply_slot_to_cp(req.slot, &req.settings, 1, req.session);
+            rc = apply_slot_to_cp(req.slot, req.use_saved_settings ? NULL : &req.settings, 1, req.session);
         }
         sync_meta_from(g_a9clut_ap.lib_ctx);
         break;

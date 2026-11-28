@@ -41,6 +41,7 @@ typedef struct {
     uint32_t     delete_mask;
     uint32_t     card_index;
     p6_settings  settings;
+    uint32_t     use_saved_settings;
 } a9clut_worker_req;
 
 typedef struct {
@@ -176,6 +177,8 @@ enum a9clut_ui_mode {
     A9CLUT_UIM_SCR_SAVING   = 10u /* 0x298/0x29A import/delete wait */
 };
 
+enum a9clut_ui_transition { A9CLUT_UI_IDLE, A9CLUT_UI_NAVIGATING, A9CLUT_UI_CLOSING };
+
 typedef struct {
     uint32_t     mode;
     uint32_t     scene;             /* 0xC7, 0xC6, or active scr7246 scene */
@@ -196,6 +199,7 @@ typedef struct {
     uint32_t     commit_count;
     uint32_t     cancel_count;
     uint32_t     blocked_right_cnt; /* counts blocked RIGHT on Off/empty in 0xC7 */
+    uint32_t     native_row;        /* setter result during one native navigation event */
 } a9clut_ui_state;
 
 a9clut_ui_state *a9clut_ui_get_state(void);
