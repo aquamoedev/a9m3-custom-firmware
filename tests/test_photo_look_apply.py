@@ -72,8 +72,8 @@ def exercise_all_slots(ap_elf, cp_elf):
         assert host.internal_fs[f'/setting/clut/looks/L{i:02d}.JSON'] == files[f'{i:02d}.json']
     assert not host.rpc_log
     settings = host.scratch + 0x2100
-    def select(slot, contrast=0):
-        host.mu.mem_write(settings, struct.pack('<8hHH', contrast, *([0]*7), 100, 0))
+    def select(slot, contrast=0, highlights=0):
+        host.mu.mem_write(settings, struct.pack('<8hHH', contrast, highlights, *([0]*6), 100, 0))
         host.rpc_log.clear()
         assert host.request(ap.REQ_PREVIEW, slot, 0, settings) == 0
         status, bank, marker, gen = peer.send_rpc(cp.OP_STATUS, 512)
@@ -93,11 +93,28 @@ def exercise_all_slots(ap_elf, cp_elf):
             identity = select(slot)
             assert host.rpc_log == [cp.OP_SELECT], f'slot {slot} reuploaded: {host.rpc_log}'
             assert identity == identities[slot]
-    edited = select(0, 1)
-    assert cp.OP_COMMIT in host.rpc_log and edited not in identities
-    for contrast, expected in ((0, identities[0]), (1, edited)):
-        assert select(0, contrast) == expected and host.rpc_log == [cp.OP_SELECT]
-    print('[PASS] 16 imported curves, 64 repeat selections without uploads, independent edited look')
+    # Fix one table and retain a frame snapshot in AP memory while 72 distinct
+    # pairs of native adjustments are applied. No ISP or native camera task
+    # is simulated; the frame API must copy all eight values by value.
+    assert select(0) == identities[0]
+    old_frame = host.scratch + 0x6200
+    next_frame = old_frame + 32
+    assert host.call('a9clut_ap_frame_look', old_frame)
+    bank, gen = identities[0]
+    header = (gen, bank, 0xc0 + bank)
+    defaults = (2,-3,4,1,-2,5,3,2)
+    original = struct.pack('<QII8h', *header, *defaults)
+    assert bytes(host.mu.mem_read(old_frame,32)) == original
+    for i in range(72):
+        contrast, highlights = i % 9 - 6, i // 9 - 3
+        assert select(0, contrast, highlights) == identities[0], 'native edits consumed a new color bank'
+        assert host.rpc_log == [cp.OP_SELECT], 'native edits uploaded a duplicate color table'
+        assert host.call('a9clut_ap_frame_look', next_frame)
+        expected = (2+contrast, -3+highlights, *defaults[2:])
+        assert struct.unpack('<QII8h', host.mu.mem_read(next_frame,32)) == (*header,*expected)
+    assert bytes(host.mu.mem_read(old_frame,32)) == original
+    assert select(0) == identities[0]
+    print('[PASS] 16 imported curves, 64 repeat selections, 72 distinct edits without allocating a bank or changing an earlier frame snapshot')
     # A queued menu edit can outlive its power session. Exercise the real
     # standby event while the selector is open and the CP has an active look.
     assert host.request(ap.REQ_COMMIT, 0, 0, settings) == 0
@@ -254,6 +271,21 @@ def main():
             b, d1, d2 = doc['parameters'][key]['coefficients']['values']
             expected = b + [x+y for x,y in zip(b,d1)] + [x+y for x,y in zip(b,d2)]
             assert struct.unpack('<24h', peer.mu.mem_read(out, 48)) == tuple(expected)
+        # The old and new copied snapshots can be consumed in reverse order
+        # after a slider edit, even with identical bank/marker/generation.
+        updated_delta = (-3,4,-5,3,4,-3,2,5)
+        updated_values = (-1,1,-1,4,2,2,5,7)
+        host.rpc_log.clear()
+        assert request(ap.REQ_PREVIEW, 0, delta=updated_delta) == 0
+        assert host.rpc_log == [cp.OP_SELECT]
+        updated = read_look()
+        assert struct.unpack('<QII8h', updated) == (gen,bank,marker,*updated_values)
+        for s, values in ((updated,updated_values), (look,expected_adj)):
+            for layout in (0,1):
+                records, offsets = packet(0,layout)
+                assert apply(records, layout, s=s) == 1
+                assert [records[k+8] for k in offsets] == [marker, *(v & 255 for v in values)]
+        assert request(ap.REQ_PREVIEW, 0, delta=edit) == 0 and read_look() == look
         files = {k: bytes(v) for k,v in host.internal_fs.items()}
         assert request(ap.REQ_COMMIT, 0, strength=50) < 0
         assert peer.send_rpc(cp.OP_STATUS, 501) == (status, bank, marker, gen)

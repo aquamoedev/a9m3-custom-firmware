@@ -68,11 +68,11 @@ enum a9clut_rpc_op {
     A9CLUT_OP_PING        = 1u, /* Query CP readiness, heap status & active bank */
     A9CLUT_OP_BEGIN       = 2u, /* Reserve a bank via p6c_reserve() & start upload */
     A9CLUT_OP_WRITE       = 3u, /* Stream chunk [offset, len] into staging buffer */
-    A9CLUT_OP_COMMIT      = 4u, /* Validate CRC, apply strength/deltas, materialize Gamma (+0x23C=2), p6c_publish() */
+    A9CLUT_OP_COMMIT      = 4u, /* Validate CRC, apply strength, materialize Gamma (+0x23C=2), p6c_publish() */
     A9CLUT_OP_SELECT      = 5u, /* Bind published (bank, gen) as live active style marker or preview */
     A9CLUT_OP_OFF         = 6u, /* Disable custom LUT, release active reference, restore stock ST */
     A9CLUT_OP_ABORT       = 7u, /* Abort in-progress upload & p6c_abort() reserved bank */
-    A9CLUT_OP_SET_PARAMS  = 8u, /* Update strength (10..100) + 8-param deltas on an uploaded look -> new bank */
+    A9CLUT_OP_SET_PARAMS  = 8u, /* Reserved; not implemented */
     A9CLUT_OP_STATUS      = 9u  /* Read bank occupancy, refcounts, active marker & generation */
 };
 
@@ -112,11 +112,12 @@ typedef struct __attribute__((packed)) {
 
 typedef struct __attribute__((packed)) {
     a9clut_rpc_req_hdr hdr;
-    int16_t  delta[8];      /* 8 Creative Look parameter deltas */
+    uint8_t  reserved_edits[16]; /* retained for wire layout; frame values live on AP */
     uint16_t strength;      /* 10..100 (percent) */
     uint16_t flags;         /* bit0: activate immediately */
     uint32_t expected_crc;  /* CRC-32 of staged envelope */
 } a9clut_rpc_commit_req;
+_Static_assert(sizeof(a9clut_rpc_commit_req) == 56, "commit wire layout");
 
 /* Common 32-byte RPC Reply (sent via CP 0x95AAEA -> 0x504F60 to AP 0x80020002) */
 typedef struct __attribute__((packed)) {

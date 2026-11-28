@@ -133,7 +133,6 @@ class BankPayload(ctypes.Structure):
         ("live_gamma", ctypes.c_uint8 * 576),
         ("photo_grid", ctypes.c_int8 * 1215),
         ("live_grid", ctypes.c_int8 * 1215),
-        ("effective_adj", ctypes.c_int16 * 8),
         ("strength", ctypes.c_uint16),
         ("has_grid", ctypes.c_uint8),
         ("pad", ctypes.c_uint8),
@@ -717,7 +716,7 @@ def variable_gamma_look(doc, photo_ends, live_end):
 def test_p6_blend(lib, env1):
     lib.a9clut_materialize_bank.argtypes = [
         ctypes.c_void_p, ctypes.c_uint32, ctypes.POINTER(StBaseline),
-        ctypes.c_uint16, ctypes.POINTER(ctypes.c_int16), ctypes.POINTER(BankPayload)
+        ctypes.c_uint16, ctypes.POINTER(BankPayload)
     ]
     lib.a9clut_materialize_bank.restype = ctypes.c_int32
 
@@ -736,9 +735,9 @@ def test_p6_blend(lib, env1):
     deltas = (ctypes.c_int16 * 8)(10, -20, 0, 9, 0, 0, 5, 0)  # test clamping!
     bank100 = BankPayload()
     before = bytes(bank100)
-    assert lib.a9clut_materialize_bank(env1, len(env1), None, 50, deltas, ctypes.byref(bank100)) == -8
+    assert lib.a9clut_materialize_bank(env1, len(env1), None, 50, ctypes.byref(bank100)) == -8
     assert bytes(bank100) == before
-    assert lib.a9clut_materialize_bank(env1, len(env1), None, 100, deltas, ctypes.byref(bank100)) == 0
+    assert lib.a9clut_materialize_bank(env1, len(env1), None, 100, ctypes.byref(bank100)) == 0
     assert bank100.has_grid == 1 and bank100.strength == 100
     # Verify A9M3 mandatory tail word +0x23C == 2 on ALL 7 photo + 1 live Gamma records
     for c in range(7):
@@ -746,7 +745,11 @@ def test_p6_blend(lib, env1):
         assert tail == 2, f"Photo gamma ctx{c} tail expected 2, got {tail}"
     assert struct.unpack_from("<I", bytes(bank100.live_gamma), 0x23C)[0] == 2
     # Verify clamping of effective_adj: defaults=[2,-3,4,1,-2,5,3,2] + deltas=[10,-20,0,9,0,0,5,0] -> [9,-9,4,9,-2,5,5,2]
-    assert list(bank100.effective_adj) == [9, -9, 4, 9, -2, 5, 5, 2]
+    out = (ctypes.c_int16 * 8)()
+    lib.a9clut_compute_effective_adj.argtypes = [ctypes.POINTER(ctypes.c_int16)] * 3
+    lib.a9clut_compute_effective_adj.restype = None
+    lib.a9clut_compute_effective_adj((ctypes.c_int16 * 8)(2,-3,4,1,-2,5,3,2), deltas, out)
+    assert list(out) == [9, -9, 4, 9, -2, 5, 5, 2]
 
     # Use valid Gamma records from the upstream variable-endpoint extension.
     doc = make_valid_look(with_grid=True)
@@ -754,7 +757,7 @@ def test_p6_blend(lib, env1):
     res = P4JsonResult(); ws = ctypes.create_string_buffer(P4_JSON_WORKSPACE_BYTES)
     assert lib.p4_json_compile(raw, len(raw), ws, len(ws), ctypes.byref(res)) == 0
     env = bytes(res.envelope[:res.envelope_bytes])
-    assert lib.a9clut_materialize_bank(env, len(env), None, 100, deltas, ctypes.byref(bank100)) == 0
+    assert lib.a9clut_materialize_bank(env, len(env), None, 100, ctypes.byref(bank100)) == 0
     for rec, want in zip([*bank100.photo_gamma, bank100.live_gamma],
                          doc['parameters']['photo']['gamma']['records'] + doc['parameters']['live']['gamma']['records']):
         assert bytes(rec) == bytes(want) + struct.pack('<I', 2)
@@ -767,7 +770,7 @@ def test_p6_blend(lib, env1):
         corrupted[pos:pos+count] = value.to_bytes(count, 'little')
         struct.pack_into('<I', corrupted, 104, zlib.crc32(corrupted[128:]))
         struct.pack_into('<I', corrupted, 108, zlib.crc32(corrupted[:108]))
-        assert lib.a9clut_materialize_bank(bytes(corrupted), len(env), None, 100, deltas, ctypes.byref(bank100)) == -6
+        assert lib.a9clut_materialize_bank(bytes(corrupted), len(env), None, 100, ctypes.byref(bank100)) == -6
         assert bytes(bank100) == sentinel
     for target, curve in zip([*base.photo_divisions, base.live_divisions],
                              [*bank100.photo_gamma, bank100.live_gamma]):
@@ -775,11 +778,11 @@ def test_p6_blend(lib, env1):
     # Different but valid sample grid, still exactly 128 intervals. The same
     # numeric index now represents a different input brightness.
     base.live_divisions[5], base.live_divisions[6] = base.live_divisions[6], base.live_divisions[5]
-    assert lib.a9clut_materialize_bank(env, len(env), ctypes.byref(base), 50, deltas, ctypes.byref(bank100)) == -8
+    assert lib.a9clut_materialize_bank(env, len(env), ctypes.byref(base), 50, ctypes.byref(bank100)) == -8
     assert bytes(bank100) == sentinel
     base.live_divisions[:] = bank100.live_gamma[516:528]
     last = base.live_gamma_y[128]; base.live_gamma_y[128] = 0x40000
-    assert lib.a9clut_materialize_bank(env, len(env), ctypes.byref(base), 50, deltas, ctypes.byref(bank100)) == -1
+    assert lib.a9clut_materialize_bank(env, len(env), ctypes.byref(base), 50, ctypes.byref(bank100)) == -1
     assert bytes(bank100) == sentinel
     base.live_gamma_y[128] = last
     # Separate native numeric domains: an unchanged legal -32768 CC1 base
@@ -797,16 +800,16 @@ def test_p6_blend(lib, env1):
     for field in (extreme_st.photo_cc1, extreme_st.live_cc1): field[0] = -32768; field[8] = field[16] = 0
     edge_bank = BankPayload()
     for strength in range(10, 101, 10):
-        assert lib.a9clut_materialize_bank(extreme_env, len(extreme_env), ctypes.byref(extreme_st), strength, deltas, ctypes.byref(edge_bank)) == 0
+        assert lib.a9clut_materialize_bank(extreme_env, len(extreme_env), ctypes.byref(extreme_st), strength, ctypes.byref(edge_bank)) == 0
         assert edge_bank.photo_cc1[0] == edge_bank.live_cc1[0] == -32768, ('CC1', strength)
     before = bytes(edge_bank)
     for invalid in (0, 9, 11, 55, 99, 101):
-        assert lib.a9clut_materialize_bank(env, len(env), ctypes.byref(base), invalid, deltas, ctypes.byref(edge_bank)) == -1
+        assert lib.a9clut_materialize_bank(env, len(env), ctypes.byref(base), invalid, ctypes.byref(edge_bank)) == -1
         assert bytes(edge_bank) == before
     banks = []
     for strength in range(10, 100, 10):
         b = BankPayload(); banks.append(b)
-        assert lib.a9clut_materialize_bank(env, len(env), ctypes.byref(base), strength, deltas, ctypes.byref(b)) == 0
+        assert lib.a9clut_materialize_bank(env, len(env), ctypes.byref(base), strength, ctypes.byref(b)) == 0
         for key in ("photo_cc1", "live_cc1", "photo_blk13", "live_blk13"):
             for st, full, actual in zip(getattr(base, key), getattr(bank100, key), getattr(b, key)):
                 num = st * (100-b.strength) + full * b.strength

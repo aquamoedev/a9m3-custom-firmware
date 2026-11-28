@@ -143,16 +143,16 @@ static struct {
     uint64_t generation;  /* zero means empty */
     uint32_t session;
     uint8_t content_sha256[32];
-    p6_settings settings;
+    uint16_t strength;
 } resident[A9CLUT_MAX_BANKS];
 
 static void invalidate_cp_cache(void) { ap_zero(resident, sizeof(resident)); }
 
-static uint32_t find_cp_cache(const uint8_t sha[32], const p6_settings *st, uint32_t session) {
+static uint32_t find_cp_cache(const uint8_t sha[32], uint16_t strength, uint32_t session) {
     for (uint32_t i = 0; i < A9CLUT_MAX_BANKS; i++) {
         if (resident[i].generation && resident[i].session == session &&
             cache_equal(resident[i].content_sha256, sha, 32u) &&
-            cache_equal(&resident[i].settings, st, (uint32_t)sizeof(*st))) return i;
+            resident[i].strength == strength) return i;
     }
     return A9CLUT_MAX_BANKS;
 }
@@ -165,9 +165,10 @@ static int32_t upload_in_session(const p4_json_result *res, const p6_settings *s
         return A9CLUT_ST_BAD_ARG;
     }
 
-    /* Fast path: if identical (content_sha256, settings) already resides on CP, try SELECT first */
+    /* Native slider values travel in frame snapshots; only content and strength
+     * determine the immutable CP tables. Confirm their identity before applying a new edit. */
     if (activate && __atomic_load_n(&g_a9clut_ap.cp_synced, __ATOMIC_ACQUIRE)) {
-        uint32_t bank = find_cp_cache(res->content_sha256, st, session);
+        uint32_t bank = find_cp_cache(res->content_sha256, st->strength, session);
         if (bank < A9CLUT_MAX_BANKS) {
             uint64_t gen = resident[bank].generation;
             uint32_t mk = 0;
@@ -220,7 +221,7 @@ static int32_t upload_in_session(const p4_json_result *res, const p6_settings *s
         if (rc != A9CLUT_ST_OK) return rc;
     }
 
-    /* 3. COMMIT (CRC + strength + delta[8] + optional immediate activation) */
+    /* 3. COMMIT the tables. Keep the reserved wire bytes zero. */
     a9clut_rpc_commit_req creq;
     ap_zero(&creq, sizeof(creq));
     creq.hdr.msg_type = 5u;
@@ -228,7 +229,6 @@ static int32_t upload_in_session(const p4_json_result *res, const p6_settings *s
     creq.hdr.api_id   = A9CLUT_IPC_API_ID;
     creq.hdr.magic    = A9CLUT_RPC_MAGIC;
     creq.hdr.seq      = next_seq();
-    for (uint32_t i = 0; i < 8u; i++) creq.delta[i] = st->delta[i];
     creq.strength     = st->strength;
     creq.flags        = activate ? 1u : 0u;
     creq.expected_crc = ~cache_crc_update(~0u, res->envelope, res->envelope_bytes);
@@ -242,7 +242,7 @@ static int32_t upload_in_session(const p4_json_result *res, const p6_settings *s
         return AP_REPLY_UNCERTAIN;
     resident[rep.bank].session = session;
     cache_copy(resident[rep.bank].content_sha256, res->content_sha256, 32u);
-    resident[rep.bank].settings = *st;
+    resident[rep.bank].strength = st->strength;
     resident[rep.bank].generation = gen;
 
     if (out_bank)   *out_bank   = rep.bank;

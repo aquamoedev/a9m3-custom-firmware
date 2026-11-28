@@ -4,7 +4,7 @@
 
 /* ============================================================================
  * Sony A9M3 (4.00) CP Custom-LUT RPC Handler (MQ 0x90030001, api_id = 0x41F0)
- * Handles serialized chunked upload -> P3 validation -> strength/delta
+ * Handles serialized chunked upload -> P3 validation -> strength
  * materialization -> atomic 63-bank publication -> safe live activation / OFF.
  * ============================================================================ */
 
@@ -187,7 +187,7 @@ int32_t a9clut_cp_rpc_dispatch(const void *msg, uint32_t msg_src) {
         }
 
         int32_t mrc = a9clut_materialize_bank(g_a9clut_cp.stage_buf, g_a9clut_cp.upload_total,
-                                              NULL, creq->strength, creq->delta, bp);
+                                              NULL, creq->strength, bp);
         if (mrc != A9CLUT_ST_OK) {
             abort_upload_locked();
             init_reply(&rep, req, mrc);

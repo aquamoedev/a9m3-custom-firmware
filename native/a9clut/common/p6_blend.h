@@ -22,7 +22,6 @@ typedef struct {
     uint8_t  live_gamma[A9CLUT_CP_GAMMA_REC_BYTES];     /* 1 * 576 = 576 B */
     int8_t   photo_grid[A9CLUT_P3_GRID_BRANCH_BYTES];   /* 1215 B */
     int8_t   live_grid[A9CLUT_P3_GRID_BRANCH_BYTES];    /* 1215 B */
-    int16_t  effective_adj[8];              /* 8 clamped native Creative Look values */
     uint16_t strength;                      /* 10..100 */
     uint8_t  has_grid;                      /* 0 or 1 */
     uint8_t  pad;
@@ -55,7 +54,7 @@ void a9clut_compute_effective_adj(const int16_t defaults[8], const int16_t delta
  * Blended gamma is monotone. All eight records carry the A9M3 tail word 2. */
 int32_t a9clut_materialize_bank(const uint8_t *env, uint32_t env_bytes,
                                 const a9clut_st_baseline *base,
-                                uint16_t strength, const int16_t delta[8],
+                                uint16_t strength,
                                 a9clut_bank_payload *out);
 
 #endif /* A9CLUT_P6_BLEND_H */

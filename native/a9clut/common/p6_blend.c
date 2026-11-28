@@ -85,7 +85,7 @@ static void materialize_gamma_rec(const uint8_t src572[572],
 
 int32_t a9clut_materialize_bank(const uint8_t *env, uint32_t env_bytes,
                                 const a9clut_st_baseline *base,
-                                uint16_t strength, const int16_t delta[8],
+                                uint16_t strength,
                                 a9clut_bank_payload *out) {
     if (!out || !p6_strength_valid(strength)) return A9CLUT_ST_BAD_ARG;
     if (strength < 100u && !base) return A9CLUT_ST_NOT_READY;
@@ -163,12 +163,6 @@ int32_t a9clut_materialize_bank(const uint8_t *env, uint32_t env_bytes,
         }
     }
 
-    /* 5. Effective 8 native Creative Look adjustments */
-    int16_t defaults[8];
-    for (uint32_t i = 0; i < 8u; i++) {
-        defaults[i] = rd_i16(photo + A9CLUT_BR_DEFAULTS_OFF + i * 2u);
-    }
-    a9clut_compute_effective_adj(defaults, delta, out->effective_adj);
     out->strength = strength;
     out->pad = 0u;
     return A9CLUT_ST_OK;
