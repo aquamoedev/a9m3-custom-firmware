@@ -203,7 +203,10 @@ int32_t a9clut_cp_rpc_dispatch(const void *msg, uint32_t msg_src) {
         }
         __asm__ volatile("dmb sy" ::: "memory");
 
-        /* Publish bank (holds writer lease ref=1 until transferred or released) */
+        /* The packet carries only a slot number and the ISP may retain grid
+         * pointers after the color function returns. Its last use is unknown.
+         * Keep the initial publication reference until a fresh CP boot. Only
+         * unpublished/aborted slots can be reused in this experimental profile. */
         p6c_lease pub = g_a9clut_cp.upload_lease;
         g_a9clut_cp.upload_active   = 0u;
         g_a9clut_cp.upload_total    = 0u;
@@ -218,15 +221,7 @@ int32_t a9clut_cp_rpc_dispatch(const void *msg, uint32_t msg_src) {
         uint64_t pub_gen = pub.generation;
         int32_t act_rc = A9CLUT_ST_OK;
         if (creq->flags & 1u) {
-            /* Transfer writer lease directly into active_lease */
-            p6c_lease old_lease = g_a9clut_cp.active_lease;
-            g_a9clut_cp.active_lease  = pub;
-            g_a9clut_cp.active_marker = a9clut_bank_to_marker(bank);
-            __asm__ volatile("dmb sy" ::: "memory");
-            if (old_lease.held) (void)p6c_release(&g_a9clut_cp.cache, &old_lease);
-        } else {
-            /* Not immediately activated: release writer lease so bank sits published at ref=0 */
-            (void)p6c_release(&g_a9clut_cp.cache, &pub);
+            act_rc = activate_bank_locked(bank, pub_gen);
         }
 
         init_reply(&rep, req, act_rc);

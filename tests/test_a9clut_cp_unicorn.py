@@ -17,7 +17,7 @@
      - P3 selector (0x248E94): custom marker passthrough!
      - MakerNote (0x259B5C): stock sees 0x13 (FL2) during call & original 0xC0 restored!
      - Partial strength without a complete ST baseline must leave the active look intact.
-     - GFW capture pin/unpin + 63-bank BUSY + safe reclamation on release!
+     - Delayed consumers retain their published marker and tables until CP reset.
 """
 import struct
 import subprocess
@@ -420,34 +420,31 @@ def main():
         assert h.makernote_seen_style == 0x13, f"MakerNote should see stock FL2 (0x13), saw {h.makernote_seen_style:#x}"
         assert h.mu.mem_read(mn_inner + 0x3F, 1)[0] == 0xC0, "MakerNote hook must restore 0xC0!"
 
-        # 9. Replay Capture Pin + 63-Bank BUSY + Safe Reclamation + OFF
-        # Pin bank 0 for an in-flight capture owner (0xDEAD0001), then switch active OFF;
-        # bank 0 stays pinned (ref=1) so filling 62 other banks leaves all 63 busy!
-        h.call(syms["a9clut_cp_cap_pin"], 0xDEAD0001, 0xC0, thumb=True)
+        # Save exactly the pointers a downstream frame could retain. Do not
+        # give the engine a synthetic capture owner or call a retire callback.
+        saved_gamma = bytes(h.mu.mem_read(row52[0], 576))
         st, _, marker_off, _ = h.send_rpc(OP_OFF, 200)
         assert st == 0 and marker_off == 0
-        # Reserve & pin remaining 62 banks via capture pins -> 64th BEGIN MUST return A9CLUT_ST_BUSY (-2)
+        # Use a visually distinct payload for later publications, with no grid.
+        env_plain = compile_p3_envelope_host(m1.make_valid_look(with_grid=False, curve_power=1.8))
         for i in range(62):
-            st, b_i, _, _ = h.send_rpc(OP_BEGIN, 300 + i * 3, arg0=len(env_grid))
-            assert st == 0 and b_i != 0, f"Bank 0 was pinned by capture, must not be reclaimed! got b={b_i}"
-            for off in range(0, len(env_grid), 1024):
-                ch = env_grid[off : off + 1024]
+            st, b_i, _, _ = h.send_rpc(OP_BEGIN, 300 + i * 3, arg0=len(env_plain))
+            assert st == 0 and b_i == i+1
+            for off in range(0, len(env_plain), 1024):
+                ch = env_plain[off : off + 1024]
                 assert h.send_rpc(OP_WRITE, 1000 + i * 16 + off // 1024, arg0=off, arg1=len(ch), payload=ch)[0] == 0
-            ct = struct.pack("<8hHHI", 0, 0, 0, 0, 0, 0, 0, 0, 100, 0, crc)
+            ct = struct.pack("<8hHHI", *([0]*8), 100, i % 2, zlib.crc32(env_plain))
             st, _, _, _ = h.send_rpc(OP_COMMIT, 301 + i * 3, payload=ct)
             assert st == 0
-            h.call(syms["a9clut_cp_cap_pin"], 0xDEAD0002 + i, 0xC0 + b_i, thumb=True)
-        # Now all 63 banks have capture leases (ref=1): next BEGIN MUST fail with A9CLUT_ST_BUSY (-2)!
-        st_busy, _, _, _ = h.send_rpc(OP_BEGIN, 9999, arg0=len(env_grid))
-        assert st_busy == -2, f"Expected A9CLUT_ST_BUSY (-2) when 63 banks pinned, got {st_busy}"
-        # Retire capture 0xDEAD0001 -> bank 0 becomes reclaimable with gen=2!
-        h.call(syms["a9clut_cp_cap_unpin"], 0xDEAD0001, thumb=True)
-        st_ok, b_reclaim, _, g_reclaim = h.send_rpc(OP_BEGIN, 10000, arg0=len(env_grid))
-        assert st_ok == 0 and b_reclaim == 0 and g_reclaim == 2
+        held = h.send_rpc(OP_STATUS, 9997)
+        assert h.send_rpc(OP_BEGIN, 9999, arg0=len(env_plain))[0] == -2, 'published marker was recycled'
+        assert h.send_rpc(OP_STATUS, 10000) == held
+        assert h.mu.mem_read(g_ptr, 1215) == expected_grid_bytes
+        assert h.mu.mem_read(row52[0], 576) == saved_gamma
+        assert h.send_rpc(OP_SELECT, 10001, arg0=bank0, arg2=gen0) == (0, bank0, 0xc0, gen0)
 
         # New independent session: a real v2 grid-on -> grid-off upload on the
         # SAME descriptor. Check photo, live, and guard bytes around all six fields.
-        env_plain = compile_p3_envelope_host(m1.make_valid_look(with_grid=False))
         h = CpUnicornHarness(secs, syms, synthetic_gamma="--synthetic-gamma" in sys.argv)
         h.call(syms["a9clut_cp_boot_init"])
         def commit(env, strength):
@@ -478,7 +475,7 @@ def main():
         assert bytes(h.mu.mem_read(r5_p + 0x183, 8)) == b"\xa5" + bytes(6) + b"\xa5"
         print("[PASS] Grid photo/live -> disabled/missing; partial strength rejection preserves active look")
 
-        print("[PASS] All CP color gates (CC1, Block13, Gamma, 405-Grid, P3-Sel, MakerNote) + 63-bank BUSY/reclamation verified in Unicorn!")
+        print("[PASS] Old grid and gamma survive OFF, 62 later publications and pool exhaustion; old look still selectable")
         print("\n=== ALL M2 CP UNICORN ARMv7/THUMB-2 TESTS PASSED 100% ===")
 
 

@@ -410,6 +410,8 @@ static int32_t apply_slot_to_cp(uint32_t slot, const p6_settings *st, int is_com
 
 uint32_t a9clut_worker_submit(uint32_t kind, uint32_t slot, uint32_t cand_or_mask,
                               uint32_t card_idx, const p6_settings *st) {
+    /* Legacy lifecycle callers must not displace a genuine pending menu job. */
+    if (kind == A9CLUT_REQ_BOOT_RESTORE) return 0u;
     ap_lock();
     uint32_t gen = ++g_a9clut_ap.req_gen_counter;
     if (!gen) gen = ++g_a9clut_ap.req_gen_counter;
@@ -455,28 +457,6 @@ int32_t a9clut_worker_step_once(void) {
 
     int32_t rc = P4L_OK;
     switch (req.kind) {
-    case A9CLUT_REQ_BOOT_RESTORE: {
-        invalidate_cp_cache();
-        g_a9clut_ap.cp_synced = 0u;
-        uint32_t cp_mk = 0;
-        if (a9clut_ap_ipc_ping(&cp_mk) == A9CLUT_ST_OK) {
-            g_a9clut_ap.cp_synced = 1u;
-        }
-        p4l_snapshot *snap = &g_ap_snap_buf;
-        if (p4_library_snapshot(g_a9clut_ap.lib_ctx, snap) == P4L_OK &&
-            snap->committed_slot < P4L_SLOTS) {
-            rc = apply_slot_to_cp(snap->committed_slot, &snap->settings[snap->committed_slot], 0);
-        } else {
-            if (g_a9clut_ap.cp_synced && cp_mk != 0u) {
-                (void)a9clut_ap_ipc_off();
-            }
-            g_a9clut_ap.active_marker = 0u;
-            g_a9clut_ap.active_slot = P4L_OFF_SLOT;
-        }
-        sync_cached_meta();
-        break;
-    }
-
     case A9CLUT_REQ_PREVIEW: {
         /* Coalesce: if a newer request already arrived, skip obsolete preview */
         if (req.gen != __atomic_load_n(&g_a9clut_ap.req_gen_counter, __ATOMIC_ACQUIRE)) {

@@ -8,14 +8,13 @@
      AND Sony Fsys_* SD emulation AND live CP RPC emulation (0x90030001 / 0x41F0)!
   3. Verifies end-to-end AP flow in real AArch64 machine code:
      - a9clut_get_aslr_base() returns exact load bias at both biases;
-     - Boot init + empty recovery -> SD scan (2 valid JSONs) -> Import slot 0
+     - Cold start stays idle. Explicit init -> SD scan -> Import slot 0
        (creates L00.JSON + C00.BIN + IDX0.BIN via SVC #0!);
      - Preview slot 0 (uploads chunks -> CP ACK -> sets marker 0xC0) ->
-       Leaf 0x402F hook injects 0xC0;
+       the stock leaf still sees its original request object;
      - Re-preview identical slot 0 + settings -> CP bank cache HIT (uses fast
        A9CLUT_OP_SELECT with ZERO chunk re-upload!);
-     - Commit slot 0 (strength=70%, delta[0]=+2) -> Power quiesce -> Power resume
-       -> automatically restores & re-uploads committed slot 0 from C00.BIN cache!
+     - Commit slot 0 -> quiesce -> resume with no CP request or queued restore;
      - Delete slot 0 -> transitions cleanly to OFF -> Leaf 0x402F passes stock through!
 """
 import struct
@@ -434,6 +433,9 @@ def run_at_bias(secs, syms, relocs, bias, sd_files):
     assert got_bias == bias, f"ASLR slide mismatch: got {got_bias:#x}, expected {bias:#x}"
 
     # 2. Init + recover + SD scan + Import slot 0
+    h.call('a9clut_hook_power_resume')
+    assert h.call('a9clut_worker_step_once') == 1
+    assert not h.rpc_log and not h.internal_fs and not h.registered_jobs
     assert h.call("a9clut_ap_backend_init") == 0
     h.call("a9clut_worker_submit", REQ_SCAN, 0, 0, 0, 0)
     assert h.call("a9clut_worker_step_once") == 0
@@ -445,7 +447,7 @@ def run_at_bias(secs, syms, relocs, bias, sd_files):
 
     # 3. Upload creates an active bank; the native builder must still see its original object.
     st_va = h.scratch + 0x2000
-    h.mu.mem_write(st_va, struct.pack("<8hHH", 2, -1, 0, 0, 0, 0, 0, 0, 70, 0))
+    h.mu.mem_write(st_va, struct.pack("<8hHH", 2, -1, 0, 0, 0, 0, 0, 0, 100, 0))
     h.rpc_log.clear()
     h.call("a9clut_worker_submit", REQ_PREVIEW, 0, 0, 0, st_va)
     assert h.call("a9clut_worker_step_once") == 0
@@ -463,7 +465,7 @@ def run_at_bias(secs, syms, relocs, bias, sd_files):
     assert h.call("a9clut_worker_step_once") == 0
     assert h.rpc_log == [OP_SELECT], f"Expected fast OP_SELECT cache hit, got {h.rpc_log}"
 
-    # 5. Power quiesce -> Power resume -> queues async BOOT_RESTORE -> step re-uploads slot 0 (bank 1 -> 0xC1)!
+    # 5. Standby and capture leave private transport idle even with a saved look.
     h.call("a9clut_hook_power_quiesce")
     h.rpc_log.clear()
     cap_req = h.scratch + 0x2800
@@ -474,8 +476,8 @@ def run_at_bias(secs, syms, relocs, bias, sd_files):
     assert h.call('a9clut_worker_step_once') == 1, 'capture enqueued a restore'
     h.call("a9clut_hook_power_resume")
     assert h.rpc_log == [], "power_resume must NOT execute blocking IPC synchronously!"
-    assert h.call("a9clut_worker_step_once") == 0
-    assert OP_PING in h.rpc_log and OP_COMMIT in h.rpc_log and h.cp_active_marker == 0xC1
+    assert h.call("a9clut_worker_step_once") == 1
+    assert not h.rpc_log
 
     # 6. Capture hook executes stock capture cleanly
     h.call("a9clut_tramp_capture_cmd", 0, 0)
@@ -491,8 +493,8 @@ def run_at_bias(secs, syms, relocs, bias, sd_files):
     # 8. Native Sony Sequence Manager async job registration, single-flight coalescing, execute & delete!
     h.mock_manager = h.scratch + 0x3000
     h.rpc_log.clear()
-    h.call("a9clut_worker_submit", REQ_PREVIEW, 16, 0, 0, 0)
-    h.call("a9clut_worker_submit", REQ_BOOT_RESTORE, 0, 0, 0, 0)
+    h.call("a9clut_worker_submit", REQ_SCAN, 0, 0, 0, 0)
+    assert h.call("a9clut_worker_submit", REQ_BOOT_RESTORE, 0, 0, 0, 0) == 0
     assert len(h.registered_jobs) == 1, f"Expected single-flight job, got {len(h.registered_jobs)}"
     mgr, job_ptr, seq_kind, a3, a4 = h.registered_jobs[0]
     assert mgr == h.mock_manager and seq_kind == 0x1A6 and a3 == 0 and a4 == 1
@@ -501,13 +503,17 @@ def run_at_bias(secs, syms, relocs, bias, sd_files):
     assert rtti == bias + 0x0544FBB8, f"Bad RTTI: {rtti:#x}"
     fn_delete = struct.unpack("<Q", bytes(h.mu.mem_read(vt + 8, 8)))[0]
     fn_exec   = struct.unpack("<Q", bytes(h.mu.mem_read(vt + 16, 8)))[0]
-    # Run job_execute(job_ptr) -> drains coalesced REQ_BOOT_RESTORE & clears worker_queued
+    # The manager must still execute the original SD scan.
     h.mu.reg_write(A64.UC_ARM64_REG_SP, h.stack_top - 0x400)
     h.mu.reg_write(A64.UC_ARM64_REG_X0, job_ptr)
     h.mu.reg_write(A64.UC_ARM64_REG_X30, h.ret_sentinel)
     h.mu.emu_start(fn_exec, h.ret_sentinel, timeout=60_000_000)
     assert h.mu.reg_read(A64.UC_ARM64_REG_PC) == h.ret_sentinel
-    assert OP_PING in h.rpc_log
+    assert not h.rpc_log
+    candidates = h.scratch + 0x2400
+    total = h.scratch + 0x2600
+    assert h.call('a9clut_ap_get_candidates', 0, 1, candidates, total) == 0
+    assert struct.unpack('<I', h.mu.mem_read(total, 4))[0] == 1
     # Run job_delete(job_ptr) -> calls base_destroy + sized_delete cleanly
     h.mu.reg_write(A64.UC_ARM64_REG_SP, h.stack_top - 0x400)
     h.mu.reg_write(A64.UC_ARM64_REG_X0, job_ptr)
@@ -515,7 +521,7 @@ def run_at_bias(secs, syms, relocs, bias, sd_files):
     h.mu.emu_start(fn_delete, h.ret_sentinel, timeout=60_000_000)
     assert h.base_destroy_cnt == 1 and h.sized_delete_cnt == 1
     # Next submit must enqueue a fresh 2nd job (proving worker_queued cleared cleanly!)
-    h.call("a9clut_worker_submit", REQ_BOOT_RESTORE, 0, 0, 0, 0)
+    h.call("a9clut_worker_submit", REQ_SCAN, 0, 0, 0, 0)
     assert len(h.registered_jobs) == 2
 
     print(f"[PASS] Unicorn AArch64 AP replay at bias={bias:#x} passed (ASLR/SVC/Fsys/RPC/CacheHit/PowerResume/AsyncSeqMgr/Delete)")

@@ -17,16 +17,8 @@ void a9clut_hook_capture_cmd(void *a0, void *a1) {
 }
 
 void a9clut_hook_power_resume(void) {
-#ifdef A9CLUT_LIBRARY_ONLY
-    return;
-#endif
-    a9clut_ap_state *st = a9clut_ap_get_state();
-    if (!st->initialized) {
-        if (a9clut_ap_backend_init() != P4L_OK) return;
-    } else if (st->lib_ctx) {
-        (void)p4_library_resume(st->lib_ctx);
-    }
-    (void)a9clut_worker_submit(A9CLUT_REQ_BOOT_RESTORE, 0u, 0u, 0u, NULL);
+    /* No storage, private transport, or job scheduling in the stock startup
+     * thread. An explicit menu operation initializes/resumes the library. */
 }
 
 void a9clut_hook_power_quiesce(void) {
