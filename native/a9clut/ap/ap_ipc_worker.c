@@ -333,7 +333,9 @@ static uint32_t needs_housekeeping;  /* normal worker recovery follows a read-on
 static uint32_t revert_if_save_fails;  /* pending save ticket, set only by explicit MENU */
 static int32_t completed_result, storage_result, metadata_result;
 static uint64_t queued_at, started_at;
-static int is_storage(uint32_t k) { return k >= A9CLUT_REQ_SCAN && k <= A9CLUT_REQ_DELETE; }
+static int is_storage(uint32_t k) {
+    return (k >= A9CLUT_REQ_SCAN && k <= A9CLUT_REQ_DELETE) || k == A9CLUT_REQ_IMPORT_EMPTY;
+}
 static int32_t run_request(a9clut_worker_req req);
 
 static void record_result(const a9clut_worker_req *req, int32_t rc) {
@@ -355,7 +357,7 @@ static void cancel_waiting(uint32_t id, int32_t rc) {
     }
     ap_unlock();
 }
-void a9clut_selector_drop_ticket(uint32_t ticket) {
+void a9clut_metadata_drop_ticket(uint32_t ticket) {
     /* Metadata always owns a fresh native job. Running reads may warm the
      * cache; no worker, including a late completion, ever writes UI state. */
     cancel_waiting(ticket, P4L_CANCELED);
@@ -522,7 +524,7 @@ static int32_t apply_slot_to_cp(uint32_t slot, const p6_settings *st, int is_com
 
 uint32_t a9clut_worker_submit(uint32_t kind, uint32_t slot, uint32_t cand_or_mask,
                               uint32_t card_idx, const p6_settings *st) {
-    if (kind < A9CLUT_REQ_PREVIEW || kind > A9CLUT_REQ_METADATA) return 0;
+    if (kind < A9CLUT_REQ_PREVIEW || kind > A9CLUT_REQ_IMPORT_EMPTY) return 0;
     uint32_t session = power_session();
     uint64_t now = now_seconds();
     ap_lock();
@@ -688,7 +690,8 @@ static int32_t run_request(a9clut_worker_req req) {
         break;
 
     case A9CLUT_REQ_IMPORT:
-        rc = p4_library_import(g_a9clut_ap.lib_ctx, req.candidate_idx, req.slot);
+    case A9CLUT_REQ_IMPORT_EMPTY:
+        rc = a9clut_import_request(ctx, &req);
         sync_meta_from(g_a9clut_ap.lib_ctx);
         break;
 

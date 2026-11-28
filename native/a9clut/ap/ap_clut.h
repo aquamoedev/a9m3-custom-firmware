@@ -23,7 +23,8 @@ enum a9clut_req_kind {
     A9CLUT_REQ_DELETE       = 7u,
     A9CLUT_REQ_QUIESCE      = 8u,
     A9CLUT_REQ_REVERT       = 9u,   /* explicit MENU cancel: preview durable selection */
-    A9CLUT_REQ_METADATA     = 10u   /* publish durable selector metadata only */
+    A9CLUT_REQ_METADATA     = 10u,  /* recover menu metadata without writing or contacting CP */
+    A9CLUT_REQ_IMPORT_EMPTY = 11u   /* manager chose a vacant slot, not Replace */
 };
 
 enum a9clut_worker_state {
@@ -44,6 +45,15 @@ typedef struct {
     p6_settings  settings;
     uint32_t     use_saved_settings;
 } a9clut_worker_req;
+
+/* Called by the single storage writer after recovery, before any import I/O. */
+static inline int32_t a9clut_import_request(p4l_context *ctx, const a9clut_worker_req *req) {
+    if (req->kind == A9CLUT_REQ_IMPORT_EMPTY) {
+        if (!ctx->ready || req->slot >= P4L_SLOTS) return P4L_ARGUMENT;
+        if (ctx->current.mask & (1u << req->slot)) return P4L_CHANGED;
+    }
+    return p4_library_import(ctx, req->candidate_idx, req->slot);
+}
 
 typedef struct {
     uint32_t     initialized;
@@ -216,7 +226,7 @@ typedef struct {
 a9clut_ui_state *a9clut_ui_get_state(void);
 void a9clut_ui_load_slot_settings(a9clut_ui_state *, uint32_t slot);
 int  a9clut_selector_read_cache(a9clut_ui_state *);
-void a9clut_selector_drop_ticket(uint32_t ticket);
+void a9clut_metadata_drop_ticket(uint32_t ticket);
 uint32_t         a9clut_ui_cl_is_active(void);
 uint32_t         a9clut_ui_scr7246_is_active(void);
 int32_t          a9clut_ui_open_selector(void);
