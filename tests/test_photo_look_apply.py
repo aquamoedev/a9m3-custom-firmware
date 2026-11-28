@@ -49,6 +49,9 @@ class APWithCP(ap.ApUnicornHarness):
             struct.pack_into('<I', reply, 20, 0xff)  # valid ACK framing; wrong look
             reply = bytes(reply)
         mu.mem_write(rd(regs.UC_ARM64_REG_X4), reply)
+        if raw[1] == getattr(self, 'pause_after_op', None):
+            self.pause_after_op = None
+            mu.emu_stop()  # reply in AP memory; transport has not returned yet
 
 
 def exercise_all_slots(ap_elf, cp_elf):
@@ -91,6 +94,61 @@ def exercise_all_slots(ap_elf, cp_elf):
     for contrast, expected in ((0, identities[0]), (1, edited)):
         assert select(0, contrast) == expected and host.rpc_log == [cp.OP_SELECT]
     print('[PASS] 16 imported curves, 64 repeat selections without uploads, independent edited look')
+    # A queued menu edit can outlive its power session. Exercise the real
+    # standby event while the selector is open and the CP has an active look.
+    assert host.request(ap.REQ_COMMIT, 0, 0, settings) == 0
+    assert host.call('a9clut_ui_open_selector') == 0
+    ticket = host.call('a9clut_worker_submit', ap.REQ_PREVIEW, 1, 0, 0, settings)
+    assert ticket and host.poll(ticket) == 'waiting'
+    saved_files = dict(host.internal_fs)
+    count = len(host.registered_jobs)
+    host.rpc_log.clear()
+    orig_pcm = host.bias + host.syms['clut_orig_pcm_process_evt']
+    host.mu.mem_map(orig_pcm & ~4095, 4096)
+    host.mu.mem_write(orig_pcm, bytes.fromhex('c0035fd6'))
+    event = host.scratch + 0x8200
+    host.mu.mem_write(event, struct.pack('<I', 0x03000002))
+    host.call('a9clut_hook_pcm_process_event', 0, event)
+    assert not host.call('a9clut_ui_cl_is_active')
+    assert len(host.registered_jobs) == count
+    host.callback(host.registered_jobs[-1][1], 2)
+    assert not host.rpc_log, f'stale preview/restore transmitted after standby: {host.rpc_log}'
+    assert host.poll(ticket) == -1410 and host.internal_fs == saved_files
+    host.call('a9clut_hook_power_resume')
+    assert not host.rpc_log and len(host.registered_jobs) == count
+    select(1)
+    assert cp.OP_COMMIT in host.rpc_log
+    print('[PASS] Standby closes selector without transmissions from a delayed preview or restore')
+
+    # Interrupt a transfer after BEGIN has reached the CP (and separately
+    # after COMMIT). A power event cannot undo a command already delivered.
+    for pause_op in (cp.OP_BEGIN, cp.OP_COMMIT):
+        saved_files = dict(host.internal_fs)
+        host.rpc_log.clear()
+        ticket = host.call('a9clut_worker_submit', ap.REQ_COMMIT, 3, 0, 0, settings)
+        obj = host.registered_jobs[-1][1]
+        vt, = struct.unpack('<Q', host.mu.mem_read(obj, 8))
+        execute, = struct.unpack('<Q', host.mu.mem_read(vt+16, 8))
+        mu = host.mu
+        mu.reg_write(ap.A64.UC_ARM64_REG_SP, host.stack_top - 0x400)
+        mu.reg_write(ap.A64.UC_ARM64_REG_X0, obj)
+        mu.reg_write(ap.A64.UC_ARM64_REG_X30, host.ret_sentinel)
+        host.pause_after_op = pause_op
+        mu.emu_start(execute, host.ret_sentinel, timeout=60_000_000)
+        assert host.pause_after_op is None and host.rpc_log[-1] == pause_op
+        delivered = list(host.rpc_log)
+        ctx = mu.context_save(); host.stack_top -= 0x20000
+        host.call('a9clut_hook_pcm_process_event', 0, event)
+        host.stack_top += 0x20000; mu.context_restore(ctx)
+        # The hook stopped immediately before the test transport's RET.
+        mu.emu_start(mu.reg_read(ap.A64.UC_ARM64_REG_X30), host.ret_sentinel, timeout=60_000_000)
+        assert mu.reg_read(ap.A64.UC_ARM64_REG_PC) == host.ret_sentinel
+        assert host.poll(ticket) == -1412 and host.rpc_log == delivered
+        assert host.internal_fs == saved_files and host.call('a9clut_ap_frame_look', host.scratch+0x6000) == 0
+        host.call('a9clut_hook_power_resume')
+    select(3)
+    assert cp.OP_COMMIT in host.rpc_log
+    print('[PASS] Interrupted BEGIN and COMMIT: no later chunks, no stale snapshot or saved selection')
 
 
 def main():

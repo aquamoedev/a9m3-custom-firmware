@@ -57,10 +57,15 @@ static uint32_t next_seq(void) {
     return s ? s : __atomic_add_fetch(&g_a9clut_ap.rpc_seq, 1u, __ATOMIC_ACQ_REL);
 }
 
-static int32_t rpc_call(const void *req, size_t req_len, a9clut_rpc_reply *rep) {
+static uint32_t power_session(void) {
+    return __atomic_load_n(&g_a9clut_ap.cp_session, __ATOMIC_ACQUIRE);
+}
+static int32_t rpc_call(const void *req, size_t req_len, a9clut_rpc_reply *rep, uint32_t session) {
+    if (session != power_session()) return A9CLUT_ST_NOT_READY;
     const a9clut_rpc_req_hdr *hdr = (const a9clut_rpc_req_hdr *)req;
     ap_zero(rep, sizeof(*rep));
     clut_exec_infra_cmd(A9CLUT_IPC_MQ_ID, req, req_len, A9CLUT_IPC_API_ID, rep, sizeof(*rep));
+    if (session != power_session()) return A9CLUT_ST_NOT_READY;
     if (rep->msg_type != 1u || rep->api_id != A9CLUT_IPC_API_ID ||
         rep->magic != A9CLUT_RPC_MAGIC || rep->seq != hdr->seq || rep->op != hdr->op) {
         return AP_REPLY_UNCERTAIN;
@@ -80,14 +85,14 @@ int32_t a9clut_ap_ipc_ping(uint32_t *out_active_marker) {
     req.magic    = A9CLUT_RPC_MAGIC;
     req.seq      = next_seq();
 
-    int32_t rc = rpc_call(&req, sizeof(req), &rep);
+    int32_t rc = rpc_call(&req, sizeof(req), &rep, power_session());
     if (rc == A9CLUT_ST_OK && out_active_marker) {
         *out_active_marker = rep.style_marker;
     }
     return rc;
 }
 
-int32_t a9clut_ap_ipc_select(uint32_t bank, uint64_t gen, uint32_t *out_marker) {
+static int32_t select_in_session(uint32_t bank, uint64_t gen, uint32_t *out_marker, uint32_t session) {
     a9clut_rpc_req_hdr req;
     a9clut_rpc_reply rep;
     ap_zero(&req, sizeof(req));
@@ -100,7 +105,7 @@ int32_t a9clut_ap_ipc_select(uint32_t bank, uint64_t gen, uint32_t *out_marker) 
     req.arg2     = (uint32_t)gen;
     req.arg3     = (uint32_t)(gen >> 32);
 
-    int32_t rc = rpc_call(&req, sizeof(req), &rep);
+    int32_t rc = rpc_call(&req, sizeof(req), &rep, session);
     if (rc == A9CLUT_ST_OK && (bank >= A9CLUT_MAX_BANKS || !gen || rep.bank != bank ||
         rep.style_marker != a9clut_bank_to_marker(bank) || rep.gen_lo != (uint32_t)gen ||
         rep.gen_hi != (uint32_t)(gen >> 32))) return AP_REPLY_UNCERTAIN;
@@ -110,7 +115,11 @@ int32_t a9clut_ap_ipc_select(uint32_t bank, uint64_t gen, uint32_t *out_marker) 
     return rc;
 }
 
-int32_t a9clut_ap_ipc_off(void) {
+int32_t a9clut_ap_ipc_select(uint32_t bank, uint64_t gen, uint32_t *out_marker) {
+    return select_in_session(bank, gen, out_marker, power_session());
+}
+
+static int32_t off_in_session(uint32_t session) {
     a9clut_rpc_req_hdr req;
     a9clut_rpc_reply rep;
     ap_zero(&req, sizeof(req));
@@ -119,11 +128,13 @@ int32_t a9clut_ap_ipc_off(void) {
     req.api_id   = A9CLUT_IPC_API_ID;
     req.magic    = A9CLUT_RPC_MAGIC;
     req.seq      = next_seq();
-    int32_t rc = rpc_call(&req, sizeof(req), &rep);
+    int32_t rc = rpc_call(&req, sizeof(req), &rep, session);
     if (rc == A9CLUT_ST_OK && (rep.style_marker || rep.bank != UINT32_MAX || rep.gen_lo || rep.gen_hi))
         return AP_REPLY_UNCERTAIN;
     return rc;
 }
+
+int32_t a9clut_ap_ipc_off(void) { return off_in_session(power_session()); }
 
 /* The single owner worker is the only reader/writer. A publication stays
  * resident until CP restarts; keep its identity for as long as it can be
@@ -146,23 +157,22 @@ static uint32_t find_cp_cache(const uint8_t sha[32], const p6_settings *st, uint
     return A9CLUT_MAX_BANKS;
 }
 
-int32_t a9clut_ap_ipc_upload(const p4_json_result *res, const p6_settings *st,
-                             uint32_t activate, uint32_t *out_bank,
-                             uint32_t *out_marker, uint64_t *out_gen) {
+static int32_t upload_in_session(const p4_json_result *res, const p6_settings *st,
+                                 uint32_t activate, uint32_t *out_bank,
+                                 uint32_t *out_marker, uint64_t *out_gen, uint32_t session) {
     if (!res || !st || res->envelope_bytes < A9CLUT_P3_BASE_BYTES ||
         res->envelope_bytes > A9CLUT_P3_FULL_BYTES) {
         return A9CLUT_ST_BAD_ARG;
     }
 
     /* Fast path: if identical (content_sha256, settings) already resides on CP, try SELECT first */
-    uint32_t session = __atomic_load_n(&g_a9clut_ap.cp_session, __ATOMIC_ACQUIRE);
     if (activate && __atomic_load_n(&g_a9clut_ap.cp_synced, __ATOMIC_ACQUIRE)) {
         uint32_t bank = find_cp_cache(res->content_sha256, st, session);
         if (bank < A9CLUT_MAX_BANKS) {
             uint64_t gen = resident[bank].generation;
             uint32_t mk = 0;
-            int32_t src = a9clut_ap_ipc_select(bank, gen, &mk);
-            if (session != __atomic_load_n(&g_a9clut_ap.cp_session, __ATOMIC_ACQUIRE)) return A9CLUT_ST_NOT_READY;
+            int32_t src = select_in_session(bank, gen, &mk, session);
+            if (session != power_session()) return A9CLUT_ST_NOT_READY;
             if (src == A9CLUT_ST_OK) {
                 if (out_bank)   *out_bank   = bank;
                 if (out_marker) *out_marker = mk;
@@ -186,7 +196,7 @@ int32_t a9clut_ap_ipc_upload(const p4_json_result *res, const p6_settings *st,
         breq.magic    = A9CLUT_RPC_MAGIC;
         breq.seq      = next_seq();
         breq.arg0     = res->envelope_bytes;
-        rc = rpc_call(&breq, sizeof(breq), &rep);
+        rc = rpc_call(&breq, sizeof(breq), &rep, session);
         if (rc != A9CLUT_ST_BUSY) break;
         (void)clut_usleep(5000u);
     }
@@ -206,7 +216,7 @@ int32_t a9clut_ap_ipc_upload(const p4_json_result *res, const p6_settings *st,
         wreq.hdr.arg0     = off;
         wreq.hdr.arg1     = chunk;
         cache_copy(wreq.data, res->envelope + off, chunk);
-        rc = rpc_call(&wreq, sizeof(wreq.hdr) + chunk, &rep);
+        rc = rpc_call(&wreq, sizeof(wreq.hdr) + chunk, &rep, session);
         if (rc != A9CLUT_ST_OK) return rc;
     }
 
@@ -223,11 +233,11 @@ int32_t a9clut_ap_ipc_upload(const p4_json_result *res, const p6_settings *st,
     creq.flags        = activate ? 1u : 0u;
     creq.expected_crc = ~cache_crc_update(~0u, res->envelope, res->envelope_bytes);
 
-    rc = rpc_call(&creq, sizeof(creq), &rep);
+    rc = rpc_call(&creq, sizeof(creq), &rep, session);
     if (rc != A9CLUT_ST_OK) return rc;
 
     uint64_t gen = (uint64_t)rep.gen_lo | ((uint64_t)rep.gen_hi << 32);
-    if (session != __atomic_load_n(&g_a9clut_ap.cp_session, __ATOMIC_ACQUIRE)) return A9CLUT_ST_NOT_READY;
+    if (session != power_session()) return A9CLUT_ST_NOT_READY;
     if (rep.bank >= A9CLUT_MAX_BANKS || !gen || (activate && rep.style_marker != a9clut_bank_to_marker(rep.bank)))
         return AP_REPLY_UNCERTAIN;
     resident[rep.bank].session = session;
@@ -239,6 +249,12 @@ int32_t a9clut_ap_ipc_upload(const p4_json_result *res, const p6_settings *st,
     if (out_marker) *out_marker = rep.style_marker;
     if (out_gen)    *out_gen    = gen;
     return A9CLUT_ST_OK;
+}
+
+int32_t a9clut_ap_ipc_upload(const p4_json_result *res, const p6_settings *st,
+                             uint32_t activate, uint32_t *out_bank,
+                             uint32_t *out_marker, uint64_t *out_gen) {
+    return upload_in_session(res, st, activate, out_bank, out_marker, out_gen, power_session());
 }
 
 /* ---------- Backend Initialization & Worker State Machine ---------- */
@@ -331,7 +347,7 @@ static void clut_job_execute(a9clut_seq_job *j) {
     for (;;) {
         a9clut_worker_req req = g_a9clut_ap.pending_req;
         g_a9clut_ap.req_pending = 0;
-        if (!now || (now >= queued_at && now - queued_at >= 15u)) {
+        if (req.session != power_session() || !now || (now >= queued_at && now - queued_at >= 15u)) {
             record_result(&req, P4L_CANCELED); release_job(); ap_unlock(); return;
         }
         running_ticket = req.gen; started_at = now;
@@ -388,7 +404,7 @@ int32_t a9clut_ap_backend_init(void) {
     return rc;
 }
 
-static int32_t apply_slot_to_cp(uint32_t slot, const p6_settings *st, int is_commit) {
+static int32_t apply_slot_to_cp(uint32_t slot, const p6_settings *st, int is_commit, uint32_t session) {
     p4l_snapshot *snap = &g_ap_snap_buf;
     if (p4_library_snapshot(g_a9clut_ap.lib_ctx, snap) != P4L_OK) return P4L_IO;
     if (slot >= P4L_SLOTS || !(snap->mask & (1u << slot))) return P4L_NOTFOUND;
@@ -407,12 +423,12 @@ static int32_t apply_slot_to_cp(uint32_t slot, const p6_settings *st, int is_com
 
     uint32_t bank = 0, marker = 0;
     uint64_t gen = 0;
-    uint32_t session = __atomic_load_n(&g_a9clut_ap.cp_session, __ATOMIC_ACQUIRE);
-    int32_t irc = a9clut_ap_ipc_upload(compiled, &eff_st, 1u, &bank, &marker, &gen);
+    int32_t irc = upload_in_session(compiled, &eff_st, 1u, &bank, &marker, &gen, session);
     if (irc != A9CLUT_ST_OK) {
         if (irc == AP_REPLY_UNCERTAIN)
             __atomic_store_n(&g_a9clut_ap.cp_synced, 0u, __ATOMIC_RELEASE);
         clut_free(compiled);
+        if (session != power_session() || irc == AP_REPLY_UNCERTAIN) return P4L_UNCERTAIN;
         return (irc == A9CLUT_ST_BUSY) ? P4L_BUSY : P4L_IO;
     }
 
@@ -429,7 +445,7 @@ static int32_t apply_slot_to_cp(uint32_t slot, const p6_settings *st, int is_com
     /* The CP already confirmed this activation. Track it even when updating
      * the saved index or preview pin subsequently fails. */
     ap_lock();
-    if (session != __atomic_load_n(&g_a9clut_ap.cp_session, __ATOMIC_ACQUIRE)) {
+    if (session != power_session()) {
         ap_unlock();
         return P4L_UNCERTAIN;
     }
@@ -448,6 +464,7 @@ static int32_t apply_slot_to_cp(uint32_t slot, const p6_settings *st, int is_com
 uint32_t a9clut_worker_submit(uint32_t kind, uint32_t slot, uint32_t cand_or_mask,
                               uint32_t card_idx, const p6_settings *st) {
     if (kind < A9CLUT_REQ_PREVIEW || kind > A9CLUT_REQ_QUIESCE) return 0;
+    uint32_t session = power_session();
     uint64_t now = now_seconds();
     ap_lock();
     /* Only a pending preview may be replaced. Do not queue storage behind
@@ -457,7 +474,7 @@ uint32_t a9clut_worker_submit(uint32_t kind, uint32_t slot, uint32_t cand_or_mas
         record_result(&g_a9clut_ap.pending_req, P4L_CANCELED);
         g_a9clut_ap.req_pending = 0; release_job();
     }
-    if (!now || detached || (executing && (is_storage(kind) || is_storage(g_a9clut_ap.pending_req.kind))) ||
+    if (!now || session != power_session() || detached || (executing && (is_storage(kind) || is_storage(g_a9clut_ap.pending_req.kind))) ||
         (g_a9clut_ap.req_pending && g_a9clut_ap.pending_req.kind != A9CLUT_REQ_PREVIEW)) {
         ap_unlock(); return 0;
     }
@@ -466,6 +483,7 @@ uint32_t a9clut_worker_submit(uint32_t kind, uint32_t slot, uint32_t cand_or_mas
     uint32_t must_schedule = !owner;
     if (must_schedule) owner = gen;
     if (must_schedule || executing || is_storage(kind)) queued_at = now;
+    g_a9clut_ap.pending_req.session       = session;
     g_a9clut_ap.pending_req.kind          = kind;
     g_a9clut_ap.pending_req.gen           = gen;
     g_a9clut_ap.pending_req.slot          = slot;
@@ -483,12 +501,13 @@ uint32_t a9clut_worker_submit(uint32_t kind, uint32_t slot, uint32_t cand_or_mas
 
 /* Runtime selection and saved selection change at different points. Only
  * publish OFF locally after the peer confirms, even if a later disk write fails. */
-static int32_t stop_runtime(void) {
-    if (a9clut_ap_ipc_off() != A9CLUT_ST_OK) {
+static int32_t stop_runtime(uint32_t session) {
+    if (off_in_session(session) != A9CLUT_ST_OK) {
         __atomic_store_n(&g_a9clut_ap.cp_synced, 0u, __ATOMIC_RELEASE);
         return P4L_UNCERTAIN;
     }
     ap_lock();
+    if (session != power_session()) { ap_unlock(); return P4L_UNCERTAIN; }
     g_a9clut_ap.active_marker = 0u;
     g_a9clut_ap.active_slot = P4L_OFF_SLOT;
     g_a9clut_ap.active_generation = 0;
@@ -520,8 +539,10 @@ int32_t a9clut_library_poll(uint32_t ticket, int32_t *result) {
 static int32_t run_request(a9clut_worker_req req) {
     int32_t init_rc = a9clut_ap_backend_init();
     if (init_rc != P4L_OK) return init_rc;
+    if (req.session != power_session()) return P4L_CANCELED;
 
-    if (req.kind != A9CLUT_REQ_QUIESCE && g_a9clut_ap.lib_ctx && g_a9clut_ap.lib_ctx->cancel) {
+    if (req.kind != A9CLUT_REQ_QUIESCE && g_a9clut_ap.lib_ctx &&
+        __atomic_load_n(&g_a9clut_ap.lib_ctx->cancel, __ATOMIC_ACQUIRE)) {
         (void)p4_library_resume(g_a9clut_ap.lib_ctx);
     }
 
@@ -534,27 +555,27 @@ static int32_t run_request(a9clut_worker_req req) {
             break;
         }
         if (req.slot == P4L_OFF_SLOT) {
-            rc = stop_runtime();
+            rc = stop_runtime(req.session);
             if (rc == P4L_OK) rc = p4_library_set_preview(g_a9clut_ap.lib_ctx, NULL);
         } else {
-            rc = apply_slot_to_cp(req.slot, &req.settings, 0);
+            rc = apply_slot_to_cp(req.slot, &req.settings, 0, req.session);
         }
         break;
     }
 
     case A9CLUT_REQ_COMMIT: {
         if (req.slot == P4L_OFF_SLOT) {
-            rc = stop_runtime();
+            rc = stop_runtime(req.session);
             if (rc == P4L_OK) rc = p6_library_commit(g_a9clut_ap.lib_ctx, P4L_OFF_SLOT, NULL, NULL);
         } else {
-            rc = apply_slot_to_cp(req.slot, &req.settings, 1);
+            rc = apply_slot_to_cp(req.slot, &req.settings, 1, req.session);
         }
         sync_meta_from(g_a9clut_ap.lib_ctx);
         break;
     }
 
     case A9CLUT_REQ_OFF: {
-        rc = stop_runtime();
+        rc = stop_runtime(req.session);
         if (rc == P4L_OK) rc = p6_library_commit(g_a9clut_ap.lib_ctx, P4L_OFF_SLOT, NULL, NULL);
         sync_meta_from(g_a9clut_ap.lib_ctx);
         break;
@@ -572,7 +593,7 @@ static int32_t run_request(a9clut_worker_req req) {
     case A9CLUT_REQ_DELETE: {
         if (req.delete_mask & ~((1u << P4L_SLOTS) - 1u)) { rc = P4L_ARGUMENT; break; }
         uint32_t active = g_a9clut_ap.active_slot;
-        if (active < P4L_SLOTS && (req.delete_mask & (1u << active))) rc = stop_runtime();
+        if (active < P4L_SLOTS && (req.delete_mask & (1u << active))) rc = stop_runtime(req.session);
         if (rc == P4L_OK) rc = p6_library_delete_inactive(g_a9clut_ap.lib_ctx, req.delete_mask);
         sync_meta_from(g_a9clut_ap.lib_ctx);
         break;

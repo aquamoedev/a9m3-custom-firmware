@@ -33,6 +33,7 @@ enum a9clut_worker_state {
 
 typedef struct {
     uint32_t     kind;
+    uint32_t     session;          /* power session when the caller submitted this request */
     uint32_t     gen;
     uint32_t     slot;
     uint32_t     candidate_idx;

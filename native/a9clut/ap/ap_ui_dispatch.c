@@ -613,7 +613,12 @@ int32_t a9clut_hook_pcm_process_event(void *pcm, const void *evt) {
         uint32_t code = *(const uint32_t *)evt;
         if (code == A9CLUT_EVT_PCM_POWER_OFF || code == A9CLUT_EVT_PCM_STANDBY) {
             close_scr7246_flow();
-            if (a9clut_ui_cl_is_active()) a9clut_ui_close_selector(0);
+            /* Standby is not a MENU cancel: restoring a style here queues a
+             * new transfer just as the other processor is going to sleep. */
+            if (a9clut_ui_cl_is_active()) {
+                g_a9clut_ui.scene = 0;
+                __atomic_store_n(&g_a9clut_ui.mode, A9CLUT_UIM_INACTIVE, __ATOMIC_RELEASE);
+            }
             a9clut_hook_power_quiesce();
         }
     }
