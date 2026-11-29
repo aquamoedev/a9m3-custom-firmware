@@ -88,6 +88,7 @@ class BatchReceive:
     handed_off: tuple[BatchRecord, ...]
     dispatch_order: tuple[BatchRecord, ...]
     batch_count: int  # Native counter in fresh simulated settings, not a sequence.
+    settings_payload: bytes  # CP mutable source for its later capture snapshot
 
 
 def _pages(lo, hi):
@@ -187,7 +188,8 @@ class FactoryStillBatchReceive:
                     or bytes(mu.mem_read(w.address, len(w.stored))) != w.stored):
                 raise AssertionError('native settings write or readback differs from the payload')
         return BatchReceive(struct.unpack_from('<I', packet, 4)[0], tuple(writes),
-                            tuple(handed_off), tuple(dispatched), count)
+                            tuple(handed_off), tuple(dispatched), count,
+                            bytes(mu.mem_read(SETTINGS,0xef4)))
 
 
 def _example_packet():
