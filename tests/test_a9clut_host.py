@@ -659,6 +659,33 @@ def test_p4_library_and_cache(lib, raw0, raw1):
     assert lib.p4_library_import(ctx3, 0, P4L_AUTO_SLOT) == 0
     assert lib.p4_library_snapshot(ctx3, ctypes.byref(snap)) == 0
     assert snap.pending_mask == 1 and snap.slot[0].id.revision == 1 and snap.pending[0].id.revision == 2
+    # A newer SD import can be staged while the original is still in use.
+    # A later import must compare against the staged revision, even after restart.
+    def rescan_import(raw, slot=P4L_AUTO_SLOT):
+        vfs.sd_files["01_fl2.json"] = raw
+        assert lib.p4_library_scan(ctx3) == 0
+        return lib.p4_library_import(ctx3, 0, slot)
+
+    raw0_v3 = look_v2.encode(make_valid_look(revision=3))
+    assert rescan_import(raw0_v3) == 0
+    ctx3 = (ctypes.c_uint8 * ctx_size)()
+    assert lib.p4_library_init(ctx3, ctypes.byref(ports)) == 0
+    assert lib.p4_library_recover(ctx3) == 0
+    before = dict(vfs.internal)
+    for raw, rc in [(raw0_v2, -1408), (raw0_v3, 1),
+                    (look_v2.encode(make_valid_look(revision=3, curve_power=1.1)), -1407)]:
+        assert rescan_import(raw) == rc, f"staged revision check: expected {rc}"
+        assert vfs.internal == before
+    # When a different UUID replaces an active slot, its only copy is pending.
+    # AUTO must update that slot rather than making a second published copy.
+    new_uuid = "f2345678-1234-4234-8234-123456789abc"
+    replacement = look_v2.encode(make_valid_look(uid=new_uuid, revision=1))
+    replacement_v3 = look_v2.encode(make_valid_look(uid=new_uuid, revision=3))
+    assert rescan_import(replacement, 0) == 0
+    assert rescan_import(replacement_v3, 2) == -1407
+    assert rescan_import(replacement_v3) == 0
+    assert lib.p4_library_snapshot(ctx3, ctypes.byref(snap)) == 0
+    assert (snap.mask, snap.pending_mask, snap.slot[0].id.revision) == (3, 1, 1)
     # Publishing while committed MUST return P4L_BUSY (-1402)
     assert lib.p4_library_publish_pending(ctx3, 0) == -1402
     # Deleting committed slot 0 MUST return P4L_BUSY (-1402)
@@ -668,7 +695,8 @@ def test_p4_library_and_cache(lib, raw0, raw1):
     assert lib.p6_library_commit(ctx3, P4L_OFF_SLOT, None, None) == 0
     assert lib.p4_library_publish_pending(ctx3, 0) == 0
     assert lib.p4_library_snapshot(ctx3, ctypes.byref(snap)) == 0
-    assert snap.slot[0].id.revision == 2 and snap.pending_mask == 0
+    assert snap.slot[0].id.revision == 3 and snap.pending_mask == 0
+    assert bytes(snap.slot[0].id.uuid) == bytes.fromhex(new_uuid.replace("-", ""))
     assert lib.p6_library_delete(ctx3, 1 << 1) == 0
     assert lib.p4_library_snapshot(ctx3, ctypes.byref(snap)) == 0
     assert snap.mask == 1

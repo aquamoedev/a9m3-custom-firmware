@@ -536,25 +536,31 @@ int32_t p4_library_import(p4l_context *c, uint32_t candidate_idx, uint32_t targe
     if (!id_equal(&new_id, &cand->id)) return end_op(c, P4L_CHANGED);
 
     /* 2. Check existing slots for UUID match / conflict / downgrade / noop */
-    int existing_slot = -1;
+    uint32_t slot = target_slot;
+    const p4l_identity *latest = NULL;
     for (uint32_t i = 0; i < P4L_SLOTS; i++) {
-        if ((c->current.mask & (1u << i)) && uuid_equal(c->current.slot[i].id.uuid, new_id.uuid)) {
-            existing_slot = (int)i;
-            break;
-        }
+        const uint32_t bit = 1u << i;
+        const p4l_identity *id = NULL;
+        if ((c->current.mask & bit) && uuid_equal(c->current.slot[i].id.uuid, new_id.uuid))
+            id = &c->current.slot[i].id;
+        /* A protected slot can hold either a new revision or a different
+         * UUID waiting to replace it. Both identities reserve this slot. */
+        if ((c->current.pending_mask & bit) && uuid_equal(c->current.pending[i].id.uuid, new_id.uuid)
+            && (!id || c->current.pending[i].id.revision >= id->revision))
+            id = &c->current.pending[i].id;
+        if (!id) continue;
+        if (slot != P4L_AUTO_SLOT && slot != i) return end_op(c, P4L_CONFLICT);
+        slot = i;
+        latest = id;
     }
 
-    uint32_t slot = target_slot;
-    if (existing_slot >= 0) {
-        const p4l_identity *old = &c->current.slot[existing_slot].id;
-        if (new_id.revision < old->revision) return end_op(c, P4L_DOWNGRADE);
-        if (new_id.revision == old->revision) {
-            if (cache_equal(new_id.content_sha256, old->content_sha256, 32u))
+    if (latest) {
+        if (new_id.revision < latest->revision) return end_op(c, P4L_DOWNGRADE);
+        if (new_id.revision == latest->revision) {
+            if (cache_equal(new_id.content_sha256, latest->content_sha256, 32u))
                 return end_op(c, P4L_NOOP);
             return end_op(c, P4L_CONFLICT);
         }
-        if (slot == P4L_AUTO_SLOT) slot = (uint32_t)existing_slot;
-        else if (slot != (uint32_t)existing_slot) return end_op(c, P4L_CONFLICT);
     } else if (slot == P4L_AUTO_SLOT) {
         int free_s = -1;
         for (uint32_t i = 0; i < P4L_SLOTS; i++) {
