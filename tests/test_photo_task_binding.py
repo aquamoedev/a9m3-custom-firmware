@@ -96,12 +96,16 @@ class CapturePoolReplay:
     def begin(self, take, *, scope=None):
         return self.creation_event('creation_begin', *take, scope=scope)
 
-    def observe(self, site, look=None, *, scope=None):
+    def observe(self, site, look=None, *, scope=None, refresh=0):
         self.mu.mem_write(self.site, struct.pack('<8I', *site))
         if look is not None:
             self.mu.mem_write(self.identity, look.encode())
-        return self.creation_event('snapshot_observed', self.site,
-                                   self.identity if look is not None else 0, scope=scope)
+        matched = self.creation_event('snapshot_observed', self.site,
+                                      self.identity if look is not None else 0, scope=scope)
+        if matched:
+            _, _, decision = capture_comparison(site[0] + 0xa0, site[2], *site[6:], refresh=refresh)
+            assert self.creation_event('source_observed', *decision, scope=scope)
+        return matched
 
     def acquired(self, task, image, *, frame=FRAME, scope=None, image_task=None):
         if image_task is None:

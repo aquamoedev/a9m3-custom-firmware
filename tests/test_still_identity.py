@@ -137,13 +137,14 @@ def exercise(tmp, directory=None):
         production = publisher.publish(capture_id)
         snap = production.published
         assert (snap.state,snap.capture_id,snap.payload)==(1,capture_id,rx[i].settings_payload)
-        take, site = capture_comparison(pool.FRAME,task,capture_id,snap.capture_id)
+        take, site, keep = capture_comparison(pool.FRAME,task,capture_id,snap.capture_id,refresh=0)
         assert pool.begin(take)
         pool.mu.mem_write(pool.site,struct.pack('<8I',*site))
         # Submitting the AP record as though its source ID were the capture
         # ID must not qualify this CP creation even with a valid SHA and bank.
         pool.mu.mem_write(pool.identity,received[1-i])
         assert pool.creation_event('snapshot_observed',pool.site,pool.identity)
+        assert pool.creation_event('source_observed',*keep)
         assert not pool.acquired(task,pool.image(task)), 'CP accepted an AP record for the other look'
         # Begin a fresh fixture creation; acquisition consumes a comparison.
         assert pool.begin(take)
@@ -154,6 +155,20 @@ def exercise(tmp, directory=None):
         associated = SnapshotLook(generation,snap.capture_id,CP_CAPTURE_ST,bank,strength,sha)
         pool.mu.mem_write(pool.identity,associated.encode())
         assert pool.creation_event('snapshot_observed',pool.site,pool.identity)
+        assert not pool.acquired(task,pool.image(task)), 'comparison alone licensed an unobserved color source'
+        _,_,refresh = capture_comparison(pool.FRAME,task,capture_id,snap.capture_id,refresh=1)
+        # Identical settings bytes and matching IDs still permit a source switch.
+        # Once current settings won, a replay of the other edge cannot undo it.
+        assert pool.begin(take)
+        assert pool.creation_event('snapshot_observed',pool.site,pool.identity)
+        assert pool.creation_event('source_observed',*refresh)
+        assert not pool.creation_event('source_observed',*keep)
+        assert not pool.acquired(task,pool.image(task))
+        assert pool.begin(take)
+        assert pool.creation_event('snapshot_observed',pool.site,pool.identity)
+        for unrelated in ((keep[0]+8,task,keep[2]),(keep[0],task+4,keep[2])):
+            assert not pool.creation_event('source_observed',*unrelated)
+        assert pool.creation_event('source_observed',*keep)
         ticket = pool.acquired(task,pool.image(task))
         assert ticket and pool.call('bind_st',ticket,task)
         owners[i] = (ticket,task)

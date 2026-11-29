@@ -53,10 +53,17 @@ int a9photo_ordinary_creation_begin(a9photo_creation *creation, uint32_t alloc_s
 int a9photo_ordinary_snapshot_observed(a9photo_creation *creation,
                                        const a9photo_snapshot_site *site,
                                        const a9photo_snapshot_look *look);
+/* Observe the native refresh decision in the same constructor frame.
+ * Capture the predicate there; do not reread a mutable task flag at Image
+ * creation. A refresh gets its colors from current settings and cannot use
+ * a look attributed only to the earlier snapshot. */
+int a9photo_ordinary_source_observed(a9photo_creation *creation,
+                                     uint32_t sp, uint32_t task, uint32_t refresh);
 /* Only at 0x4C2CB8: native SP, R6, R0 and the task word of the successful
  * Image (observed by the adapter on the native path; zero on failure).
  * This consumes the outer frame's evidence once, even on failure. Copy/Share
- * do not call this. Returns a ticket only for a verified snapshot look.
+ * do not call this. A comparison without a matching source decision cannot
+ * return a ticket.
  * Native task ST qualification is still required before custom lookup.
  * Retain the zero-initialized book's serials across pool activations; serialize
  * first use and geometry changes at quiescence. */

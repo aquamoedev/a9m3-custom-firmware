@@ -11,9 +11,10 @@
 #define POOL_BASE 0x10u
 #define TASK_REFS 0x04u
 enum { VACANT = 0, PENDING_BASE = 0x40 };
-enum { CREATION_OPEN = 1, CREATION_COMPARED = 2 };
+enum { CREATION_OPEN = 1, CREATION_COMPARED, CREATION_SOURCE_OBSERVED };
 #define ALLOC_FRAME 0x38u
 #define COMPARE_TO_OUTER 0xa0u
+#define SOURCE_TO_OUTER (COMPARE_TO_OUTER - 0x18u)
 #define ORDINARY_RETURN 0x004c2c63u
 #define INIT_RETURN 0x004c142bu
 #define GETTER_RETURN 0x00ba55e1u
@@ -73,6 +74,19 @@ int a9photo_ordinary_snapshot_observed(a9photo_creation *c,
     return s->r0 == s->r3;
 }
 
+int a9photo_ordinary_source_observed(a9photo_creation *c, uint32_t sp,
+                                     uint32_t task, uint32_t refresh) {
+    if (!c || c->phase != CREATION_COMPARED || c->task != task ||
+        !sp || sp > UINT32_MAX - SOURCE_TO_OUTER || sp + SOURCE_TO_OUTER != c->outer_sp)
+        return 0;
+    /* The getter has returned. On the native refresh edge the subsequent
+     * stores use current CP colors, regardless of the compared capture ID.
+     * Never license the original snapshot's recipe on that edge. */
+    if (refresh) c->look.snapshot_kind = 0;
+    c->phase = CREATION_SOURCE_OBSERVED;
+    return 1;
+}
+
 static int published_look(const a9photo_snapshot_look *look) {
     if (look->bank >= P6C_BANKS || !look->generation) return 0;
     p6c_lease lease = {0};
@@ -92,7 +106,7 @@ uint32_t a9photo_ordinary_image_acquired(a9photo_book *b, a9photo_creation *c,
                                         uint32_t sp, uint32_t task,
                                         uint32_t image, uint32_t image_task) {
     if (!c || !c->phase || sp != c->outer_sp) return 0;
-    int matched = c->phase == CREATION_COMPARED &&
+    int matched = c->phase == CREATION_SOURCE_OBSERVED &&
                   c->task == task && c->request_id == c->snapshot_id &&
                   c->look.snapshot_kind == A9PHOTO_CAPTURE_ST &&
                   c->look.snapshot_id == c->snapshot_id;
