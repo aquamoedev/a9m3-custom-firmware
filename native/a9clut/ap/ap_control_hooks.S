@@ -101,6 +101,7 @@ a9clut_still_batch_send:
     stp     x6, x7, [sp, #48]
     str     x30, [sp, #64]
     mov     x6, x19
+    mov     x7, xzr              /* factory transport has no selection sidecar */
     bl      a9clut_apply_still_send
     ldr     x30, [sp, #64]
     ldp     x6, x7, [sp, #48]

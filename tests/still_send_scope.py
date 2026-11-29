@@ -49,7 +49,8 @@ class OrdinarySend:
 
     def run(self,effective,*,selector=0,base=0,mode=0,flag=0,idx=0,invalid=False,
             apply=True,ordinary=True,other_object=False,damage=None,during=None,locked=False,
-            receive=True,sequence=0x57210395,source_gate=0,outer=None,carrier=None,space=0,hlg=1):
+            receive=True,sequence=0x57210395,source_gate=0,outer=None,carrier=None,space=0,hlg=1,
+            native_values=None, capture_applied=False):
         h,mu=self.h,self.h.mu
         source,status,batch=h.scratch+0x18000,h.scratch+0x19000,h.scratch+0x1a000
         settings=bytearray(0xd88)
@@ -59,7 +60,8 @@ class OrdinarySend:
         struct.pack_into('<I',settings,0x728,mode)
         settings[0x82c]=flag
         struct.pack_into('<I',settings,0x830,idx)
-        settings[0x6a4:0x6ac]=struct.pack('<8b',-3,1,0,2,-1,3,0 if invalid else 2,1)
+        values=(-3,1,0,2,-1,3,0 if invalid else 2,1) if native_values is None else native_values
+        settings[0x6a4:0x6ac]=struct.pack('<8b',*values)
         settings[0x95c:0x968:2]=bytes([13,14,15,16,17,18])
         mu.mem_write(source,bytes(settings)); mu.mem_write(status,bytes(4))
         state=h.call('a9clut_ap_get_state')
@@ -97,9 +99,26 @@ class OrdinarySend:
         mu.reg_write(X[19],body_source); mu.reg_write(X[20],batch)
         caller_sp=h.stack_top-0x2800
         mu.reg_write(SP,caller_sp)
+        output=h.scratch+0x6400
+        guard=b'\xa5'*88
+        if capture_applied:
+            mu.mem_write(output-4,guard)
+            project=h.bias+h.syms['a9clut_apply_still_send']
+            def borrow_output(m,*_):
+                # Only this observation run supplies optional AP output storage.
+                # The shipped gate explicitly passes NULL and restores all args.
+                assert m.reg_read(X[7])==0 and m.reg_read(X[6])==body_source
+                m.reg_write(X[7],output)
+            capture=mu.hook_add(ap.uc.UC_HOOK_CODE,borrow_output,begin=project,end=project)
         h.observe_native_still_send=True
         try: mu.emu_start(h.bias+SEND,h.bias+SEND+4,count=6000)
-        finally: h.observe_native_still_send=False
+        finally:
+            h.observe_native_still_send=False
+            if capture_applied: mu.hook_del(capture)
+        if capture_applied:
+            buf=bytes(mu.mem_read(output-4,len(guard)))
+            assert buf[:4]==guard[:4] and buf[-4:]==guard[-4:]
+            self.applied=None if buf==guard else buf[4:-4]
         assert mu.reg_read(PC)==self.original and mu.reg_read(X[30])==h.bias+SEND+4
         assert tuple(mu.reg_read(r) for r in X[:8])==args and mu.reg_read(SP)==caller_sp
         assert (mu.reg_read(X[19]),mu.reg_read(X[20]))==(body_source,batch)

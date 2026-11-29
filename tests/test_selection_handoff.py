@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import struct
 import tempfile
+import uuid
 
 from test_evf_selected_gamma import scenario_modules
 from test_photo_look_apply import APWithCP, ap, cp
@@ -18,7 +19,8 @@ def run(tmp, components):
     raws = [(ROOT/'build/a7m4-public-looks'/f'filters_fuji_{name}.json').read_bytes()
             for name in FILES]
     assert [hashlib.sha256(raw).hexdigest() for raw in raws] == list(FILES.values())
-    digests = [bytes.fromhex(json.loads(raw)['payload_sha256']) for raw in raws]
+    docs = [json.loads(raw) for raw in raws]
+    digests = [bytes.fromhex(doc['payload_sha256']) for doc in docs]
     host = APWithCP(*a, 0x10000000, dict(zip(('a.json', 'b.json'), raws, strict=True)))
     peer = host.peer = cp.CpUnicornHarness(*c)
     peer.call(peer.syms['a9clut_cp_boot_init'])
@@ -59,8 +61,20 @@ def run(tmp, components):
             host.pause_after_op = op
             mu.emu_start(execute, host.ret_sentinel, timeout=60_000_000)
             assert host.pause_after_op is None and host.rpc_log[-1] == op
-            status, _, active, _ = peer.send_rpc(cp.OP_STATUS, 0x8710)
+            status, bank, active, gen = peer.send_rpc(cp.OP_STATUS, 0x8710)
             assert status == 0 and active == marker
+            if 'a9clut_cp_read_selection' in peer.syms:
+                dest = peer.SCRATCH + 0x7000
+                empty = b'\xa5'*72
+                peer.mu.mem_write(dest,empty)
+                assert peer.call(peer.syms['a9clut_cp_read_selection'],dest) == bool(marker)
+                want = empty
+                if marker:
+                    # The fixture activated slot 0 first, then 1, with no reuse.
+                    i = marker-0xc0
+                    want = struct.pack('<QII32sII16s',gen,bank,100,digests[i],i,
+                                       docs[i]['revision'],uuid.UUID(docs[i]['id']).bytes)
+                assert bytes(peer.mu.mem_read(dest,72)) == want
             ctx = mu.context_save()
             host.stack_top -= 0x20000
             frame(expected)

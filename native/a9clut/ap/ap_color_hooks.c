@@ -183,18 +183,23 @@ static int read_still(const uint8_t *settings, uint32_t source_sequence, a9clut_
     return matched;
 }
 
+static void describe_source(const a9clut_frame_look *look, uint32_t source_sequence,
+                            a9clut_still_source_look *out) {
+    out->generation=look->generation;
+    out->source_sequence=source_sequence;
+    out->direct_st=1u;
+    out->bank=look->bank;
+    out->strength=look->strength;
+    cache_copy(out->content_sha256,look->content_sha256,sizeof(out->content_sha256));
+}
+
 static int still_selection(const void *settings, uint32_t source_sequence,
                            a9clut_still_source_look *out, a9clut_library_source *library) {
     a9clut_frame_look look;
     a9clut_library_source source;
     if (!out || !read_still(settings,source_sequence,&look,library ? &source : NULL) ||
         look.session!=still_session()) return 0;
-    out->generation=look.generation;
-    out->source_sequence=source_sequence;
-    out->direct_st=1u;
-    out->bank=look.bank;
-    out->strength=look.strength;
-    cache_copy(out->content_sha256,look.content_sha256,sizeof(out->content_sha256));
+    describe_source(&look,source_sequence,out);
     if (library) *library=source;
     return 1;
 }
@@ -213,7 +218,8 @@ int a9clut_ap_still_selection(const void *settings, uint32_t source_sequence,
  * argument is zero; settings is the packer's X19. Return without changing
  * anything unless both the native object and its encoded bytes agree. */
 int a9clut_apply_still_send(uint32_t queue, uint8_t *batch, size_t n, uint32_t api,
-                           void *reply, size_t reply_len, const uint8_t *settings) {
+                           void *reply, size_t reply_len, const uint8_t *settings,
+                           a9clut_still_selection *applied) {
     if (queue!=A9CLUT_IPC_MQ_ID || !batch || n!=0xa50u || api || reply || reply_len ||
         !settings || ((uintptr_t)settings&3u)) return 0;
     if (batch[0]!=5 || batch[2]!=0x63 || batch[3]!=0x40 ||
@@ -221,7 +227,9 @@ int a9clut_apply_still_send(uint32_t queue, uint8_t *batch, size_t n, uint32_t a
         word_le(batch+0x220)!=0x40440005u || word_le(batch+0x224)!=0u ||
         batch[0x228]!=word_le(settings+0x678)) return 0;
     a9clut_frame_look look;
-    if (!read_still(settings,word_le(batch+4),&look,NULL)) return 0;
+    a9clut_library_source library;
+    uint32_t sequence=word_le(batch+4);
+    if (!read_still(settings,sequence,&look,applied ? &library : NULL)) return 0;
     int uses_table=word_le(settings+0x728)==1u && (settings[0x82c]&1u);
     uint32_t idx=uses_table ? word_le(settings+0x830) : 0u;
     if (uses_table && idx>21u) return 0;
@@ -238,9 +246,17 @@ int a9clut_apply_still_send(uint32_t queue, uint8_t *batch, size_t n, uint32_t a
         if (batch[byte_at[i]]!=raw || value<lo[i] || value>hi[i]) return 0;
     }
     if (look.session!=still_session()) return 0;
-    return a9clut_project_look(batch,n,A9CLUT_STILL_BATCH,&look,
-                               table ? A9CLUT_CONTRAST_TABLE : A9CLUT_CONTRAST_DIRECT,
-                               word_le(settings+0xf0),word_le(settings+0xf4));
+    if (!a9clut_project_look(batch,n,A9CLUT_STILL_BATCH,&look,
+                             table ? A9CLUT_CONTRAST_TABLE : A9CLUT_CONTRAST_DIRECT,
+                             word_le(settings+0xf0),word_le(settings+0xf4))) return 0;
+    /* Describe the very copy used to format THIS batch, including when its
+     * scalars equal native bytes. A later scope/global lookup can disagree.
+     * Caller owns this result; it is not part of the stock transport. */
+    if (applied) {
+        describe_source(&look,sequence,&applied->table);
+        applied->library=library;
+    }
+    return 1;
 }
 #endif
 #endif

@@ -61,6 +61,12 @@ int a9clut_ap_still_identity(const void *settings, uint32_t source_sequence,
                              a9clut_still_source_look *out);
 int a9clut_ap_still_selection(const void *settings, uint32_t source_sequence,
                               a9clut_still_selection *out);
+/* For one formatter invocation: optional non-aliasing caller storage receives
+ * the exact source used to project the completed packet on success. On a veto
+ * both batch and output remain unchanged. The native sender passes NULL. */
+int a9clut_apply_still_send(uint32_t queue, uint8_t *batch, size_t n, uint32_t api,
+                           void *reply, size_t reply_len, const uint8_t *settings,
+                           a9clut_still_selection *applied);
 /* Qualify before the factory converter collapses native custom slots onto
  * their base style. A converted 0x402f value alone cannot identify direct ST. */
 static inline int a9clut_source_is_direct_st(uint32_t selector, uint32_t base) {
