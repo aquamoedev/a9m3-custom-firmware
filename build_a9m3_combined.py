@@ -318,6 +318,32 @@ def compile_a9csnd_cp() -> tuple[Path, dict[str, int]]:
     return out_elf, read_elf_syms(out_elf, mask_thumb=True)
 
 
+def _stamp_linked_cp(out_elf: Path) -> tuple[Path, dict[str, int]]:
+    syms = read_elf_syms(out_elf, mask_thumb=True)
+    template, _ = _render_cpapp_combined(out_elf, syms)
+    va = syms["a9clut_cp_build_id"]
+    field = va - CP_LOAD_BASE
+    if template[field:field+16] != bytes(16):
+        raise ValueError("CP build-ID field was not empty after linking")
+    build_id = hashlib.sha256(template).digest()[:16]
+    # Only edit this invocation's freshly linked ELF. The packaged program
+    # and the archived replay symbols must include exactly the same ID.
+    with out_elf.open("r+b") as fp:
+        elf = ELFFile(fp)
+        (sym,) = elf.get_section_by_name(".symtab").get_symbol_by_name("a9clut_cp_build_id")
+        section = elf.get_section(sym["st_shndx"])
+        if (section.name != ".text" or sym["st_size"] != 16 or sym["st_value"] != va or
+                not section["sh_addr"] <= va <= section["sh_addr"] + section["sh_size"] - 16):
+            raise ValueError("expected a 16-byte ID field in linked CP code")
+        (off,) = elf.address_offsets(va, 16)
+        fp.seek(off)
+        if fp.read(16) != bytes(16):
+            raise ValueError("linked CP build ID is not blank")
+        fp.seek(off)
+        fp.write(build_id)
+    return out_elf, syms
+
+
 def compile_a9clut_cp() -> tuple[Path, dict[str, int]]:
     """Compile CP C sources & cp_gates.S as Thumb-2 and boot_wrapper.S as ARM32
     (exact parity with test_a9clut_cp_unicorn.py)."""
@@ -369,7 +395,7 @@ def compile_a9clut_cp() -> tuple[Path, dict[str, int]]:
         "-o", str(out_elf),
         *[str(o) for o in objs],
     ], "link a9clut_cp.elf")
-    return out_elf, read_elf_syms(out_elf, mask_thumb=True)
+    return _stamp_linked_cp(out_elf)
 
 
 def encode_arm64_b(src_va: int, dst_va: int, link: bool) -> bytes:
@@ -798,11 +824,10 @@ def patch_appfw_combined(
     }
 
 
-def patch_cpapp_combined(
+def _render_cpapp_combined(
     clut_cp_elf: Path, clut_cp_syms: dict[str, int],
-    out_cp: Path,
     base_cp_bytes: bytes | None = None,
-) -> dict:
+) -> tuple[bytearray, dict]:
     """Patch cpapp-b.bin with a9clut ONLY (a9csnd is AP-only since commit 44aa7a0;
     deprecated a9csnd CP shutter hooks 0x2B7048/0x2B7B78 are strictly excluded!)."""
     stock_cp = base_cp_bytes if base_cp_bytes is not None else STOCK_CPAPP.read_bytes()
@@ -912,9 +937,7 @@ def patch_cpapp_combined(
     if sha_in != STOCK_CPAPP_SHA:
         raise ValueError("CP input is not the ILCE-9M3 4.00 factory component")
     assert len(out) == len(stock_cp)
-    out_cp.parent.mkdir(parents=True, exist_ok=True)
-    out_cp.write_bytes(out)
-    return {
+    return out, {
         "sha256_in": sha_in,
         "sha256_out": hashlib.sha256(out).hexdigest(),
         "bytes_out": len(out),
@@ -929,6 +952,24 @@ def patch_cpapp_combined(
         "factory_gamma_mapper_preserved": True,
         "gates_patched": len(cp_gate_specs) + 2,
     }
+
+
+def patch_cpapp_combined(clut_cp_elf: Path, clut_cp_syms: dict[str, int],
+                         out_cp: Path, base_cp_bytes: bytes | None = None) -> dict:
+    out, info = _render_cpapp_combined(clut_cp_elf, clut_cp_syms, base_cp_bytes)
+    pos = clut_cp_syms["a9clut_cp_build_id"] - CP_LOAD_BASE
+    if not 0 <= pos <= len(out) - 16:
+        raise ValueError("CP build-ID field outside component")
+    normalized = hashlib.sha256(memoryview(out)[:pos])
+    normalized.update(bytes(16))
+    normalized.update(memoryview(out)[pos+16:])
+    build_id = normalized.digest()[:16]
+    if build_id == bytes(16) or out[pos:pos+16] != build_id:
+        raise ValueError("embedded CP build ID does not match normalized component")
+    out_cp.parent.mkdir(parents=True, exist_ok=True)
+    out_cp.write_bytes(out)
+    return {**info, "build_id": build_id.hex(), "build_id_file_offset": pos,
+            "normalized_sha256": normalized.hexdigest()}
 
 
 # Shorter English fallback for banks whose 16-bit word offsets are almost full.

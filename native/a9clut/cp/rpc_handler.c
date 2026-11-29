@@ -2,6 +2,11 @@
 #include "cache_common.h"
 #include <stddef.h>
 
+/* Written by the host packager in our linked read-only section. Source-only
+ * links deliberately have no ID; do not report them as packaged builds. */
+__attribute__((section(".rodata.cp_build_id"), aligned(4)))
+const volatile uint8_t a9clut_cp_build_id[16] = {0};
+
 /* ============================================================================
  * Sony A9M3 (4.00) CP Custom-LUT RPC Handler (MQ 0x90030001, api_id = 0x41F0)
  * Handles serialized chunked upload -> P3 validation -> strength
@@ -96,6 +101,17 @@ int32_t a9clut_cp_rpc_dispatch(const void *msg, uint32_t msg_src) {
     }
 
     switch (req->op) {
+    case A9CLUT_OP_BUILD_ID: {
+        init_reply(&rep, req, A9CLUT_ST_OK);
+        uint8_t *bytes = (uint8_t *)&rep + offsetof(a9clut_rpc_reply, bank);
+        uint8_t nonzero = 0;
+        for (unsigned i = 0; i < sizeof(a9clut_cp_build_id); i++) {
+            bytes[i] = a9clut_cp_build_id[i];
+            nonzero |= bytes[i];
+        }
+        if (!nonzero) rep.status = A9CLUT_ST_NOT_READY;
+        break;
+    }
     case A9CLUT_OP_PING:
     case A9CLUT_OP_STATUS: {
         init_reply(&rep, req, A9CLUT_ST_OK);

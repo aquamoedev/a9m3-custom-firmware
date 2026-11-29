@@ -127,6 +127,7 @@ int32_t a9clut_ap_recover_metadata(p4l_context *ctx);
 /* IPC & Worker API (ap_ipc_worker.c) */
 int32_t a9clut_ap_backend_init(void);
 int32_t a9clut_ap_ipc_ping(uint32_t *out_active_marker);
+int32_t a9clut_ap_read_cp_build_id(uint8_t out[16]);
 int32_t a9clut_ap_ipc_upload(const p4_json_result *res, const p6_settings *st,
                              uint32_t activate, uint32_t *out_bank,
                              uint32_t *out_marker, uint64_t *out_gen);

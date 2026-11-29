@@ -75,7 +75,8 @@ enum a9clut_rpc_op {
     A9CLUT_OP_ABORT       = 7u, /* Abort in-progress upload & p6c_abort() reserved bank */
     A9CLUT_OP_SET_PARAMS  = 8u, /* Reserved; not implemented */
     A9CLUT_OP_STATUS      = 9u, /* Read bank occupancy, refcounts, active marker & generation */
-    A9CLUT_OP_SELECT      = 10u /* Select only if bank, generation, content and strength still match */
+    A9CLUT_OP_SELECT      = 10u, /* Select only if bank, generation, content and strength still match */
+    A9CLUT_OP_BUILD_ID    = 11u /* Read-only: 16 ID bytes at reply +16, no body */
 };
 
 /* RPC status codes (0 = OK) */
@@ -142,5 +143,6 @@ typedef struct __attribute__((packed)) {
 } a9clut_rpc_reply;
 
 _Static_assert(sizeof(a9clut_rpc_reply) == 32, "RPC reply must be 32 bytes");
+_Static_assert(offsetof(a9clut_rpc_reply, bank) == 16, "build-ID reply payload offset");
 
 #endif /* A9CLUT_PROTO_H */

@@ -96,6 +96,26 @@ static int32_t rpc_call(const void *req, size_t req_len, a9clut_rpc_reply *rep, 
 
 /* ---------- Synchronous RPC Primitives ---------- */
 
+/* Explicit worker diagnostic only. No menu, boot or capture callback calls this. */
+__attribute__((retain)) int32_t a9clut_ap_read_cp_build_id(uint8_t out[16]) {
+    if (!out) return A9CLUT_ST_BAD_ARG;
+    a9clut_rpc_req_hdr req = {0};
+    a9clut_rpc_reply rep;
+    req.msg_type = 5;
+    req.op = A9CLUT_OP_BUILD_ID;
+    req.api_id = A9CLUT_IPC_API_ID;
+    req.magic = A9CLUT_RPC_MAGIC;
+    req.seq = next_seq();
+    int32_t rc = rpc_call(&req, sizeof(req), &rep, power_session());
+    if (rc != A9CLUT_ST_OK) return rc;
+    const uint8_t *bytes = (const uint8_t *)&rep + offsetof(a9clut_rpc_reply, bank);
+    uint8_t nonzero = 0;
+    for (unsigned i = 0; i < 16; i++) nonzero |= bytes[i];
+    if (!nonzero) return AP_REPLY_UNCERTAIN;
+    cache_copy(out, bytes, 16);
+    return A9CLUT_ST_OK;
+}
+
 int32_t a9clut_ap_ipc_ping(uint32_t *out_active_marker) {
     a9clut_rpc_req_hdr req;
     a9clut_rpc_reply rep;
