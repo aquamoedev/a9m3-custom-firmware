@@ -76,7 +76,10 @@ enum a9clut_rpc_op {
     A9CLUT_OP_SET_PARAMS  = 8u, /* Reserved; not implemented */
     A9CLUT_OP_STATUS      = 9u, /* Read bank occupancy, refcounts, active marker & generation */
     A9CLUT_OP_SELECT      = 10u, /* Select only if bank, generation, content and strength still match */
-    A9CLUT_OP_BUILD_ID    = 11u /* Read-only: 16 ID bytes at reply +16, no body */
+    A9CLUT_OP_BUILD_ID    = 11u, /* Read-only: 16 ID bytes at reply +16, no body */
+    /* Distinct opcodes: an old CP rejects the request before activation. */
+    A9CLUT_OP_LIBRARY_COMMIT = 12u, /* COMMIT + library source, always activate */
+    A9CLUT_OP_LIBRARY_SELECT = 13u  /* SELECT + library source */
 };
 
 /* RPC status codes (0 = OK) */
@@ -127,6 +130,22 @@ typedef struct __attribute__((packed)) {
     uint32_t expected_crc;  /* CRC-32 of staged envelope */
 } a9clut_rpc_commit_req;
 _Static_assert(sizeof(a9clut_rpc_commit_req) == 56, "commit wire layout");
+
+#define A9CLUT_LIBRARY_SLOTS 16u
+typedef struct {
+    uint32_t slot, revision;
+    uint8_t uuid[16];
+} a9clut_library_source;
+typedef struct {
+    a9clut_rpc_commit_req table;
+    a9clut_library_source source;
+} a9clut_library_commit_req;
+typedef struct {
+    a9clut_rpc_select_req table;
+    a9clut_library_source source;
+} a9clut_library_select_req;
+_Static_assert(sizeof(a9clut_library_commit_req)==80 && sizeof(a9clut_library_select_req)==88,
+               "library activation wire layout");
 
 /* Common 32-byte RPC Reply (sent via CP 0x95AAEA -> 0x504F60 to AP 0x80020002) */
 typedef struct __attribute__((packed)) {

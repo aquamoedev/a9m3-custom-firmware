@@ -305,7 +305,7 @@ class CpUnicornHarness:
         return self.mu.reg_read(A.UC_ARM_REG_R0)
 
     def send_rpc(self, op, seq, arg0=0, arg1=0, arg2=0, arg3=0, payload=b""):
-        declared = 32+len(payload) if op == OP_SELECT else 0
+        declared = 32+len(payload) if op in (OP_SELECT,12,13) else 0
         hdr = struct.pack("<BBHIIIIIII", 5, op, A9CLUT_IPC_API_ID, A9CLUT_RPC_MAGIC, seq, arg0, arg1, arg2, arg3, declared)
         msg_addr = self.SCRATCH + 0x100
         self.mu.mem_write(msg_addr, hdr + payload)

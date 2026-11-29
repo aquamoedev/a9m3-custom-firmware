@@ -39,6 +39,10 @@ R_AARCH64_RELATIVE = 0x403
 A9CLUT_IPC_API_ID = 0x41F0
 A9CLUT_RPC_MAGIC = 0x41394C54
 OP_PING, OP_BEGIN, OP_WRITE, OP_COMMIT, OP_SELECT, OP_OFF, OP_ABORT, OP_STATUS = 1, 2, 3, 4, 10, 6, 7, 9
+OP_LIBRARY_COMMIT, OP_LIBRARY_SELECT = 12, 13
+
+def operation_family(op):
+    return {OP_LIBRARY_COMMIT: OP_COMMIT, OP_LIBRARY_SELECT: OP_SELECT}.get(op, op)
 REQ_BOOT_RESTORE, REQ_PREVIEW, REQ_COMMIT, REQ_OFF, REQ_SCAN, REQ_IMPORT, REQ_DELETE, REQ_QUIESCE = 1, 2, 3, 4, 5, 6, 7, 8
 
 
@@ -385,7 +389,7 @@ class ApUnicornHarness:
             raw = bytes(mu.mem_read(req_p, req_len))
             mt, op, rapi, mag, seq, a0, a1, a2, a3, declared = struct.unpack_from("<BBHIIIIIII", raw, 0)
             assert mt == 5 and rapi == A9CLUT_IPC_API_ID and mag == A9CLUT_RPC_MAGIC
-            self.rpc_log.append(op)
+            self.rpc_log.append(operation_family(op))
             st_code, bank, gen = 0, 0xFFFFFFFF, 0
             if op == OP_PING:
                 pass
@@ -400,7 +404,10 @@ class ApUnicornHarness:
             elif op == OP_WRITE:
                 self.cp_stage[a0:a0 + a1] = raw[32:32 + a1]
                 bank = self._cur_bank
-            elif op == OP_COMMIT:
+            elif op in (OP_COMMIT, OP_LIBRARY_COMMIT):
+                if op == OP_LIBRARY_COMMIT:
+                    assert declared == req_len == 80
+                    assert raw[60:80] == self.cp_stage[28:48]
                 expected_crc = struct.unpack_from("<I", raw, 32 + 20)[0]
                 calc_crc = zlib.crc32(self.cp_stage) & 0xFFFFFFFF
                 assert calc_crc == expected_crc
@@ -410,10 +417,10 @@ class ApUnicornHarness:
                 flags = struct.unpack_from("<H", raw, 32 + 18)[0]
                 if flags & 1:
                     self.cp_active_marker = 0xC0 + bank
-            elif op == OP_SELECT:
+            elif op in (OP_SELECT, OP_LIBRARY_SELECT):
                 want_gen = a2 | (a3 << 32)
-                assert req_len == declared == 64
-                if self.cp_bank_gen.get(a0) == want_gen and self.cp_looks.get(a0) == (raw[32:],a1):
+                assert req_len == declared == (88 if op == OP_LIBRARY_SELECT else 64)
+                if self.cp_bank_gen.get(a0) == want_gen and self.cp_looks.get(a0) == (raw[32:64],a1):
                     bank, gen = a0, want_gen
                     self.cp_active_marker = 0xC0 + bank
                 else:

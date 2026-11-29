@@ -37,7 +37,8 @@ static void init_reply(a9clut_rpc_reply *rep, const a9clut_rpc_req_hdr *req, int
 
 /* Activate a published (bank, gen) as the live active marker, holding a lease
  * throughout and releasing the prior active lease only AFTER the switch. */
-static int32_t activate_bank_locked(uint32_t bank, uint64_t gen, const a9clut_rpc_select_req *want) {
+static int32_t activate_bank_locked(uint32_t bank, uint64_t gen, const a9clut_rpc_select_req *want,
+                                    const a9clut_library_source *source) {
     if (bank >= P6C_BANKS || !gen) return A9CLUT_ST_BAD_ARG;
     p6c_lease new_lease = { 0, 0, 0 };
     int rc = p6c_acquire(&g_a9clut_cp.cache, bank, gen, &new_lease);
@@ -48,6 +49,8 @@ static int32_t activate_bank_locked(uint32_t bank, uint64_t gen, const a9clut_rp
     if (want) {
         const a9clut_bank_payload *bp = g_a9clut_cp.bank_pool[bank];
         if (!bp || bp->strength != want->hdr.arg1 ||
+            (source && (source->revision != g_a9clut_cp.recipe[bank].revision ||
+                !cache_equal(source->uuid, g_a9clut_cp.recipe[bank].uuid, 16u))) ||
             !cache_equal(g_a9clut_cp.published_sha[bank], want->content_sha256, 32u)) {
             (void)p6c_release(&g_a9clut_cp.cache, &new_lease);
             return A9CLUT_ST_STALE;
@@ -55,8 +58,11 @@ static int32_t activate_bank_locked(uint32_t bank, uint64_t gen, const a9clut_rp
     }
 
     p6c_lease old_lease = g_a9clut_cp.active_lease;
+    __atomic_store_n(&g_a9clut_cp.active_library, 0u, __ATOMIC_RELEASE);
     g_a9clut_cp.active_lease  = new_lease;
     __atomic_store_n(&g_a9clut_cp.active_marker, a9clut_bank_to_marker(bank), __ATOMIC_RELEASE);
+    if (source) __atomic_store_n(&g_a9clut_cp.active_library,
+                                 ((source->slot + 1u) << 8) | bank, __ATOMIC_RELEASE);
     __asm__ volatile("dmb sy" ::: "memory");
 
     if (old_lease.held) {
@@ -67,12 +73,30 @@ static int32_t activate_bank_locked(uint32_t bank, uint64_t gen, const a9clut_rp
 
 static void deactivate_active_locked(void) {
     p6c_lease old_lease = g_a9clut_cp.active_lease;
+    __atomic_store_n(&g_a9clut_cp.active_library, 0u, __ATOMIC_RELEASE);
     __atomic_store_n(&g_a9clut_cp.active_marker, 0u, __ATOMIC_RELEASE);
     rpc_zero(&g_a9clut_cp.active_lease, (uint32_t)sizeof(g_a9clut_cp.active_lease));
     __asm__ volatile("dmb sy" ::: "memory");
     if (old_lease.held) {
         (void)p6c_release(&g_a9clut_cp.cache, &old_lease);
     }
+}
+
+/* The single atomic observation fixes BOTH the library slot and the table.
+ * All remaining data is immutable for this CP session: every published bank
+ * retains a reference even after a switch. Never consult the current menu. */
+__attribute__((retain)) int a9clut_cp_read_selection(a9clut_cp_selection *out) {
+    uint32_t tag = __atomic_load_n(&g_a9clut_cp.active_library, __ATOMIC_ACQUIRE);
+    if (!tag || !out) return 0;
+    uint32_t bank = tag & 255u;
+    out->bank = bank;
+    out->generation = g_a9clut_cp.cache.bank[bank].generation;
+    out->strength = g_a9clut_cp.bank_pool[bank]->strength;
+    cache_copy(out->content_sha256, g_a9clut_cp.published_sha[bank], 32u);
+    out->source.slot = (tag >> 8) - 1u;
+    out->source.revision = g_a9clut_cp.recipe[bank].revision;
+    cache_copy(out->source.uuid, g_a9clut_cp.recipe[bank].uuid, 16u);
+    return 1;
 }
 
 static void abort_upload_locked(void) {
@@ -184,6 +208,7 @@ int32_t a9clut_cp_rpc_dispatch(const void *msg, uint32_t msg_src) {
         break;
     }
 
+    case A9CLUT_OP_LIBRARY_COMMIT:
     case A9CLUT_OP_COMMIT: {
         if (!g_a9clut_cp.upload_active || g_a9clut_cp.upload_received != g_a9clut_cp.upload_total) {
             abort_upload_locked();
@@ -191,6 +216,22 @@ int32_t a9clut_cp_rpc_dispatch(const void *msg, uint32_t msg_src) {
             break;
         }
         const a9clut_rpc_commit_req *creq = (const a9clut_rpc_commit_req *)msg;
+        const a9clut_p3_header *header = (const a9clut_p3_header *)g_a9clut_cp.stage_buf;
+        const a9clut_library_source *source = NULL;
+        if (req->op == A9CLUT_OP_LIBRARY_COMMIT) {
+            if (req->reserved != sizeof(a9clut_library_commit_req) || creq->flags != 1u) {
+                abort_upload_locked();
+                init_reply(&rep, req, A9CLUT_ST_BAD_ARG);
+                break;
+            }
+            source = &((const a9clut_library_commit_req *)msg)->source;
+            if (source->slot >= A9CLUT_LIBRARY_SLOTS || !source->revision ||
+                source->revision != header->revision || !cache_equal(source->uuid, header->uuid, 16u)) {
+                abort_upload_locked();
+                init_reply(&rep, req, A9CLUT_ST_BAD_ARG);
+                break;
+            }
+        }
         uint32_t crc = ~cache_crc_update(~0u, g_a9clut_cp.stage_buf, g_a9clut_cp.upload_total);
         if (crc != creq->expected_crc) {
             abort_upload_locked();
@@ -236,6 +277,8 @@ int32_t a9clut_cp_rpc_dispatch(const void *msg, uint32_t msg_src) {
         }
         cache_copy(g_a9clut_cp.published_sha[bank],
                    g_a9clut_cp.stage_buf + offsetof(a9clut_p3_header, content_sha256), 32u);
+        g_a9clut_cp.recipe[bank].revision = header->revision;
+        cache_copy(g_a9clut_cp.recipe[bank].uuid, header->uuid, 16u);
         __asm__ volatile("dmb sy" ::: "memory");
 
         /* The packet carries only a slot number and the ISP may retain grid
@@ -256,7 +299,7 @@ int32_t a9clut_cp_rpc_dispatch(const void *msg, uint32_t msg_src) {
         uint64_t pub_gen = pub.generation;
         int32_t act_rc = A9CLUT_ST_OK;
         if (creq->flags & 1u) {
-            act_rc = activate_bank_locked(bank, pub_gen, NULL);
+            act_rc = activate_bank_locked(bank, pub_gen, NULL, source);
         }
 
         init_reply(&rep, req, act_rc);
@@ -266,15 +309,22 @@ int32_t a9clut_cp_rpc_dispatch(const void *msg, uint32_t msg_src) {
         break;
     }
 
+    case A9CLUT_OP_LIBRARY_SELECT:
     case A9CLUT_OP_SELECT: {
-        if (req->reserved != sizeof(a9clut_rpc_select_req) ||
+        int has_source = req->op == A9CLUT_OP_LIBRARY_SELECT;
+        if (req->reserved != (has_source ? sizeof(a9clut_library_select_req) : sizeof(a9clut_rpc_select_req)) ||
             req->arg1 > 100u || !p6_strength_valid((uint16_t)req->arg1)) {
             init_reply(&rep, req, A9CLUT_ST_BAD_ARG);
             break;
         }
         uint32_t bank = req->arg0;
+        const a9clut_library_source *source = has_source ? &((const a9clut_library_select_req *)msg)->source : NULL;
+        if (source && (source->slot >= A9CLUT_LIBRARY_SLOTS || !source->revision)) {
+            init_reply(&rep, req, A9CLUT_ST_BAD_ARG);
+            break;
+        }
         uint64_t gen  = (uint64_t)req->arg2 | ((uint64_t)req->arg3 << 32);
-        int32_t rc = activate_bank_locked(bank, gen, (const a9clut_rpc_select_req *)msg);
+        int32_t rc = activate_bank_locked(bank, gen, (const a9clut_rpc_select_req *)msg, source);
         init_reply(&rep, req, rc);
         break;
     }

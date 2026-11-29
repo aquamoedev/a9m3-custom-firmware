@@ -51,8 +51,20 @@ def exercise(tmp, directory=None, legacy=False):
             tag=struct.pack('<II16s',slot,doc['revision'],uuid.UUID(doc['id']).bytes)
             assert query('a9clut_ap_still_selection',80)==table+tag
         return table
+    checked = 'a9clut_cp_read_selection' in peer.syms
+    def cp_read(table, doc, slot):
+        if not checked: return
+        dest=peer.SCRATCH+0x7000
+        before=b'\xa5'*72
+        peer.mu.mem_write(dest,before)
+        assert peer.call(peer.syms['a9clut_cp_read_selection'],dest)==(table is not None)
+        actual=bytes(peer.mu.mem_read(dest,72))
+        expected=before if table is None else (table[:8]+table[16:] +
+            struct.pack('<II16s',slot,doc['revision'],uuid.UUID(doc['id']).bytes))
+        assert actual==expected
     def switch():
         records.append(read(first,3))
+        cp_read(records[0],first,3)
         assert host.request(ap.REQ_PREVIEW,1)==0
         assert host.request(ap.REQ_DELETE,0,1<<3)==0
         assert host.request(ap.REQ_SCAN)==0
@@ -60,6 +72,7 @@ def exercise(tmp, directory=None, legacy=False):
         host.rpc_log.clear()
         assert host.request(ap.REQ_PREVIEW,15)==0 and host.rpc_log==[cp.OP_SELECT]
         assert read(first,3)==records[0]
+        cp_read(records[0],first,15)
     assert host.request(ap.REQ_PREVIEW,3)==0
     a_packet=scope.run(DEFAULTS,sequence=SEQ,during=switch)
     b_packet=scope.run(DEFAULTS,sequence=SEQ,during=lambda: records.append(read(first,15)))
@@ -71,6 +84,24 @@ def exercise(tmp, directory=None, legacy=False):
         scope.run(DEFAULTS,sequence=SEQ,during=lambda: read(second,1))
         scope.run(DEFAULTS,sequence=SEQ,hlg=0,apply=False,
                   during=lambda: query('a9clut_ap_still_selection',80,False))
+    if checked:
+        assert host.request(ap.REQ_PREVIEW,15)==0
+        gen,_,_,bank,strength,digest=IDENTITY.unpack(records[0])
+        tag=struct.pack('<II16s',15,first['revision'],uuid.UUID(first['id']).bytes)
+        for bad, status in ((b'',-1),(struct.pack('<I',16)+tag[4:],-1),
+                            (tag[:4]+struct.pack('<I',first['revision']+1)+tag[8:],-3),
+                            (tag[:-1]+bytes([tag[-1]^1]),-3)):
+            assert peer.send_rpc(ap.OP_LIBRARY_SELECT,91,bank,strength,gen & 0xffffffff,
+                                 gen >> 32,digest+bad)[0]==status
+            cp_read(records[0],first,15)
+        # Legacy API explicitly selects a table without a library source.
+        assert peer.send_rpc(cp.OP_SELECT,92,bank,strength,gen & 0xffffffff,
+                             gen >> 32,digest)[0]==0
+        cp_read(None,None,None)
+        assert host.request(ap.REQ_PREVIEW,15)==0
+        cp_read(records[0],first,15)
+        peer.call(peer.syms['a9clut_cp_boot_init'])
+        cp_read(None,None,None)
     print('[PASS] Identical CP bank/generation, digest, AP sequence and factory packet; '+
           ('old observation cannot identify the selected slot' if legacy else
            'each AP scope retains its selected slot, recipe UUID and revision across a switch'))

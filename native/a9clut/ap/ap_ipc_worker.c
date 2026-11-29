@@ -169,23 +169,26 @@ int32_t a9clut_ap_ipc_ping(uint32_t *out_active_marker) {
 }
 
 static int32_t select_in_session(uint32_t bank, uint64_t gen, const uint8_t sha[32],
-                                 uint16_t strength, uint32_t *out_marker, uint32_t session) {
-    a9clut_rpc_select_req req;
+                                 uint16_t strength, uint32_t *out_marker, uint32_t session,
+                                 const a9clut_library_source *library) {
+    a9clut_library_select_req wire = {0};
+    a9clut_rpc_select_req *reqp = &wire.table;
+    size_t size = library ? sizeof(wire) : sizeof(*reqp);
     a9clut_rpc_reply rep;
-    ap_zero(&req, sizeof(req));
-    req.hdr.msg_type = 5u;
-    req.hdr.op       = A9CLUT_OP_SELECT;
-    req.hdr.api_id   = A9CLUT_IPC_API_ID;
-    req.hdr.magic    = A9CLUT_RPC_MAGIC;
-    req.hdr.seq      = next_seq();
-    req.hdr.arg0     = bank;
-    req.hdr.arg1     = strength;
-    req.hdr.arg2     = (uint32_t)gen;
-    req.hdr.arg3     = (uint32_t)(gen >> 32);
-    req.hdr.reserved = sizeof(req);
-    cache_copy(req.content_sha256, sha, sizeof(req.content_sha256));
+    reqp->hdr.msg_type = 5u;
+    reqp->hdr.op       = library ? A9CLUT_OP_LIBRARY_SELECT : A9CLUT_OP_SELECT;
+    reqp->hdr.api_id   = A9CLUT_IPC_API_ID;
+    reqp->hdr.magic    = A9CLUT_RPC_MAGIC;
+    reqp->hdr.seq      = next_seq();
+    reqp->hdr.arg0     = bank;
+    reqp->hdr.arg1     = strength;
+    reqp->hdr.arg2     = (uint32_t)gen;
+    reqp->hdr.arg3     = (uint32_t)(gen >> 32);
+    reqp->hdr.reserved = size;
+    cache_copy(reqp->content_sha256, sha, sizeof(reqp->content_sha256));
+    if (library) wire.source = *library;
 
-    int32_t rc = selection_rpc(&req.hdr, sizeof(req), &rep, session);
+    int32_t rc = selection_rpc(&wire.table.hdr, size, &rep, session);
     if (rc == A9CLUT_ST_OK && (bank >= A9CLUT_MAX_BANKS || !gen || rep.bank != bank ||
         rep.style_marker != a9clut_bank_to_marker(bank) || rep.gen_lo != (uint32_t)gen ||
         rep.gen_hi != (uint32_t)(gen >> 32))) return AP_REPLY_UNCERTAIN;
@@ -235,7 +238,8 @@ static uint32_t find_cp_cache(const uint8_t sha[32], uint16_t strength, uint32_t
 
 static int32_t upload_in_session(const p4_json_result *res, const p6_settings *st,
                                  uint32_t activate, uint32_t *out_bank,
-                                 uint32_t *out_marker, uint64_t *out_gen, uint32_t session) {
+                                 uint32_t *out_marker, uint64_t *out_gen, uint32_t session,
+                                 const a9clut_library_source *library) {
     if (!res || !st || res->envelope_bytes < A9CLUT_P3_BASE_BYTES ||
         res->envelope_bytes > A9CLUT_P3_FULL_BYTES) {
         return A9CLUT_ST_BAD_ARG;
@@ -248,7 +252,7 @@ static int32_t upload_in_session(const p4_json_result *res, const p6_settings *s
         if (bank < A9CLUT_MAX_BANKS) {
             uint64_t gen = resident[bank].generation;
             uint32_t mk = 0;
-            int32_t src = select_in_session(bank, gen, res->content_sha256, st->strength, &mk, session);
+            int32_t src = select_in_session(bank, gen, res->content_sha256, st->strength, &mk, session, library);
             if (session != power_session()) return A9CLUT_ST_NOT_READY;
             if (src == A9CLUT_ST_OK) {
                 if (out_bank)   *out_bank   = bank;
@@ -301,19 +305,21 @@ static int32_t upload_in_session(const p4_json_result *res, const p6_settings *s
     }
 
     /* 3. COMMIT the tables. Keep the reserved wire bytes zero. */
-    a9clut_rpc_commit_req creq;
-    ap_zero(&creq, sizeof(creq));
-    creq.hdr.msg_type = 5u;
-    creq.hdr.op       = A9CLUT_OP_COMMIT;
-    creq.hdr.api_id   = A9CLUT_IPC_API_ID;
-    creq.hdr.magic    = A9CLUT_RPC_MAGIC;
-    creq.hdr.seq      = next_seq();
-    creq.strength     = st->strength;
-    creq.flags        = activate ? 1u : 0u;
-    creq.expected_crc = ~cache_crc_update(~0u, res->envelope, res->envelope_bytes);
+    a9clut_library_commit_req wire = {0};
+    a9clut_rpc_commit_req *creq = &wire.table;
+    size_t size = library ? sizeof(wire) : sizeof(*creq);
+    creq->hdr.msg_type = 5u;
+    creq->hdr.op       = library ? A9CLUT_OP_LIBRARY_COMMIT : A9CLUT_OP_COMMIT;
+    creq->hdr.api_id   = A9CLUT_IPC_API_ID;
+    creq->hdr.magic    = A9CLUT_RPC_MAGIC;
+    creq->hdr.seq      = next_seq();
+    if (library) { wire.source = *library; creq->hdr.reserved = size; }
+    creq->strength     = st->strength;
+    creq->flags        = activate ? 1u : 0u;
+    creq->expected_crc = ~cache_crc_update(~0u, res->envelope, res->envelope_bytes);
 
-    rc = activate ? selection_rpc(&creq.hdr, sizeof(creq), &rep, session)
-                  : rpc_call(&creq, sizeof(creq), &rep, session);
+    rc = activate ? selection_rpc(&creq->hdr, size, &rep, session)
+                  : rpc_call(&wire, size, &rep, session);
     if (rc != A9CLUT_ST_OK) return rc;
 
     uint64_t gen = (uint64_t)rep.gen_lo | ((uint64_t)rep.gen_hi << 32);
@@ -323,7 +329,7 @@ static int32_t upload_in_session(const p4_json_result *res, const p6_settings *s
     resident[rep.bank].session = session;
     cache_copy(resident[rep.bank].content_sha256,
                res->envelope + offsetof(a9clut_p3_header, content_sha256), 32u);
-    resident[rep.bank].strength = creq.strength;
+    resident[rep.bank].strength = st->strength;
     resident[rep.bank].generation = gen;
 
     if (out_bank)   *out_bank   = rep.bank;
@@ -335,7 +341,7 @@ static int32_t upload_in_session(const p4_json_result *res, const p6_settings *s
 int32_t a9clut_ap_ipc_upload(const p4_json_result *res, const p6_settings *st,
                              uint32_t activate, uint32_t *out_bank,
                              uint32_t *out_marker, uint64_t *out_gen) {
-    return upload_in_session(res, st, activate, out_bank, out_marker, out_gen, power_session());
+    return upload_in_session(res, st, activate, out_bank, out_marker, out_gen, power_session(), NULL);
 }
 
 #endif
@@ -587,7 +593,10 @@ static int32_t apply_slot(uint32_t slot, const p6_settings *st, int is_commit, u
 
     uint32_t bank = 0, marker = 0;
     uint64_t gen = 0;
-    int32_t irc = upload_in_session(compiled, &eff_st, 1u, &bank, &marker, &gen, session);
+    _Static_assert(P4L_SLOTS == A9CLUT_LIBRARY_SLOTS, "AP/CP library slots");
+    a9clut_library_source library={slot,compiled->revision,{0}};
+    cache_copy(library.uuid,compiled->uuid,sizeof(library.uuid));
+    int32_t irc = upload_in_session(compiled, &eff_st, 1u, &bank, &marker, &gen, session, &library);
     if (irc != A9CLUT_ST_OK) {
         if (irc == AP_REPLY_UNCERTAIN)
             __atomic_store_n(&g_a9clut_ap.cp_synced, 0u, __ATOMIC_RELEASE);
@@ -604,8 +613,6 @@ static int32_t apply_slot(uint32_t slot, const p6_settings *st, int is_commit, u
     }
     int16_t eff_adj[8];
     a9clut_still_adj(defs, &eff_st, eff_adj);
-    a9clut_library_source library={slot,compiled->revision,{0}};
-    cache_copy(library.uuid,compiled->uuid,sizeof(library.uuid));
     clut_free(compiled);
 
     /* The CP already confirmed this activation. Track it even when updating

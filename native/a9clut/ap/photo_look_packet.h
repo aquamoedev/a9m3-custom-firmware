@@ -34,10 +34,6 @@ typedef struct {
 } a9clut_still_source_look;
 /* Library selection, distinct from the deduplicated CP table identity. */
 typedef struct {
-    uint32_t slot, revision;
-    uint8_t uuid[16];
-} a9clut_library_source;
-typedef struct {
     a9clut_still_source_look table;
     a9clut_library_source library;
 } a9clut_still_selection;

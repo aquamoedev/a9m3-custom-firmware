@@ -28,10 +28,22 @@ typedef struct {
     uint8_t            stage_buf[A9CLUT_P3_FULL_BYTES];
     uint8_t            published_sha[P6C_BANKS][32];
     a9evf_history      evf;
+    struct { uint32_t revision; uint8_t uuid[16]; } recipe[P6C_BANKS];
+    uint32_t           active_library; /* 0 unknown; otherwise (slot+1)<<8 | bank */
 
 } a9clut_cp_state;
 
 extern a9clut_cp_state g_a9clut_cp;
+typedef struct {
+    uint64_t generation;
+    uint32_t bank, strength;
+    uint8_t content_sha256[32];
+    a9clut_library_source source;
+} a9clut_cp_selection;
+_Static_assert(sizeof(a9clut_cp_selection)==72 && offsetof(a9clut_cp_selection,source)==48,
+               "CP library selection");
+/* CP-local observation only. No exposure or direct-ST qualification implied. */
+int a9clut_cp_read_selection(a9clut_cp_selection *out);
 /* Read-only link input. NULL until both ILCE-9M3 default branches are known. */
 extern const a9clut_st_baseline *const a9clut_cp_fixed_st;
 
