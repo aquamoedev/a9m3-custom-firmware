@@ -47,7 +47,7 @@ int a9photo_ordinary_creation_begin(a9photo_creation *c, uint32_t sp,
                                     uint32_t lr, uint32_t task) {
     if (!c) return 0;
     c->phase = 0;
-    c->look.direct_st = 0;
+    c->look.snapshot_kind = 0;
     if (!sp || (sp & 7u) || sp > UINT32_MAX - ALLOC_FRAME ||
         lr != ORDINARY_RETURN || !task || (task & 3u)) return 0;
     c->outer_sp = sp + ALLOC_FRAME;
@@ -67,7 +67,8 @@ int a9photo_ordinary_snapshot_observed(a9photo_creation *c,
     c->request_id = s->r0;
     c->snapshot_id = s->r3;
     c->phase = CREATION_COMPARED;
-    if (s->r0 == s->r3 && look && look->snapshot_id == s->r3 && look->direct_st == 1u)
+    if (s->r0 == s->r3 && look && look->snapshot_id == s->r3 &&
+        look->snapshot_kind == A9PHOTO_CAPTURE_ST)
         c->look = *look;
     return s->r0 == s->r3;
 }
@@ -93,7 +94,7 @@ uint32_t a9photo_ordinary_image_acquired(a9photo_book *b, a9photo_creation *c,
     if (!c || !c->phase || sp != c->outer_sp) return 0;
     int matched = c->phase == CREATION_COMPARED &&
                   c->task == task && c->request_id == c->snapshot_id &&
-                  c->look.direct_st == 1u &&
+                  c->look.snapshot_kind == A9PHOTO_CAPTURE_ST &&
                   c->look.snapshot_id == c->snapshot_id;
     c->phase = 0;
     if (!matched || !b || !image || (image & 3u) || image_task != task ||

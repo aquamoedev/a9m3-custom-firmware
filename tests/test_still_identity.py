@@ -17,7 +17,8 @@ from factory_capture_publication import FactoryCapturePublication, SOURCE, PAYLO
 from factory_still_batch_receive import SETTINGS
 from still_send_scope import OrdinarySend, SEND
 from test_evf_selected_gamma import component_modules
-from test_photo_task_binding import APWithCP, CapturePoolReplay, DESC, FILES, ROOT, ap, cp
+from test_photo_task_binding import (APWithCP, CP_CAPTURE_ST, CapturePoolReplay, DESC, FILES,
+                                    ROOT, SnapshotLook, ap, cp)
 
 
 IDENTITY = struct.Struct('<Q4I32s')  # AP source sequence; NOT a CP capture ID
@@ -126,9 +127,11 @@ def exercise(tmp, directory=None):
     # This mapping is supplied by the fixture, not by a production handoff.
     # AP produced both sends with the SAME source sequence. CP's request IDs
     # are independent. Bind in reverse to reject any implicit FIFO mapping.
-    for i,capture_id in ((1,0x019a),(0,0xff210000)):
+    # One CP number coincides with both AP numbers. A raw record for A must
+    # not be accepted for B just because both use this integer.
+    for i,capture_id in ((1,SEQ),(0,0xff210000)):
         source_record = received[i]
-        assert struct.unpack_from('<I',source_record,8) == (SEQ,) and SEQ != capture_id
+        assert struct.unpack_from('<I',source_record,8) == (SEQ,)
         task = pool.take_native()
         publisher.stage(rx[i].settings_payload)
         production = publisher.publish(capture_id)
@@ -139,15 +142,17 @@ def exercise(tmp, directory=None):
         pool.mu.mem_write(pool.site,struct.pack('<8I',*site))
         # Submitting the AP record as though its source ID were the capture
         # ID must not qualify this CP creation even with a valid SHA and bank.
-        pool.mu.mem_write(pool.identity,source_record)
+        pool.mu.mem_write(pool.identity,received[1-i])
         assert pool.creation_event('snapshot_observed',pool.site,pool.identity)
-        assert not pool.acquired(task,pool.image(task))
+        assert not pool.acquired(task,pool.image(task)), 'CP accepted an AP record for the other look'
         # Begin a fresh fixture creation; acquisition consumes a comparison.
         assert pool.begin(take)
-        associated = bytearray(source_record)
-        struct.pack_into('<I',associated,8,snap.capture_id)
-        assert associated[:8] == source_record[:8] and associated[12:] == source_record[12:]
-        pool.mu.mem_write(pool.identity,bytes(associated))
+        # The external association is still supplied here. Decode the AP
+        # result and explicitly construct the CP provider's distinct type.
+        generation,ap_seq,direct,bank,strength,sha = IDENTITY.unpack(source_record)
+        assert ap_seq == SEQ and direct == 1
+        associated = SnapshotLook(generation,snap.capture_id,CP_CAPTURE_ST,bank,strength,sha)
+        pool.mu.mem_write(pool.identity,associated.encode())
         assert pool.creation_event('snapshot_observed',pool.site,pool.identity)
         ticket = pool.acquired(task,pool.image(task))
         assert ticket and pool.call('bind_st',ticket,task)
@@ -167,7 +172,8 @@ def exercise(tmp, directory=None):
     for ticket,task in owners.values():
         pool.release_native(task,registered=True)
         assert not pool.call('lookup',ticket,task+DESC)
-    print('[PASS] AP identity survives identical ordinary packets. CP rejects the AP source ID; '
+    print('[PASS] AP identity survives identical ordinary packets. CP rejects the other look\'s '
+          'AP record even when both IDs coincide; '
           'two independently identified fixture captures retain matching ACROS / Velvia tables.')
 
 

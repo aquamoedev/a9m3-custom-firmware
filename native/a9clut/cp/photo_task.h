@@ -1,6 +1,7 @@
 #ifndef A9CLUT_PHOTO_TASK_H
 #define A9CLUT_PHOTO_TASK_H
 #include "p6_blend.h"
+#include <stddef.h>
 
 /* ImageParam_Capture and Share draw from one dynamic pool. A ticket denotes
  * one occupation in this CP session, not an exposure or the task's sequence. */
@@ -13,13 +14,17 @@ typedef struct {
 /* A trusted provider must attach this identity to the exact native settings
  * snapshot being compared, before the task observer runs. No production
  * provider exists. Neither an equal sequence nor a valid bank alone proves
- * provenance. NULL means no custom look (including Off). */
+ * provenance. The domain tag rejects an accidental AP source record (whose
+ * word here is always 1). It does not establish the association. NULL means
+ * no custom look (including Off). This structure is never sent over IPC. */
+#define A9PHOTO_CAPTURE_ST UINT32_C(0x43505354)
 typedef struct {
     uint64_t generation;
-    uint32_t snapshot_id, direct_st, bank, strength;
+    uint32_t snapshot_id, snapshot_kind, bank, strength;
     uint8_t content_sha256[32];
 } a9photo_snapshot_look;
-_Static_assert(sizeof(a9photo_snapshot_look) == 56, "snapshot look layout");
+_Static_assert(offsetof(a9photo_snapshot_look, snapshot_kind) == 12 &&
+               sizeof(a9photo_snapshot_look) == 56, "snapshot look layout");
 
 /* Private to one live ordinary creation frame. Never share between frames,
  * save after unwind, or reuse without begin (which also clears on failure). */

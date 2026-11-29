@@ -22,6 +22,7 @@ from test_photo_look_apply import APWithCP, ap, cp
 ROOT = Path(__file__).resolve().parents[1]
 STRIDE, DESC = 0x6900, 0x343c
 POOL = 0x013bf54c
+CP_CAPTURE_ST = 0x43505354
 FILES = {
     'acros': 'ffd83376abc31fcbe1d67241064db69af0f36e631ea81e4b0dd3ea6c5eda3dff',
     'velvia': '1622a5110557acfd83de60d9069f23c1b412e4173491622af7ab7be56b272baa',
@@ -32,14 +33,14 @@ FILES = {
 class SnapshotLook:
     generation: int
     sequence: int
-    direct_st: int
+    snapshot_kind: int
     bank: int
     strength: int
     sha: bytes
 
     def encode(self):
         return struct.pack('<Q4I32s', self.generation, self.sequence,
-                           self.direct_st, self.bank, self.strength, self.sha)
+                           self.snapshot_kind, self.bank, self.strength, self.sha)
 
 
 class CapturePoolReplay:
@@ -290,7 +291,7 @@ def main():
             # snapshot, never when the Image is delivered.
             status, bank, marker, generation = peer.send_rpc(cp.OP_STATUS, 0x8100 + slot)
             assert status == 0 and marker == 0xC0 + bank and generation
-            return SnapshotLook(generation, sequence, 1, bank, 100,
+            return SnapshotLook(generation, sequence, CP_CAPTURE_ST, bank, 100,
                                 bytes.fromhex(docs[slot]['payload_sha256']))
         def matrix(ticket, task, look, diagonal, group):
             ctx, out = book+0x1400, book+0x1500
@@ -434,8 +435,9 @@ def main():
         assert not pool.acquired(ta, off_image)
         for wrong in (
             None,
-            replace(look_b, direct_st=0),
-            replace(look_b, direct_st=2),
+            replace(look_b, snapshot_kind=0),
+            replace(look_b, snapshot_kind=1),  # the AP source kind is not a CP capture
+            replace(look_b, snapshot_kind=2),
             replace(look_b, sequence=look_b.sequence + 1),
             replace(look_b, bank=63),
             replace(look_b, generation=0),
