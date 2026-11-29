@@ -25,12 +25,13 @@ def exercise(tmp):
     for r in params:
         w,meta=factory.rebuild(active_bank=0,params_snapshot=params[r])
         assert w.direct_y==w.y and (meta.main_row,meta.column,meta.reference_row)==(r,6,r)
-        stock[r]=(list(w.y),list(w.divisions))
+        stock[r]=(list(w.y),list(w.divisions),list(struct.unpack_from('<II',w.raw,4+0x46c)))
     assert stock[0]!=stock[10]
     traces={}
-    for fixed,(ys,div) in stock.items():
+    for fixed,(ys,div,bounds) in stock.items():
         data=synthetic_data(original)
         data.update(live_gamma_y=ys,live_divisions=div)
+        data['gamma_input_bounds'][7]=bounds
         src=tmp/f'trial_{fixed}.c'
         src.write_text('#include "cp_engine.h"\nstatic const a9clut_st_baseline b={'+
                        ','.join('.'+k+'='+initializer(v) for k,v in data.items())+

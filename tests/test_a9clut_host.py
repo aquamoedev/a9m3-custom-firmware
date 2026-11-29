@@ -149,6 +149,7 @@ class StBaseline(ctypes.Structure):
         ("live_gamma_y", ctypes.c_uint32 * 129),
         ("photo_divisions", (ctypes.c_uint8 * 12) * 7),
         ("live_divisions", ctypes.c_uint8 * 12),
+        ("gamma_input_bounds", (ctypes.c_uint32 * 2) * 8),
     ]
 
 class P6cBank(ctypes.Structure):
@@ -756,6 +757,8 @@ def test_p6_blend(lib, env1):
         for c in range(7):
             base.photo_gamma_y[c][i] = i * (910 + c)
         base.live_gamma_y[i] = i * 870
+    for c, y in enumerate([*base.photo_gamma_y, base.live_gamma_y]):
+        base.gamma_input_bounds[c][:] = (y[-1], 0)
     for key in ("cc1", "blk13"):
         for branch, value in (("photo", 113), ("live", -73)):
             a = getattr(base, f"{branch}_{key}")
@@ -828,6 +831,15 @@ def test_p6_blend(lib, env1):
     assert lib.a9clut_materialize_bank(env, len(env), ctypes.byref(base), 50, ctypes.byref(bank100)) == -1
     assert bytes(bank100) == sentinel
     base.live_gamma_y[128] = last
+    for c in range(8):
+        for index in (0, 1):
+            base.gamma_input_bounds[c][index] += 1
+            for strength in (10, 90):
+                assert lib.a9clut_materialize_bank(env, len(env), ctypes.byref(base), strength, ctypes.byref(bank100)) == -8
+                assert bytes(bank100) == sentinel
+            assert lib.a9clut_materialize_bank(env, len(env), ctypes.byref(base), 100, ctypes.byref(bank100)) == 0
+            assert bytes(bank100) == sentinel
+            base.gamma_input_bounds[c][index] -= 1
     # Separate native numeric domains: an unchanged legal -32768 CC1 base
     # must remain -32768 at every strength; matrix terms may not use it.
     extreme = make_valid_look(with_grid=True)

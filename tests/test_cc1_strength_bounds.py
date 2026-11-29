@@ -84,6 +84,7 @@ class CC1StrengthBounds(unittest.TestCase):
                 start = off + GAMMA_OFF + 572*c
                 y = struct.unpack_from("<129I", env, start)
                 div = env[start + 516:start + 528]
+                base.gamma_input_bounds[c if branch == "photo" else 7][:] = struct.unpack_from("<II", env, start + 0x220)
                 if branch == "photo":
                     ys[c][:], divisions[c][:] = y, div
                 else:

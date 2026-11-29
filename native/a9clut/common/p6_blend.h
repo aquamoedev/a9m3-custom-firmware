@@ -41,6 +41,8 @@ typedef struct {
     uint32_t live_gamma_y[129];
     uint8_t  photo_divisions[7][12];
     uint8_t  live_divisions[12];
+    /* Independent stock words +0x220/+0x224; seven photo columns then live. */
+    uint32_t gamma_input_bounds[8][2];
 } a9clut_st_baseline;
 
 /* Validate a P3 envelope (magic, ABI, lengths, header & payload CRCs). Returns 0 on OK. */

@@ -278,6 +278,12 @@ int32_t a9clut_materialize_bank(const uint8_t *env, uint32_t env_bytes,
             if (y[0] || !y[128]) return A9CLUT_ST_BAD_ARG;
             for (unsigned i = 1; i < 129; ++i)
                 if (y[i] < y[i-1] || y[i] > 0x3ffffu) return A9CLUT_ST_BAD_ARG;
+            /* The A7 derived record synchronizes +0x220 with its last Y
+             * and preserves the author's +0x224. Do not silently replace
+             * a stock contrast/effect input bound with a different value. */
+            if (base->gamma_input_bounds[c][0] != y[128] ||
+                base->gamma_input_bounds[c][1] != look_gamma_word(src + 0x224))
+                return A9CLUT_ST_NOT_READY;
         }
     }
 

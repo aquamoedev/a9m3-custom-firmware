@@ -102,6 +102,10 @@ class GammaWork:
     def y(self):
         return struct.unpack_from("<129I", self.raw, 4 + Y)
 
+    @property
+    def gamma_control(self):
+        return struct.unpack_from("<I", self.raw, 4 + 0x46C)[0]
+
 
 @dataclass(frozen=True)
 class GammaCompanion:
@@ -309,6 +313,7 @@ def _check_direct(work, companion, record):
     record = record_bytes(record)
     divisions = tuple(record[Y_SIZE:Y_SIZE + 12])
     assert work.y == work.direct_y == struct.unpack_from("<129I", record)
+    assert work.gamma_control == struct.unpack_from("<I", record, 0x220)[0]
     assert work.divisions == divisions and work.x == _expected_x(divisions)
     assert not work.late_override
     assert (companion.main_row, companion.column, companion.reference_row) == (0, 6, 0)
@@ -323,6 +328,24 @@ def main():
     stock_work, stock_companion = replay.rebuild()
     _check_direct(stock_work, stock_companion, stock)
     print("PASS: stock row 0/6; native X, divisions, Y and companion fields")
+
+    # Real stock records known to have independent Y[128] and control
+    # values. Substitute at a recorded lookup in RAM; this does not mean
+    # that direct ST selects any of these rows.
+    for row in (42, 43, 44):
+        slot = TABLE - BASE + 28 * row + 4 * 6
+        offset = struct.unpack_from("<I", replay.stock, slot)[0] - BASE
+        assert 0 <= offset <= len(replay.stock) - RECORD_SIZE
+        alternate = replay.stock[offset:offset + RECORD_SIZE]
+        assert (struct.unpack_from("<I", alternate, 512)[0],
+                struct.unpack_from("<I", alternate, 0x220)[0]) == (122759, 122808)
+        for phase in (1, 2):
+            out, _ = replay.rebuild(record_resolver=lambda n, _w, _r:
+                                    alternate if n == phase else None)
+            expected = alternate if phase == 1 else stock
+            assert out.y == struct.unpack_from("<129I", expected)
+            assert out.gamma_control == struct.unpack_from("<I", expected, 0x220)[0]
+    print("PASS: rows 42..44 as substitute inputs: the first lookup supplies both distinct words")
     records = []
     for bank, name in enumerate(("acros", "velvia")):
         path = ROOT / "build/a7m4-public-looks" / f"filters_fuji_{name}.json"

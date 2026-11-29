@@ -59,6 +59,7 @@ def synthetic_data(doc):
         data[branch+'_cc1'] = cc1; data[branch+'_blk13'] = matrix
         data[branch+'_gamma_y'] = ys if branch == 'photo' else ys[0]
         data[branch+'_divisions'] = div if branch == 'photo' else div[0]
+    data['gamma_input_bounds'] = [[y[-1], 0] for y in [*data['photo_gamma_y'], data['live_gamma_y']]]
     return data
 
 
@@ -84,7 +85,8 @@ def candidate_data():
     live = curves[10,6]
     return dict(photo_cc1=cc,live_cc1=cc,photo_blk13=mat,live_blk13=mat,
                 photo_gamma_y=[r['y'] for r in photo],live_gamma_y=live['y'],
-                photo_divisions=[r['divisions'] for r in photo],live_divisions=live['divisions'])
+                photo_divisions=[r['divisions'] for r in photo],live_divisions=live['divisions'],
+                gamma_input_bounds=[r['input_bounds_220_224'] for r in [*photo, live]])
 
 
 def cross_grid_data(doc):
@@ -97,6 +99,7 @@ def cross_grid_data(doc):
     d[0], d[11] = d[11], d[0]
     # Full-scale rise over the final native interval; last X is 65535.
     data['live_gamma_y'] = [0]*128 + [262143]
+    data['gamma_input_bounds'][7] = [262143, 0]
     return data
 
 
