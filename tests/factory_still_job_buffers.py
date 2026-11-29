@@ -1,7 +1,7 @@
 """A9M3 4.00 CP: separate native observations on one ordinary task layout.
 
-The fixture supplies task/resource bindings, an active CAM_DEV request context
-and the virtual lookup result. No queue or ISP is simulated. A parameter write
+The fixture supplies task/resource bindings and the CAM_DEV virtual method's
+return value for the post-start log. No device start or ISP is simulated. A parameter write
 destination and an encoder input observed here are not an end-to-end binding.
 """
 
@@ -93,9 +93,9 @@ class Replay:
         self.run(0xB78B70, 0xB78B82, r10=context)
         return self.reg("r6")
 
-    def start_record(self):
-        # Ordinary non-LR branch. Stop before each function that would consult
-        # a live registry or enqueue work.
+    def start_log(self):
+        # Skip device lookup and the actual start virtual call. The next
+        # function conditionally logs the return value; it does not start ISP.
         self.run(0x4DB422, 0x4CAD28, r4=TASK, sp=STACK, r7=STACK + 0x100)
         cam, caller = self.reg("r1"), self.reg("r2")
         self.run(0x4CAD58, 0x7D008C, r4=cam)
@@ -105,9 +105,9 @@ class Replay:
         self.vm.mem_write(self.reg("r0"), bytes([1]))
         self.run(0x7D1890, 0x7D12D0)
         assert self.reg("r2") == 12
-        request = self.words(self.reg("r1"), 3)
-        opcode, queue_argument = self.words(self.reg("sp"), 2)
-        return cam, caller, opcode, queue_argument, request
+        log_words = self.words(self.reg("r1"), 3)
+        opcode, log_argument = self.words(self.reg("sp"), 2)
+        return cam, caller, opcode, log_argument, log_words
 
     def main_yc(self):
         self.run(0x4DC32C, 0x4DC332, r4=TASK)
@@ -132,12 +132,12 @@ def replay(path):
     def observe(main, y, c):
         vm.put(TASK + 0x5BF4, main)
         vm.put(main + 0x18, y, c)
-        bank, record, yc = vm.parameter_target(), vm.start_record(), vm.main_yc()
+        bank, record, yc = vm.parameter_target(), vm.start_log(), vm.main_yc()
         assert bank == BANK0
         assert record == (CAM, CALLER, 0x011FDA51, 0, (0x20, HANDLE, LOOKUP)), record
         assert yc == (main, y, c)
         print(f"task={TASK:#x} parameter_target={bank:#x} "
-              f"start_words={tuple(hex(word) for word in record[-1])} "
+              f"start_log_words={tuple(hex(word) for word in record[-1])} "
               f"main_desc={yc[0]:#x} Y={yc[1]:#x} C={yc[2]:#x}")
 
     observe(MAIN0, 0x05000000, 0x05010000)
