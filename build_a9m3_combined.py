@@ -355,6 +355,7 @@ def compile_a9clut_cp() -> tuple[Path, dict[str, int]]:
         CLUT_DIR / "common" / "p6_blend.c",
         CLUT_DIR / "cp" / "color_engine.c",
         CLUT_DIR / "cp" / "evf_gamma.c",
+        CLUT_DIR / "cp" / "evf_grid.c",
         CLUT_DIR / "cp" / "evf_direct.c",
         CLUT_DIR / "cp" / "rpc_handler.c",
         CLUT_DIR / "cp" / "st_reference.c",

@@ -62,6 +62,7 @@ def build_cp_elf(tmpdir: Path, *, st_source: Path | None = None, photo_tasks=Fal
     for src in [
         CP_DIR / "color_engine.c",
         CP_DIR / "evf_gamma.c",
+        CP_DIR / "evf_grid.c",
         CP_DIR / "evf_direct.c",
         CP_DIR / "rpc_handler.c",
         *([CP_DIR / "photo_task.c"] if photo_tasks else []),

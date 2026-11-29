@@ -116,7 +116,7 @@ def expected_gamma(curve, reference_y, reference_div, strength):
     return result
 
 
-def exercise(raw, data, *, observe_bank=None):
+def exercise(raw, data, *, observe_bank=None, inspect_resident=None):
     doc = json.loads(raw)
     branches = doc['parameters']
     with tempfile.TemporaryDirectory() as td:
@@ -154,6 +154,8 @@ def exercise(raw, data, *, observe_bank=None):
             table = peer.syms['a9clut_gamma_table'] + row*28
             first, = struct.unpack('<I',peer.mu.mem_read(table,4))
             payload = Bank.from_buffer_copy(peer.mu.mem_read(first-Bank.photo_gamma.offset,ctypes.sizeof(Bank)))
+            if inspect_resident is not None:
+                inspect_resident(peer, first-Bank.photo_gamma.offset, marker, strength)
             if observe_bank is not None:
                 observe_bank(strength, payload, branches['photo'])
             assert payload.strength == strength and bool(payload.has_grid) == (branches['grid']['mode'] == 'custom')
