@@ -60,7 +60,8 @@ class PhotoGammaRequest:
         if pc == DIAGNOSTIC:
             lr = vm.reg_read(arm.UC_ARM_REG_LR)
             assert lr in (0x482F91, 0x482FBF)
-            self.logs.append(lr)
+            self.logs.append((lr, *(vm.reg_read(r) for r in (arm.UC_ARM_REG_R0, arm.UC_ARM_REG_R1,
+                                                             arm.UC_ARM_REG_R2, arm.UC_ARM_REG_R3))))
             vm.reg_write(arm.UC_ARM_REG_R0, 0xdeadbeef)
             vm.reg_write(arm.UC_ARM_REG_PC, lr)
         elif pc == 0x482C20:
@@ -114,7 +115,7 @@ class PhotoGammaRequest:
         assert self.trace == [("selector-r1", selector), ("lookup-r6", record), ("direct", 1)]
         assert self.mu.mem_read(WORK + 0x25C, 129 * 4) == self.mu.mem_read(record, 129 * 4)
         assert self.word(WORK + 0x25C + 128 * 4) == tail
-        assert self.logs == ([0x482F91, 0x482FBF] if empty else [])
+        assert self.logs == ([(lr,0x123CD75,0x123CDB6,row,column) for lr in (0x482F91,0x482FBF)] if empty else [])
         assert (self.word(WORK + 0x10), self.word(WORK + 0x14), self.byte(WORK + 0x18)) == (row,row,column)
         return self.trace[0][1], row, column
 
