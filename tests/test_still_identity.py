@@ -26,7 +26,8 @@ SEQ = 0x57210395                   # deliberate collision between ordinary A/B s
 DEFAULTS = (0, 0, 0, 0, 0, 4, 3, 1)
 
 
-def exercise(tmp, directory=None):
+def exercise(tmp, directory=None, *, color_space_gate=False):
+    color_space_gate = directory is None or color_space_gate
     raws = [(ROOT/'build/a7m4-public-looks'/f'filters_fuji_{name}.json').read_bytes() for name in FILES]
     for raw, sha in zip(raws, FILES.values(), strict=True):
         assert hashlib.sha256(raw).hexdigest() == sha
@@ -85,14 +86,29 @@ def exercise(tmp, directory=None):
         twin = h.scratch+0x1c000
         h.mu.mem_write(twin,bytes(h.mu.mem_read(source,0xd88)))
         read_identity(obj=twin)
-        for offset in (0,0xf0,0xf4):
+        for offset in ((0,0xf0,0xf4,0x678,0x67c) if color_space_gate else (0,0xf0,0xf4)):
             before = bytes(h.mu.mem_read(source+offset,4))
             h.mu.mem_write(source+offset,bytes([before[0]^1])+before[1:])
             read_identity()
             h.mu.mem_write(source+offset,before)
+        if color_space_gate:
+            for offset in (0x678,0x67c):
+                before=bytes(h.mu.mem_read(source+offset,4))
+                h.mu.mem_write(source+offset,b'\xff'*4)
+                read_identity()
+                h.mu.mem_write(source+offset,before)
         assert read_identity(looks[0]) == received[0]
 
     read_identity()
+    if color_space_gate:
+        scope.run(DEFAULTS,sequence=SEQ,space=1,during=lambda: read_identity(looks[0]))
+        def excluded_on_entry():
+            read_identity()
+            # Becoming eligible after entry cannot mint a source record.
+            h.mu.mem_write(source+0x67c,struct.pack('<I',1))
+            read_identity()
+            h.mu.mem_write(source+0x67c,bytes(4))
+        scope.run(DEFAULTS,sequence=SEQ,hlg=0,apply=False,during=excluded_on_entry)
     a_packet = scope.run(DEFAULTS,sequence=SEQ,during=collect_a)
     read_identity()  # returned scope; same mapped address, contents and sequence
     def collect_b():
@@ -195,5 +211,8 @@ def exercise(tmp, directory=None):
 if __name__ == '__main__':
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--components', type=Path, help='use AP read back from this research build')
+    parser.add_argument('--color-space-gate', action='store_true',
+                        help='also require the new 0x4044 gate in a read-back AP')
+    args=parser.parse_args()
     with tempfile.TemporaryDirectory() as d:
-        exercise(Path(d),parser.parse_args().components)
+        exercise(Path(d),args.components,color_space_gate=args.color_space_gate)

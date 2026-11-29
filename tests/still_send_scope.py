@@ -10,6 +10,7 @@ import struct
 import test_a9clut_ap_unicorn as ap
 from factory_still_batch_receive import FactoryStillBatchReceive
 from factory_still_batch_send import build_batch, verify_reference
+from factory_still_color_space import encode_record, RECORD_OFFSET
 from test_photo_look_apply import set_still_source_carriers
 
 
@@ -48,12 +49,13 @@ class OrdinarySend:
 
     def run(self,effective,*,selector=0,base=0,mode=0,flag=0,idx=0,invalid=False,
             apply=True,ordinary=True,other_object=False,damage=None,during=None,locked=False,
-            receive=True,sequence=0x57210395,source_gate=0,outer=None,carrier=None):
+            receive=True,sequence=0x57210395,source_gate=0,outer=None,carrier=None,space=0,hlg=1):
         h,mu=self.h,self.h.mu
         source,status,batch=h.scratch+0x18000,h.scratch+0x19000,h.scratch+0x1a000
         settings=bytearray(0xd88)
         struct.pack_into('<I',settings,0,sequence)
         struct.pack_into('<II',settings,0xf0,selector,base)
+        struct.pack_into('<II',settings,0x678,space,hlg)
         struct.pack_into('<I',settings,0x728,mode)
         settings[0x82c]=flag
         struct.pack_into('<I',settings,0x830,idx)
@@ -81,6 +83,7 @@ class OrdinarySend:
             try: during()
             finally: h.stack_top+=0x8000
         packet=bytearray(self.encode(bytes(settings)))
+        packet[RECORD_OFFSET:RECORD_OFFSET+12]=encode_record(settings)
         assert len(packet)==0xa50
         if damage: damage(packet)
         before=bytes(packet)
@@ -130,6 +133,9 @@ def check_scope(host,effective,site_word=None,entry_word=None):
     def run(checks='all',**kw):
         return replay.run(effective,apply=(checks!='none'),**kw)
     run()
+    run(space=1)
+    run(checks='none',hlg=0)
+    run(checks='none',hlg=0,space=1)
     run(mode=1,flag=3,idx=5)
     run(mode=1,flag=1,idx=6)
     for selector,base in ((11,11),(10,0),(15,0),(16,0),(0,4)):
@@ -143,7 +149,7 @@ def check_scope(host,effective,site_word=None,entry_word=None):
     run(checks='none',source_gate=1,carrier=0)
     run(checks='none',outer=0xfffffffffffffff8)  # derived carrier wraps at 64 bits
     run(checks='none',outer=host.scratch+0x20001)  # equal displacement, unaligned object
-    for offset in (4,0x1c4,0x6de,0x714):
+    for offset in (4,0x1c4,0x6de,0x714,0x220,0x222,0x224,0x228):
         # A mismatched sequence, native style header, last command header
         # or packed scalar must leave the entire factory packet untouched.
         run(checks='none',damage=lambda p,i=offset:p.__setitem__(i,p[i]^1),receive=False)

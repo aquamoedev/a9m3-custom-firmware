@@ -78,9 +78,15 @@ struct still_send {
     /* Low bit is a sticky veto. Keep the address until its owner's return. */
     uintptr_t owner;
     uint32_t source_sequence;
+    uint32_t color_space;
     a9clut_frame_look look;
 };
 enum { STILL_VETO = 1u };
+/* These are the two settings inputs of the factory 0x4044 encoder.
+ * Selector 0 produces wire value 3 and can select different color tables. */
+static int ordinary_space(const uint8_t *settings) {
+    return word_le(settings+0x67c)==1u && word_le(settings+0x678)<=1u;
+}
 static struct still_send still_sends[4];
 static uint32_t still_lock;
 
@@ -130,10 +136,11 @@ static struct still_send *claim_still(const uint8_t *settings, int source_veto) 
         }
         if (!owner && !free_slot) free_slot=s;
     }
-    if (free_slot && !source_veto &&
+    if (free_slot && !source_veto && ordinary_space(settings) &&
         a9clut_source_is_direct_st(word_le(settings+0xf0),word_le(settings+0xf4)) &&
         a9clut_ap_frame_look(&free_slot->look) && free_slot->look.session==still_session()) {
         free_slot->source_sequence=word_le(settings);
+        free_slot->color_space=word_le(settings+0x678);
         __atomic_store_n(&free_slot->owner,key,__ATOMIC_RELEASE);
     } else {
         free_slot=NULL;
@@ -160,7 +167,8 @@ static int read_still(const uint8_t *settings, uint32_t source_sequence, a9clut_
         const struct still_send *s=&still_sends[i];
         if (__atomic_load_n(&s->owner,__ATOMIC_ACQUIRE)!=(uintptr_t)settings) continue;
         if (s->source_sequence==source_sequence && s->look.session==still_session() &&
-            word_le(settings)==source_sequence &&
+            word_le(settings)==source_sequence && ordinary_space(settings) &&
+            word_le(settings+0x678)==s->color_space &&
             a9clut_source_is_direct_st(word_le(settings+0xf0),word_le(settings+0xf4)) &&
             __atomic_load_n(&s->owner,__ATOMIC_ACQUIRE)==(uintptr_t)settings) {
             cache_copy(out,&s->look,sizeof(*out));
@@ -194,7 +202,9 @@ int a9clut_apply_still_send(uint32_t queue, uint8_t *batch, size_t n, uint32_t a
     if (queue!=A9CLUT_IPC_MQ_ID || !batch || n!=0xa50u || api || reply || reply_len ||
         !settings || ((uintptr_t)settings&3u)) return 0;
     if (batch[0]!=5 || batch[2]!=0x63 || batch[3]!=0x40 ||
-        word_le(batch+0x1c4)!=0u) return 0;
+        word_le(batch+0x1c4)!=0u ||
+        word_le(batch+0x220)!=0x40440005u || word_le(batch+0x224)!=0u ||
+        batch[0x228]!=word_le(settings+0x678)) return 0;
     a9clut_frame_look look;
     if (!read_still(settings,word_le(batch+4),&look)) return 0;
     int uses_table=word_le(settings+0x728)==1u && (settings[0x82c]&1u);

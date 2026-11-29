@@ -51,6 +51,7 @@ def run(folder, profile):
     assert branch == struct.pack('<I',0x94000000|(((destination-entry)//4)&0x3ffffff))
     mu.mem_write(entry,branch)
     seed = bytearray(SETTINGS_SIZE)
+    struct.pack_into('<II',seed,0x678,0,1)  # isolate the carrier veto under normal 0x4044 code 0
     seed[0x6a4:0x6ac] = RAW
     seed[0x1c:0x20] = bytes([0xa5])*4
 
