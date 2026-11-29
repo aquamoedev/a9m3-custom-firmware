@@ -8,6 +8,8 @@
 
 该回放给定了“这个历史快照属于该任务”这一前提。[设置发送回放](../tests/test_still_identity.py)可从归档 AP 实际读出当次选择的完整库身份，但把它配到特定 CP 曝光仍由夹具提供；两项测试都不能替代逐曝光配对验收。
 
+同一测试分别加载归档 AP `d004099` 和 `2666a99`，配同一版研究任务适配器。前者可取得每次选择的库身份；后者只有色彩表身份，两张模拟任务均没有登记配方。没有用当前槽号补齐旧 AP 缺少的信息。提交 `a02abf6` 的独立研究 ELF SHA-256 为 `359d67dd7adf6d18c8229a9058533a61681b3661c2137ae8dd41525bfc466cec`，已用 `--cp-elf` 从归档文件重放；它不是机身 CP 镜像。
+
 | 问题 | 本地证据 | 不能得出的结论／反例 |
 | --- | --- | --- |
 | A7M4 如何交接？ | [接线说明](../../sony-a7m4-custom-firmware/methods/08-custom-lut/IMPLEMENTATION.md)列出 GFW 参数复制时冻结值、冻结及任务复制后绑定配方、任务归还时释放引用；[布局清单](../../sony-a7m4-custom-firmware/methods/08-custom-lut/reference-layout.json)另列 JPEG 帧身份。可编译的[缓存核心](../../sony-a7m4-custom-firmware/native/custom-lut/cache_core.c)实现先取得引用、再读代际，以及最后释放后的复用。 | 缓存核心不创建曝光，Windows 压力夹具不执行原厂任务调度。这些材料给出了 A7M4 的移植思路，不能用 A7M4 地址或某个相等的序号证明 A9M3 的逐张归属。 |
