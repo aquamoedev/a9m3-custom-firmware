@@ -1,6 +1,8 @@
 """Offline fault replay of the native-adjustment and combined AP storage menus."""
 import argparse
+import json
 import struct
+import sys
 import tempfile
 from pathlib import Path
 
@@ -293,15 +295,29 @@ def selector_during_warm_write(args, saved, operations=(True, False), combined=F
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--elf', type=Path, help='replay the exact linked AP ELF from the partition build')
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument('--elf', type=Path, help='replay the exact linked AP ELF from the partition build')
+    source.add_argument('--components', type=Path,
+                        help='verify a combined archive, then replay storage faults and cold selector reads on its AP')
     parser.add_argument('--combined', action='store_true', help='test the combined AP with the simulated CP')
     options = parser.parse_args()
     sample = ap.m1.look_v2.encode(ap.m1.make_valid_look(name='Look A'))
     other = ap.m1.look_v2.encode(ap.m1.make_valid_look(
         name='Look B', uid='22345678-1234-4234-8234-123456789abc'))
     with tempfile.TemporaryDirectory() as tmp:
-        path = options.elf or ap.build_ap_m3_elf(Path(tmp), native_scalars=not options.combined, chain_stubs=CHAIN)
-        elf = ap.parse_ap_elf(path)
+        if options.components:
+            from test_evf_selected_gamma import component_modules
+            sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+            from build_a9m3_combined import verify_component_files
+            manifest = json.loads((options.components/'build-manifest.json').read_text(encoding='utf-8'))
+            if not manifest.get('replay_elf_sha256'):
+                raise ValueError('archive has no recorded replay ELF hashes')
+            verify_component_files(options.components, manifest)
+            _, elf = component_modules(options.components)
+            options.combined = True
+        else:
+            path = options.elf or ap.build_ap_m3_elf(Path(tmp), native_scalars=not options.combined, chain_stubs=CHAIN)
+            elf = ap.parse_ap_elf(path)
         for bias in (0x10000000, 0x40000000):
             args = (*elf, bias, {'01.json': sample, '02.json': other})
             seed = ap.ApUnicornHarness(*args)
@@ -310,6 +326,10 @@ def main():
             refused_metadata(args, seed.internal_fs)
             selector_during_warm_write(args, seed.internal_fs, combined=options.combined)
             selector_after_slow_delete(args, seed.internal_fs)
+            if options.components:
+                files = {'01_fl2.json': ap.m1.look_v2.encode(
+                    ap.m1.make_valid_look(with_grid=True, name='AP_Unicorn_FL2'))}
+                ap.run_selector(*elf, bias, files)
             print(f'PASS {"combined" if options.combined else "native"} AP storage waits and selector recovery at {bias:#x}')
 
 
