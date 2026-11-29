@@ -3,15 +3,20 @@
 #include "cache_common.h"
 
 enum { SLOT0 = 0x02059ff0, ACTIVE = 0x0205bfac, DIRTY_RESULT = 0x020592b0,
+       CFG_REFLECT = DIRTY_RESULT+0x30+6,
        STRIDE = 0xa94, READY = 0x120, META = 0x18,
        BLOCK = 0x1ac, WORK = 0x1b0, ORIGINAL = 1,
        PTRS = 0x0c, AFTER_PTRS = PTRS+8, Y = WORK+0x25c, DIV = WORK+0x22c,
-       COPY_FIXED = 16, REBUILD_COMPLETE = 17, REBUILD_REJECTED = 18 };
+       COPY_FIXED = 16, REBUILD_COMPLETE = 17, REBUILD_REJECTED = 18,
+       COPY_REJECTED = 19 };
 static const uint8_t *slot(uint32_t i) {
     return (const uint8_t *)(uintptr_t)(SLOT0 + i*STRIDE);
 }
 static uint32_t native_byte(uintptr_t addr) {
     return *(const volatile uint8_t *)addr;
+}
+static int setting_effect_on(void) {
+    return native_byte(CFG_REFLECT)==1u;
 }
 static int points_to(const uint8_t *w, const uint8_t *target) {
     return look_gamma_word(w+BLOCK+PTRS) == (uint32_t)(uintptr_t)(target+Y) &&
@@ -73,7 +78,9 @@ int a9evf_begin(uint32_t eligible, a9evf_job *out) {
         return A9EVF_NATIVE;
     uint32_t owner = ORIGINAL;
     const uint8_t *recipe = 0;
-    if (eligible) {
+    /* The native comparator has latched Gamma cfg+6 for this refresh.
+     * Use its owner for both rebuild and reuse; OFF must miss a recipe slot. */
+    if (eligible && setting_effect_on()) {
         uint32_t m = __atomic_load_n(&g_a9clut_cp.active_marker,__ATOMIC_ACQUIRE);
         if (a9clut_is_custom_marker(m)) {
             const a9clut_bank_payload *bp = g_a9clut_cp.bank_pool[a9clut_marker_to_bank(m)];
@@ -102,6 +109,7 @@ int a9evf_after_copy(a9evf_job *j) {
     const uint8_t *src=slot(j->dst^1u), *dst=slot(j->dst);
     if (src[READY]!=1u || !cache_equal(src+BLOCK,dst+BLOCK,A9EVF_BLOCK_BYTES) ||
         !cache_equal(src+META,dst+META,A9EVF_META_BYTES)) return 0;
+    int veto=j->recipe && !setting_effect_on();
     if (j->decision==A9EVF_PRIME) {
         if (!points_to(src,dst)) return 0; /* Native copy already has local pointers. */
     } else {
@@ -112,8 +120,10 @@ int a9evf_after_copy(a9evf_job *j) {
         cache_copy((void *)(uintptr_t)(dst+BLOCK+PTRS),refs,sizeof(refs));
         __atomic_thread_fence(__ATOMIC_RELEASE);
     }
-    j->seen=COPY_FIXED;
-    return 1;
+    /* Keep the native copy's pointers safe even if it copied a recipe just
+     * before OFF. The copy has already written its samples; discard its label. */
+    j->seen=veto ? COPY_REJECTED : COPY_FIXED;
+    return !veto;
 }
 
 void a9evf_observe(a9evf_job *j, const void *work, uint32_t event,
@@ -137,7 +147,7 @@ int a9evf_after_rebuild(a9evf_job *j) {
         j->seen==REBUILD_COMPLETE || j->seen==REBUILD_REJECTED) return 0;
     uint32_t seen=j->seen;
     j->seen=REBUILD_REJECTED; /* This factory return can be consumed only once. */
-    if (j->recipe && seen!=A9EVF_MAIN_METADATA) return 0;
+    if (j->recipe && (seen!=A9EVF_MAIN_METADATA || !setting_effect_on())) return 0;
     a9evf_history *h=&g_a9clut_cp.evf;
     const uint8_t *w=slot(j->dst), *active=slot(j->dst^1u);
     if (__atomic_load_n(&h->epoch,__ATOMIC_ACQUIRE)!=j->epoch ||
@@ -151,7 +161,7 @@ int a9evf_after_rebuild(a9evf_job *j) {
                 A9EVF_DIRECT_RECORD_BYTES,(uint32_t)(uintptr_t)(w+WORK),A9EVF_DIRECT_REQUIRED)) return 0;
         if (__atomic_load_n(&h->epoch,__ATOMIC_ACQUIRE)!=j->epoch ||
             native_byte(ACTIVE)!=(j->dst^1u) || !points_to(active,active) ||
-            !pair_equal(&h->factory,w)) return 0;
+            !pair_equal(&h->factory,w) || !setting_effect_on()) return 0;
         cache_copy((void *)(uintptr_t)(w+BLOCK),s->pair.block,sizeof(s->pair.block));
         cache_copy((void *)(uintptr_t)(w+META),s->pair.meta,sizeof(s->pair.meta));
         __atomic_thread_fence(__ATOMIC_RELEASE);
@@ -182,6 +192,7 @@ int a9evf_finish(const a9evf_job *j, uint32_t completed) {
     } else {
         ok=ok && j->decision==A9EVF_REBUILD && j->seen==REBUILD_COMPLETE && same_pair(s,w);
     }
+    if (j->recipe && !setting_effect_on()) ok=0;
     s->owner=ok ? j->owner : 0;
     if (ok && j->decision==A9EVF_REUSE) read_pair(&s->pair,w);
     expected=j->epoch+1u;

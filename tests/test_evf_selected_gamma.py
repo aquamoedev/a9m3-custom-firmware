@@ -13,11 +13,14 @@ import tempfile
 from pathlib import Path
 from elftools.elf.elffile import ELFFile
 
-from factory_evf_rebuild import FactoryEvfRebuild, RECORD_SIZE, STOCK_RECORDS, TABLE, WORK
+from factory_evf_rebuild import FactoryEvfRebuild, PARAMS_SIZE, RECORD_SIZE, STOCK_RECORDS, TABLE, WORK
 from factory_evf_st_row import produced_params
 from factory_evf_mode2 import FactoryEvfMode2
 import test_evf_gamma_reuse as native
 from test_photo_look_apply import APWithCP, ap, cp
+
+
+REFLECT = 0x30 + 6  # cached Gamma cfg+6, from the native packet's +0xB
 
 
 def component_modules(directory):
@@ -70,10 +73,14 @@ class Scenario:
         self.factory = FactoryEvfRebuild()
         self.consumer = FactoryEvfMode2()
         self.vm = native.Replay(self.factory.stock)
+        self.vm.mu.mem_write(native.PACKET+0xB,b'\1')  # default: Setting Effect ON
+        assert self.vm.run(0xB6E7EC,native.RETURN,native.PACKET)==native.RETURN
+        assert self.vm.read(native.PARAMS+REFLECT,1)==b'\1'
         self.cp.mu.mem_map(native.SLOTS[0]&~0xfff, 3*0x1000)
         self.vm.seed(0,[r[:native.Y_SIZE] for r in self.records])
         # Start from a published factory rebuild, not from fabricated pointers.
-        initial, meta = self.factory.rebuild(active_bank=1)
+        initial, meta = self.factory.rebuild(active_bank=1,
+                                             params_snapshot=self.vm.read(native.PARAMS,PARAMS_SIZE))
         self.vm.mu.mem_write(native.SLOTS[0]+native.GAMMA, initial.raw)
         self.vm.mu.mem_write(native.SLOTS[0]+native.META, meta.raw)
         self.job = self.cp.SCRATCH+0xb000
@@ -94,8 +101,8 @@ class Scenario:
     def mirror(self):
         for bank, contents in zip(native.SLOTS,self.vm.banks(),strict=True):
             self.cp.mu.mem_write(bank,contents)
-        for addr in (native.ACTIVE,native.PARAMS):
-            self.cp.mu.mem_write(addr,self.vm.read(addr,1))
+        self.cp.mu.mem_write(native.ACTIVE,self.vm.read(native.ACTIVE,1))
+        self.cp.mu.mem_write(native.PARAMS,self.vm.read(native.PARAMS,PARAMS_SIZE))
 
     def active(self):
         return self.vm.read(native.ACTIVE,1)[0]
@@ -125,7 +132,7 @@ class Scenario:
 
     def refresh(self, look, action, *, eligible=True, dirty=False, during=None,
                 late=None, corrupt=None, publish=True, qualify=True, accept_rebuild=True,
-                damage_at_return=None, params_snapshot=None, row=0):
+                damage_at_return=None, params_snapshot=None, row=0, effect_off_at=None):
         vm=self.vm
         active=self.active()
         src,dst=native.SLOTS[active],native.SLOTS[active^1]
@@ -135,12 +142,22 @@ class Scenario:
             assert row==0
             assert vm.run(0xB6E7EC,native.RETURN,native.PACKET)==native.RETURN
         else:
-            # Transfer the unmodified producer result between the emulators;
-            # do not run the neutral dummy packet over its cfg or dirty byte.
-            assert action==2 and not dirty and params_snapshot[0]==1
+            # Transfer the supplied producer/cache result without rerunning
+            # the neutral packet over its cfg or its post-comparator dirty byte.
+            assert not dirty and len(params_snapshot)==PARAMS_SIZE and params_snapshot[0] in (0,1)
             vm.mu.mem_write(native.PARAMS,params_snapshot)
         native_dirty=vm.read(native.PARAMS,1)[0]
-        assert native_dirty==int(dirty or params_snapshot is not None)
+        assert native_dirty==(int(dirty) if params_snapshot is None else params_snapshot[0])
+        # The isolated factory runner enters the native rebuild branch by
+        # setting dirty. Owner changes can require it even with a clean cfg.
+        rebuild_params=b'\1'+vm.read(native.PARAMS+1,PARAMS_SIZE-1)
+        if effect_off_at is not None:
+            assert effect_off_at in ('callback','finish') and rebuild_params[REFLECT]==1
+
+        def flip_effect(when):
+            if effect_off_at==when:
+                vm.mu.mem_write(native.PARAMS+REFLECT,b'\0')
+
         self.mirror()
         assert self.call('begin',int(eligible),self.job)==action
         if during is not None: during()
@@ -154,7 +171,7 @@ class Scenario:
                 self.call('observe',self.job,work,event,first,stack_words=(second,))
                 events.append((event, first, second))
             work,meta=self.factory.rebuild(active_bank=active,late_override=late,
-                                            observer=observe,params_snapshot=params_snapshot)
+                                            observer=observe,params_snapshot=rebuild_params)
             ptr=STOCK_RECORDS[row,6]
             stock=self.stock_rows[row]
             positive=[(1,ptr,0),(2,ptr,ptr),(3,ptr,0),(4,ptr,0)]
@@ -167,6 +184,7 @@ class Scenario:
             vm.mu.mem_write(dst+native.GAMMA,work.raw)
             vm.mu.mem_write(dst+native.META,meta.raw)
             original=vm.banks()
+            flip_effect('callback')
             self.mirror()
             if damage_at_return is not None:
                 assert not accept_rebuild
@@ -188,7 +206,7 @@ class Scenario:
                 # Independent oracle: rebuild from the recipe with unmodified
                 # factory instructions; compare every byte of both banks.
                 derived,companion=self.factory.rebuild(self.records[look],active_bank=active,
-                                                       params_snapshot=params_snapshot)
+                                                       params_snapshot=rebuild_params)
                 bank=bytearray(expected[active^1])
                 bank[native.GAMMA:native.GAMMA+len(derived.raw)]=derived.raw
                 bank[native.META:native.META+len(companion.raw)]=companion.raw
@@ -203,6 +221,7 @@ class Scenario:
             assert vm.run(0xB6E902,native.READY_STORE)==native.READY_STORE
             assert vm.outputs(dst)==ahead
             original=vm.banks()
+            flip_effect('callback')
             self.mirror()
             # A stale callback must not write pointer words to the new active slot.
             self.cp.mu.mem_write(native.ACTIVE,bytes([active^1]))
@@ -210,7 +229,7 @@ class Scenario:
             assert all(bytes(self.cp.mu.mem_read(va,native.STRIDE))==old
                        for va,old in zip(native.SLOTS,original))
             self.cp.mu.mem_write(native.ACTIVE,bytes([active]))
-            assert self.call('after_copy',self.job)==1
+            assert self.call('after_copy',self.job)==int(effect_off_at!='callback')
             for i, va in enumerate(native.SLOTS):
                 expected=bytearray(original[i])
                 if va==dst:
@@ -227,6 +246,7 @@ class Scenario:
         assert self.active()==active and vm.guards()==guards and vm.read(dst+native.READY,1)==b'\1'
         if corrupt is not None:
             vm.mu.mem_write(dst+corrupt,bytes([vm.read(dst+corrupt,1)[0]^1]))
+        flip_effect('finish')
         self.mirror()
         assert bool(self.call('finish',self.job,1))==qualify
         assert not self.call('finish',self.job,1)
@@ -240,7 +260,8 @@ class Scenario:
 
 
 def exercise_rows(s):
-    params={row:produced_params(s.factory.stock,mode,1) for mode,row in ((1,0),(0,10))}
+    params={row:produced_params(s.factory.stock,mode,0) for mode,row in ((1,0),(0,10))}
+    assert all(p[REFLECT]==1 for p in params.values())
     for row,look in ((10,None),(10,0),(0,1),(0,None),(10,1),(10,None)):
         s.select(look)
         _,meta=s.refresh(look,2,params_snapshot=params[row],row=row)
@@ -257,9 +278,78 @@ def exercise_rows(s):
     print('[PASS] Both native cm=0 EVF rows: select, switch and Off; seven mismatched selections preserve stock')
 
 
-def main(directory=None):
+def exercise_setting_effect(modules, legacy=False):
+    for mode,row in ((1,0),(0,10)):
+        s=Scenario(*modules)
+        on,off=(produced_params(s.factory.stock,mode,state) for state in (0,1))
+        assert (on[REFLECT],off[REFLECT])==(1,0)
+        stock,recipe=s.stock_rows[row],s.records[0]
+        assert stock[:native.Y_SIZE]!=recipe[:native.Y_SIZE]
+        if legacy:
+            s.select(0)
+            selected=s.refresh(0,2,params_snapshot=off,row=row)
+            s.check_mode2(recipe)
+            assert s.refresh(0,1,params_snapshot=b'\0'+off[1:],row=row)==selected
+            s.check_mode2(recipe)
+            print(f'[REPRODUCED] row {row}: legacy OFF publishes and reuses recipe Gamma')
+            continue
+
+        baseline=s.refresh(None,2,params_snapshot=off,row=row)
+        s.check_mode2(stock)
+        s.select(0)  # Keep the AP look selected across all Setting Effect transitions.
+        outputs=[]
+        for snapshot,look,record in ((on,0,recipe),(off,None,stock),(on,0,recipe)):
+            rebuilt=s.refresh(look,2,params_snapshot=snapshot,row=row)
+            s.check_mode2(record)
+            # Model an unchanged subsequent comparison: same cfg, clean result.
+            assert s.refresh(look,1,params_snapshot=b'\0'+snapshot[1:],row=row)==rebuilt
+            s.check_mode2(record)
+            outputs.append(rebuilt)
+        assert outputs[0]==outputs[2] and outputs[1]==baseline
+        # With dirty already clear, the old slot's recipe ownership alone
+        # must prevent copying it into a refresh whose latched cfg is OFF.
+        assert s.refresh(None,2,params_snapshot=b'\0'+off[1:],row=row)==baseline
+        s.check_mode2(stock)
+        assert s.refresh(0,2,params_snapshot=b'\0'+on[1:],row=row)==outputs[0]
+        s.check_mode2(recipe)
+        print(f'[PASS] row {row}: Setting Effect ON -> OFF -> ON, rebuild/reuse and factory readback')
+
+
+def exercise_inflight_setting_effect(s):
+    on,off=(produced_params(s.factory.stock,1,state) for state in (0,1))
+    clean_on=b'\0'+on[1:]
+    clean_off=b'\0'+off[1:]
+    s.select(0)
+    baseline=s.refresh(None,2,params_snapshot=on,effect_off_at='callback',
+                       accept_rebuild=False,qualify=False)
+    s.check_mode2(s.stock)
+
+    recipe=s.refresh(0,2,params_snapshot=clean_on)
+    # The original copy has already run. Its samples can still reach the
+    # consumer, but after_copy and finish must refuse to qualify the slot.
+    assert s.refresh(0,1,params_snapshot=clean_on,effect_off_at='callback',
+                     qualify=False)==recipe
+    s.check_mode2(s.records[0])
+    # No recipe label was retained even if ON returns before the next begin.
+    assert s.refresh(0,2,params_snapshot=clean_on)==recipe
+
+    # OFF can also be observed after an accepted callback. This vetoes
+    # the label; finish does not rewrite a completed native output.
+    assert s.refresh(0,1,params_snapshot=clean_on,effect_off_at='finish',
+                     qualify=False)==recipe
+    assert s.refresh(0,2,params_snapshot=clean_on)==recipe
+    assert s.refresh(None,2,params_snapshot=clean_off)==baseline
+    s.check_mode2(s.stock)
+    print('[PASS] In-flight Setting Effect OFF vetoes recipe write/ownership; native copy remains readable')
+
+
+def main(directory=None, legacy=False):
     with tempfile.TemporaryDirectory() as td:
         modules=scenario_modules(Path(td),directory)
+        exercise_setting_effect(modules,legacy)
+        if legacy:
+            return
+        exercise_inflight_setting_effect(Scenario(*modules))
         exercise_rows(Scenario(*modules))
         s=Scenario(*modules)
         s.refresh(None,2)
@@ -346,4 +436,9 @@ def main(directory=None):
 if __name__=='__main__':
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--components',type=Path,help='verify/replay linked code from this research component build')
-    main(parser.parse_args().components)
+    parser.add_argument('--expect-legacy-setting-effect',action='store_true',
+                        help='with --components, reproduce the old OFF bug instead of qualifying a fixed build')
+    args=parser.parse_args()
+    if args.expect_legacy_setting_effect and args.components is None:
+        parser.error('--expect-legacy-setting-effect requires --components')
+    main(args.components,args.expect_legacy_setting_effect)
