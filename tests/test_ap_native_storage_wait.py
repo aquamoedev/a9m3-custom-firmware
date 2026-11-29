@@ -1,4 +1,4 @@
-"""Offline fault replay of the AP-only native-adjustment storage menus."""
+"""Offline fault replay of the native-adjustment and combined AP storage menus."""
 import argparse
 import struct
 import tempfile
@@ -13,6 +13,7 @@ DOWN, OK, MENU = 0x02010003, 0x0201000c, 0x0201000f
 
 class Faults(Manager):
     clock_error = sd_read_error = False
+    allow_runtime_rpc = False
     short_write = None
     pause_index_sync = False
     injected = 0
@@ -38,7 +39,7 @@ class Faults(Manager):
 
     def _on_code(self, mu, addr, size, data):
         name = self.stubs[addr]
-        assert name != 'exec_infra_cmd'
+        assert self.allow_runtime_rpc or name != 'exec_infra_cmd'
         if self.sd_read_error and name == 'fsys_read':
             self.injected += 1
             mu.reg_write(ap.A64.UC_ARM64_REG_X0, 1)
@@ -207,7 +208,7 @@ def selector_after_slow_delete(args, saved):
     assert len(h.file_calls) == reads and len(h.registered_jobs) == 1 and not h.sd_calls
 
 
-def selector_during_warm_write(args, saved, operations=(True, False)):
+def selector_during_warm_write(args, saved, operations=(True, False), combined=False):
     for delete in operations:
         h = Faults(args, saved)
         h.open_selector()
@@ -217,10 +218,15 @@ def selector_during_warm_write(args, saved, operations=(True, False)):
         h.paint()
         assert h.labels[-1] == 'Off'
         assert h.key(DOWN) == 1 and h.key(OK) == 1
+        h.allow_runtime_rpc = combined  # SELECT uses the simulated CP in the combined build
         h.finish()
-        h.paint()
-        assert h.labels[-1] == 'Saved. MENU: back'
-        assert h.key(MENU) == 1
+        h.allow_runtime_rpc = False
+        if combined:
+            assert h.word(0) == 0 and h.cp_active_marker != 0  # OK closes the list
+        else:
+            h.paint()
+            assert h.labels[-1] == 'Saved. MENU: back'
+            assert h.key(MENU) == 1
 
         if delete:
             h.open_delete_all()
@@ -232,7 +238,9 @@ def selector_during_warm_write(args, saved, operations=(True, False)):
             assert h.hook('confirm_ok', 7) == 1 and h.word(0) == SAVING
 
         h.pause_index_sync = True
+        h.allow_runtime_rpc = combined and delete  # deactivate the old selection before deletion
         worker = h.pause_worker()
+        h.allow_runtime_rpc = False
         assert not h.pause_index_sync
         h.seconds += 120
         if delete:
@@ -251,6 +259,14 @@ def selector_during_warm_write(args, saved, operations=(True, False)):
             h.paint()
             assert h.word(12) == 0xffffffff, f'{"delete" if delete else "import"} adopted {h.labels[-1]!r}'
             assert h.labels[-1] == 'Storage busy. MENU: back'
+            # Original shooting-screen input is unrelated to editing. Its
+            # dispatch must survive a storage wait in either build.
+            shooting = 0x02070000
+            msg = h.scratch + 0x1b000
+            h.mu.mem_write(msg, struct.pack('<4I', 7, 0x87, shooting, 0x65))
+            forwarded = len(h.forwarded)
+            h.key(shooting, msg)
+            assert h.forwarded[forwarded:] == [shooting], 'shooting input swallowed during storage wait'
             assert h.key(DOWN) == h.key(OK) == 1 and h.word(12) == 0xffffffff
             assert activity() == before
             if cancel:
@@ -262,23 +278,29 @@ def selector_during_warm_write(args, saved, operations=(True, False)):
         assert h.word(124) == 0
         assert (h.word(12), h.word(80), h.labels[-1]) == (
             (16, 0, 'Off') if delete else (0, 3, 'LUT 01: Look A'))
+        assert activity() == before  # publication/redraw never enqueues a second write
         assert h.key(DOWN) == 1
         assert h.word(12) == (0 if delete else 1)
         h.paint()
         if not delete:
             assert h.labels[-1] == 'LUT 02: Look B'
-        assert h.key(MENU) == 1 and h.word(0) == 0 and activity() == before
+        assert h.key(MENU) == 1 and h.word(0) == 0
+        if combined:  # navigating a ready list can enqueue a preview/revert
+            assert activity()[:2] == before[:2]
+        else:
+            assert activity() == before
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--elf', type=Path, help='replay the exact linked AP ELF from the partition build')
+    parser.add_argument('--combined', action='store_true', help='test the combined AP with the simulated CP')
     options = parser.parse_args()
     sample = ap.m1.look_v2.encode(ap.m1.make_valid_look(name='Look A'))
     other = ap.m1.look_v2.encode(ap.m1.make_valid_look(
         name='Look B', uid='22345678-1234-4234-8234-123456789abc'))
     with tempfile.TemporaryDirectory() as tmp:
-        path = options.elf or ap.build_ap_m3_elf(Path(tmp), native_scalars=True, chain_stubs=CHAIN)
+        path = options.elf or ap.build_ap_m3_elf(Path(tmp), native_scalars=not options.combined, chain_stubs=CHAIN)
         elf = ap.parse_ap_elf(path)
         for bias in (0x10000000, 0x40000000):
             args = (*elf, bias, {'01.json': sample, '02.json': other})
@@ -286,9 +308,9 @@ def main():
             assert seed.request(ap.REQ_SCAN) == seed.request(ap.REQ_IMPORT, 0) == 0
             waits_finish(args, seed.internal_fs)
             refused_metadata(args, seed.internal_fs)
-            selector_during_warm_write(args, seed.internal_fs)
+            selector_during_warm_write(args, seed.internal_fs, combined=options.combined)
             selector_after_slow_delete(args, seed.internal_fs)
-            print(f'PASS native AP storage waits and selector recovery at {bias:#x}')
+            print(f'PASS {"combined" if options.combined else "native"} AP storage waits and selector recovery at {bias:#x}')
 
 
 if __name__ == '__main__':

@@ -418,7 +418,6 @@ int32_t a9clut_hook_c6_dispatch(void *ctrl, const void *msg, uint32_t event) {
         } else {
             /* Ignore edits made before readiness. Keep native lifecycle and
              * unrelated events deliverable during storage reads and writes. */
-#ifdef A9CLUT_NATIVE_SCALARS
             int edit = is_evt_up(event) || is_evt_down(event) || is_evt_right(event) ||
                 is_evt_dcw(event) || is_evt_dccw(event) || is_evt_sub_dial(event) ||
                 event == A9CLUT_EVT_KEY_OK || event == A9CLUT_EVT_TOUCH_LIST_SEL ||
@@ -429,7 +428,6 @@ int32_t a9clut_hook_c6_dispatch(void *ctrl, const void *msg, uint32_t event) {
                 ui->transition = A9CLUT_UI_IDLE;
                 return rc;
             }
-#endif
             poll_selector(ui);
         }
         return 1;
