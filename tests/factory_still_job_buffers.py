@@ -109,14 +109,15 @@ class Replay:
         opcode, log_argument = self.words(self.reg("sp"), 2)
         return cam, caller, opcode, log_argument, log_words
 
-    def main_yc(self):
+    def main_yc(self, resolved_descriptor):
         self.run(0x4DC32C, 0x4DC332, r4=TASK)
-        descriptor = self.reg("r5")
-        # Skip unrelated helpers; resume at the native descriptor argument
-        # setup and then at the already-selected two-plane reader.
+        handle = self.reg("r5")
+        # Observe the real argument to the lookup. Supply the resolved
+        # descriptor separately at the plane reader: the lookup is not run.
         self.run(0x4DC338, 0xBB53FE, sp=STACK, r0=0)
-        self.run(0xBB5436, 0xBB543A, r5=self.reg("r0"))
-        return descriptor, self.reg("r0"), self.reg("r1")
+        assert self.reg("r0") == handle and handle != resolved_descriptor
+        self.run(0xBB5436, 0xBB543A, r5=resolved_descriptor)
+        return handle, self.reg("r0"), self.reg("r1")
 
 
 def replay(path):
@@ -129,19 +130,19 @@ def replay(path):
     vm.put(CONTEXT + 0x224, BANK0, 0, 0, 0, BANK2)
     vm.put(SCN + 0x18, 0x06000000, 0x06010000)
 
-    def observe(main, y, c):
-        vm.put(TASK + 0x5BF4, main)
+    def observe(main_handle, main, y, c):
+        vm.put(TASK + 0x5BF4, main_handle)
         vm.put(main + 0x18, y, c)
-        bank, record, yc = vm.parameter_target(), vm.start_log(), vm.main_yc()
+        bank, record, yc = vm.parameter_target(), vm.start_log(), vm.main_yc(main)
         assert bank == BANK0
         assert record == (CAM, CALLER, 0x011FDA51, 0, (0x20, HANDLE, LOOKUP)), record
-        assert yc == (main, y, c)
+        assert yc == (main_handle, y, c)
         print(f"task={TASK:#x} parameter_target={bank:#x} "
               f"start_log_words={tuple(hex(word) for word in record[-1])} "
-              f"main_desc={yc[0]:#x} Y={yc[1]:#x} C={yc[2]:#x}")
+              f"main_handle={yc[0]:#x} fixture_desc={main:#x} Y={yc[1]:#x} C={yc[2]:#x}")
 
-    observe(MAIN0, 0x05000000, 0x05010000)
-    observe(MAIN1, 0x05100000, 0x05110000)
+    observe(0xa9000021, MAIN0, 0x05000000, 0x05010000)
+    observe(0xa9000032, MAIN1, 0x05100000, 0x05110000)
     vm.put(CONTEXT + 0x660, 1)
     assert vm.parameter_target() == BANK2
     print("bank selector control: nonzero -> bank 2")

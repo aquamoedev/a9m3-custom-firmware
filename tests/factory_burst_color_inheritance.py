@@ -45,6 +45,7 @@ SLICES = (
     (SEED, 0x4BEC06, 'ba22131d7751292feb61e869496bde2580f568ba3bc08b517a4b369c037798cd'),
     (GATE, 0x4C3DA6, 'c72ed185daf4d9945e82b5b1115a2c1c1e98c373bc5eac187fbddc283cdff147'),
     (COPY, 0xBA5D98, '759cb5e7de2a84d38fa9d3cec36659dcdc274860a20e31efd8934e1be54f95a9'),
+    (0xBA5D98, 0xBA5DAA, '32962a2d0773004b6b923330dd0bdec6202faa70954f50c777287efad30aeaca'),
     (MEMCPY, 0x675178, '89160707d40aeed2080117186e1529bda23b0aef9565e9cf6ab780226c91d383'),
     (INIT, 0xBA714C, '15987095679ff20a6f5d300cefc7198ec331f4da96698d811be43df5255f2e20'),
     (0x4C315C, 0x4C3200, '5c2319d446384c2084f7f41b29fa3d5336537aac73a83da883848734c3dc16e5'),
@@ -129,6 +130,9 @@ def replay(parent_colors, newer_colors):
     write(PARENT + INDEX, 1)
     write(PARENT + LIMIT, 3)
     write(CHILD + INDEX, 0xFFFFFFFF)
+    write(PARENT + INDEX + 4, 0x13570224)
+    write(PARENT + INDEX + 8, 0x24680228)
+    write(CHILD + INDEX + 12, 0xabcdef01)
     write(PARENT + PARAMS, 0x13579BDF)
     write(PARENT + INDEX - 4, 0x2468ACE0)
     assert colors(CHILD, task=True) != parent_colors
@@ -143,8 +147,12 @@ def replay(parent_colors, newer_colors):
     assert inherited == vm.mem_read(PARENT + PARAMS, COPY_SIZE)
     assert colors(CHILD, task=True) == parent_colors and read(CHILD + INDEX) == 0xFFFFFFFF
 
-    # Run the native post-copy call, matching snapshot lookup, and index
-    # store. The counter is not included in the copied parameter block.
+    # Continue with the live registers from the memcpy return. The three
+    # adjacent words are copied separately, beyond its 0x200 bytes.
+    run(0xBA5D98, 0xBA5DAA, {})
+    assert tuple(read(CHILD + INDEX + k) for k in (0,4,8,12)) == (
+        1, 0x13570224, 0x24680228, 0xabcdef01)
+    # Only now run the post-copy setup. The copied index is not the final one.
     run(INIT, 0x4C3200, {R0: CHILD})
     assert trace == [(INDEX_STORE, CHILD + INDEX, 2)], trace
     assert read(PARENT + INDEX) == 1 and read(CHILD + INDEX) == 2 and read(COUNTER) == 3
@@ -176,7 +184,7 @@ def replay(parent_colors, newer_colors):
     print('field order: ' + ', '.join(name for name, *_ in FIELDS))
     print(f'current/snapshot={colors(CURRENT, task=False)}')
     print(f'parent at copy={parent_colors} index={read(PARENT + INDEX)}')
-    print(f'child={colors(CHILD, task=True)} index={read(CHILD + INDEX)} '
+    print(f'child={colors(CHILD, task=True)} inherited_index=1 final_index={read(CHILD + INDEX)} '
           f'next_counter={read(COUNTER)} develop_projection={observed}')
 
 
