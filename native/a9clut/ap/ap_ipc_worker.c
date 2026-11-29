@@ -55,7 +55,7 @@ int a9clut_saved_still_values(int16_t out[8]) {
 #else
 /* Take a consistent copy without waiting or performing I/O. The
  * ordinary still-mode entry may consume it; it is not a per-exposure callback. */
-int a9clut_ap_frame_look(a9clut_frame_look *out) {
+int a9clut_ap_frame_selection(a9clut_frame_look *out, a9clut_library_source *library) {
     uint32_t expected = 0;
     if (!out || !__atomic_compare_exchange_n(&g_a9clut_ap.lock, &expected, 1u, 0,
             __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) return 0;
@@ -71,9 +71,17 @@ int a9clut_ap_frame_look(a9clut_frame_look *out) {
                    sizeof(out->content_sha256));
         out->strength = g_a9clut_ap.active_strength;
         out->session = g_a9clut_ap.active_session;
+        if (library) {
+            library->slot = g_a9clut_ap.active_slot;
+            library->revision = g_a9clut_ap.active_revision;
+            cache_copy(library->uuid,g_a9clut_ap.active_uuid,sizeof(library->uuid));
+        }
     }
     ap_unlock();
     return ready;
+}
+int a9clut_ap_frame_look(a9clut_frame_look *out) {
+    return a9clut_ap_frame_selection(out,NULL);
 }
 
 static uint32_t next_seq(void) {
@@ -568,6 +576,8 @@ static int32_t apply_slot(uint32_t slot, const p6_settings *st, int is_commit, u
     }
     int16_t eff_adj[8];
     a9clut_still_adj(defs, &eff_st, eff_adj);
+    a9clut_library_source library={slot,compiled->revision,{0}};
+    cache_copy(library.uuid,compiled->uuid,sizeof(library.uuid));
     clut_free(compiled);
 
     /* The CP already confirmed this activation. Track it even when updating
@@ -580,7 +590,9 @@ static int32_t apply_slot(uint32_t slot, const p6_settings *st, int is_commit, u
     g_a9clut_ap.active_session = session;
     g_a9clut_ap.active_generation = gen;
     g_a9clut_ap.active_marker   = marker;
-    g_a9clut_ap.active_slot     = slot;
+    g_a9clut_ap.active_slot     = library.slot;
+    g_a9clut_ap.active_revision = library.revision;
+    cache_copy(g_a9clut_ap.active_uuid,library.uuid,sizeof(library.uuid));
     g_a9clut_ap.active_settings = eff_st;
     cache_copy(g_a9clut_ap.active_adj, eff_adj, (uint32_t)sizeof(eff_adj));
     /* COMMIT acknowledged the envelope CRC and requested strength; SELECT

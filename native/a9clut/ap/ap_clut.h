@@ -92,6 +92,8 @@ typedef struct {
 #else
     uint8_t active_content_sha256[32];
     uint32_t active_strength;
+    uint32_t active_revision;
+    uint8_t active_uuid[16];
 #endif
 } a9clut_ap_state;
 

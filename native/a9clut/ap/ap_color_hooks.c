@@ -80,6 +80,7 @@ struct still_send {
     uint32_t source_sequence;
     uint32_t color_space;
     a9clut_frame_look look;
+    a9clut_library_source library;
 };
 enum { STILL_VETO = 1u };
 /* These are the two settings inputs of the factory 0x4044 encoder.
@@ -138,7 +139,7 @@ static struct still_send *claim_still(const uint8_t *settings, int source_veto) 
     }
     if (free_slot && !source_veto && ordinary_space(settings) &&
         a9clut_source_is_direct_st(word_le(settings+0xf0),word_le(settings+0xf4)) &&
-        a9clut_ap_frame_look(&free_slot->look) && free_slot->look.session==still_session()) {
+        a9clut_ap_frame_selection(&free_slot->look,&free_slot->library) && free_slot->look.session==still_session()) {
         free_slot->source_sequence=word_le(settings);
         free_slot->color_space=word_le(settings+0x678);
         __atomic_store_n(&free_slot->owner,key,__ATOMIC_RELEASE);
@@ -160,7 +161,8 @@ uintptr_t a9clut_enter_still_settings_from_source(void *settings, void *result,
     return native;
 }
 
-static int read_still(const uint8_t *settings, uint32_t source_sequence, a9clut_frame_look *out) {
+static int read_still(const uint8_t *settings, uint32_t source_sequence, a9clut_frame_look *out,
+                      a9clut_library_source *library) {
     if (!settings || ((uintptr_t)settings&3u) || !try_still_lock()) return 0;
     int matched=0;
     for (unsigned i=0;i<sizeof(still_sends)/sizeof(still_sends[0]);i++) {
@@ -172,6 +174,7 @@ static int read_still(const uint8_t *settings, uint32_t source_sequence, a9clut_
             a9clut_source_is_direct_st(word_le(settings+0xf0),word_le(settings+0xf4)) &&
             __atomic_load_n(&s->owner,__ATOMIC_ACQUIRE)==(uintptr_t)settings) {
             cache_copy(out,&s->look,sizeof(*out));
+            if (library) *library=s->library;
             matched=1;
         }
         break;
@@ -180,18 +183,30 @@ static int read_still(const uint8_t *settings, uint32_t source_sequence, a9clut_
     return matched;
 }
 
-__attribute__((retain))
-int a9clut_ap_still_identity(const void *settings, uint32_t source_sequence,
-                             a9clut_still_source_look *out) {
+static int still_selection(const void *settings, uint32_t source_sequence,
+                           a9clut_still_source_look *out, a9clut_library_source *library) {
     a9clut_frame_look look;
-    if (!out || !read_still(settings,source_sequence,&look) || look.session!=still_session()) return 0;
+    a9clut_library_source source;
+    if (!out || !read_still(settings,source_sequence,&look,library ? &source : NULL) ||
+        look.session!=still_session()) return 0;
     out->generation=look.generation;
     out->source_sequence=source_sequence;
     out->direct_st=1u;
     out->bank=look.bank;
     out->strength=look.strength;
     cache_copy(out->content_sha256,look.content_sha256,sizeof(out->content_sha256));
+    if (library) *library=source;
     return 1;
+}
+__attribute__((retain))
+int a9clut_ap_still_identity(const void *settings, uint32_t source_sequence,
+                             a9clut_still_source_look *out) {
+    return still_selection(settings,source_sequence,out,NULL);
+}
+__attribute__((retain))
+int a9clut_ap_still_selection(const void *settings, uint32_t source_sequence,
+                              a9clut_still_selection *out) {
+    return out && still_selection(settings,source_sequence,&out->table,&out->library);
 }
 
 /* Called only at the completed factory 0x4063 batch send. The sixth original
@@ -206,7 +221,7 @@ int a9clut_apply_still_send(uint32_t queue, uint8_t *batch, size_t n, uint32_t a
         word_le(batch+0x220)!=0x40440005u || word_le(batch+0x224)!=0u ||
         batch[0x228]!=word_le(settings+0x678)) return 0;
     a9clut_frame_look look;
-    if (!read_still(settings,word_le(batch+4),&look)) return 0;
+    if (!read_still(settings,word_le(batch+4),&look,NULL)) return 0;
     int uses_table=word_le(settings+0x728)==1u && (settings[0x82c]&1u);
     uint32_t idx=uses_table ? word_le(settings+0x830) : 0u;
     if (uses_table && idx>21u) return 0;

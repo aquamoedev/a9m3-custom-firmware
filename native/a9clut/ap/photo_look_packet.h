@@ -32,6 +32,17 @@ typedef struct {
     uint32_t strength;
     uint8_t content_sha256[32]; /* compiled payload_sha256 */
 } a9clut_still_source_look;
+/* Library selection, distinct from the deduplicated CP table identity. */
+typedef struct {
+    uint32_t slot, revision;
+    uint8_t uuid[16];
+} a9clut_library_source;
+typedef struct {
+    a9clut_still_source_look table;
+    a9clut_library_source library;
+} a9clut_still_selection;
+_Static_assert(sizeof(a9clut_still_selection)==80 &&
+               offsetof(a9clut_still_selection,library)==56,"AP still selection layout");
 _Static_assert(offsetof(a9clut_still_source_look, generation) == 0 &&
                offsetof(a9clut_still_source_look, source_sequence) == 8 &&
                offsetof(a9clut_still_source_look, direct_st) == 12 &&
@@ -42,6 +53,7 @@ _Static_assert(offsetof(a9clut_still_source_look, generation) == 0 &&
 
 int a9clut_saved_still_values(int16_t out[8]);
 int a9clut_ap_frame_look(a9clut_frame_look *out);
+int a9clut_ap_frame_selection(a9clut_frame_look *out, a9clut_library_source *library);
 /* Research AP only. Copy the registered ordinary settings identity during
  * its synchronous lifetime. A miss leaves out untouched. The caller must
  * supply the settings pointer and native sequence from the same invocation.
@@ -51,6 +63,8 @@ int a9clut_ap_frame_look(a9clut_frame_look *out);
  * This is an AP observation, not evidence of a paired CP task. */
 int a9clut_ap_still_identity(const void *settings, uint32_t source_sequence,
                              a9clut_still_source_look *out);
+int a9clut_ap_still_selection(const void *settings, uint32_t source_sequence,
+                              a9clut_still_selection *out);
 /* Qualify before the factory converter collapses native custom slots onto
  * their base style. A converted 0x402f value alone cannot identify direct ST. */
 static inline int a9clut_source_is_direct_st(uint32_t selector, uint32_t base) {
