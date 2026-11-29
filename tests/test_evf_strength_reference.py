@@ -19,7 +19,8 @@ def exercise(tmp):
     curve=original['parameters']['live']['gamma']['records'][0]
     ap_build=ap.parse_ap_elf(ap.build_ap_m3_elf(tmp))
     factory=FactoryEvfRebuild()
-    params={r:produced_params(factory.stock,m,1) for r,m in ((0,1),(10,0))}
+    # Raw Setting Effect ON=0; the producer converts it to cfg+6 == 1.
+    params={r:produced_params(factory.stock,m,0) for r,m in ((0,1),(10,0))}
     stock={}
     for r in params:
         w,meta=factory.rebuild(active_bank=0,params_snapshot=params[r])

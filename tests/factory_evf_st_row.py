@@ -29,8 +29,8 @@ EXTRA_CODE = (
 
 
 def _produce(stock, mode, state):
-    if mode not in (0, 1) or state not in (0, 1):
-        raise ValueError("expected obj+0xE24 and obj+0x4DC values of 0 or 1")
+    if mode not in (0, 1, 2) or state not in (0, 1):
+        raise ValueError("expected obj+0xE24 in (0,1,2) and obj+0x4DC in (0,1)")
     if hashlib.sha256(stock).hexdigest() != STOCK_SHA:
         raise ValueError("expected the original A9M3 4.00 CP image")
     mu = uc.Uc(uc.UC_ARCH_ARM, uc.UC_MODE_ARM)
@@ -118,7 +118,8 @@ def produced_params(stock: bytes, mode: int, state: int) -> bytes:
     """Return native [PARAMS, PARAMS + 0x70) for the bounded cm=0 LV caller.
 
     stock is the verified CP image bytes (e.g. FactoryEvfRebuild().stock).
-    mode and state are 0 or 1, modeling caller obj+0xE24 and obj+0x4DC.
+    mode models caller obj+0xE24 (including initialization value 2);
+    state is the native Setting Effect field, 0 (on) or 1 (off).
     The result includes the dirty byte set by the native producer and can
     be passed unchanged to FactoryEvfRebuild.rebuild(params_snapshot=...).
     """
@@ -149,7 +150,7 @@ def replay(stock, mode, state, row, record, endpoint):
 
 def check_snapshot_rebuild(factory):
     for state in (1, 0):
-        for mode, row in ((1, 0), (0, 10)):
+        for mode, row in ((1, 0), (2, 0), (0, 10)):
             params = produced_params(factory.stock, mode, state)
             work, companion = factory.rebuild(params_snapshot=params, active_bank=state)
             ptr = STOCK_RECORDS[row, 6]
@@ -179,5 +180,6 @@ if __name__ == '__main__':
     factory = FactoryEvfRebuild()
     for state in (1, 0):
         replay(factory.stock, 1, state, 0, STOCK_RECORDS[0, 6], 130946)
+        replay(factory.stock, 2, state, 0, STOCK_RECORDS[0, 6], 130946)
         replay(factory.stock, 0, state, 10, STOCK_RECORDS[10, 6], 122368)
     check_snapshot_rebuild(factory)
