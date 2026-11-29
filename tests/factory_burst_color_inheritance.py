@@ -5,6 +5,8 @@ on the 0x4C3C3C path. It supplies earlier readiness/status decisions, the
 callback's stack and arguments, a successfully allocated successor, and
 matched CP request/snapshot IDs for the native getter. It does not run the
 scheduler, the allocator, the intervening non-color copies, or exposure.
+The later develop constructor is invoked with the same child parameter block;
+the fixture supplies this call edge, not the camera scheduler.
 No AP sequence, test binding, or derived recipe token is introduced.
 """
 
@@ -47,12 +49,13 @@ SLICES = (
     (INIT, 0xBA714C, '15987095679ff20a6f5d300cefc7198ec331f4da96698d811be43df5255f2e20'),
     (0x4C315C, 0x4C3200, '5c2319d446384c2084f7f41b29fa3d5336537aac73a83da883848734c3dc16e5'),
     (0xBA78BE, 0xBA78F4, '4aa8d15cc5f61884beee2887f9def620fded14c8c2e77d7716a8d5d246875913'),
+    (0x25812E, 0x258136, '0c23a8dc6f8218cfc456dc3b4f472eb1aca5426cc914a238f3bde988ec8ef824'),
 )
 R0, R1, R2 = arm.UC_ARM_REG_R0, arm.UC_ARM_REG_R1, arm.UC_ARM_REG_R2
 R3, R4, R5 = arm.UC_ARM_REG_R3, arm.UC_ARM_REG_R4, arm.UC_ARM_REG_R5
 
 
-def main():
+def replay(parent_colors, newer_colors):
     raw = STOCK.read_bytes()
     if hashlib.sha256(raw).hexdigest() != STOCK_SHA:
         raise ValueError('expected the stock A9M3 4.00 CP image')
@@ -111,13 +114,13 @@ def main():
             raise RuntimeError(f'CP slice at {start:#x} did not reach {end:#x}')
 
     payload = SNAPSHOT + 0x28
-    seed_payload(payload, A)
+    seed_payload(payload, parent_colors)
     run(SEED, 0x4BEC06, {R0: PARENT + PARAMS, R1: payload})
-    assert colors(PARENT, task=True) == A
+    assert colors(PARENT, task=True) == parent_colors
 
-    # Change both shared sources to B after constructing the parent.
-    seed_payload(CURRENT, B)
-    seed_payload(payload, B)
+    # Change both shared sources after constructing the parent.
+    seed_payload(CURRENT, newer_colors)
+    seed_payload(payload, newer_colors)
     write(REQUEST, 17)
     write(SNAPSHOT, 17)
     write(MAXIMUM, 3)
@@ -127,7 +130,7 @@ def main():
     write(CHILD + INDEX, 0xFFFFFFFF)
     write(PARENT + PARAMS, 0x13579BDF)
     write(PARENT + INDEX - 4, 0x2468ACE0)
-    assert colors(CHILD, task=True) != A
+    assert colors(CHILD, task=True) != parent_colors
 
     # Prove the parent passes the native continuation comparison. Stop at
     # BL BA7102; the wrapper/allocator and its successful return are fixtures.
@@ -137,7 +140,7 @@ def main():
     assert trace == [(COPY_CALL, *args), (MEMCPY, *args)], trace
     inherited = vm.mem_read(CHILD + PARAMS, COPY_SIZE)
     assert inherited == vm.mem_read(PARENT + PARAMS, COPY_SIZE)
-    assert colors(CHILD, task=True) == A and read(CHILD + INDEX) == 0xFFFFFFFF
+    assert colors(CHILD, task=True) == parent_colors and read(CHILD + INDEX) == 0xFFFFFFFF
 
     # Run the native post-copy call, matching snapshot lookup, and index
     # store. The counter is not included in the copied parameter block.
@@ -145,15 +148,32 @@ def main():
     assert trace == [(INDEX_STORE, CHILD + INDEX, 2)], trace
     assert read(PARENT + INDEX) == 1 and read(CHILD + INDEX) == 2 and read(COUNTER) == 3
     assert vm.mem_read(CHILD + PARAMS, COPY_SIZE) == inherited
-    assert colors(PARENT, task=True) == colors(CHILD, task=True) == A
-    assert colors(CURRENT, task=False) == colors(payload, task=False) == B
+    assert colors(PARENT, task=True) == colors(CHILD, task=True) == parent_colors
+    assert colors(CURRENT, task=False) == colors(payload, task=False) == newer_colors
+
+    # Distinguish a read of the child's saved bytes from reads of the parent
+    # or either shared source. Do not repopulate or reserialize child memory.
+    obj = STACK + 0x200
+    write(PARENT + 0x144, newer_colors[-1])
+    write(obj + 0x34, 0xEE, 1)
+    reads = []
+    vm.hook_add(uc.UC_HOOK_MEM_READ, lambda _, access, addr, size, value, data:
+                reads.append((addr, size)))
+    run(0x25812E, 0x258136, {R0: obj, R4: CHILD + PARAMS})
+    assert (CHILD + 0x144, 4) in reads, reads
+    assert read(obj + 0x34, 1) == parent_colors[-1] != newer_colors[-1]
 
     print('field order: ' + ', '.join(name for name, *_ in FIELDS))
-    print(f'current/snapshot B={colors(CURRENT, task=False)}')
-    print(f'parent A={colors(PARENT, task=True)} index={read(PARENT + INDEX)}')
+    print(f'current/snapshot={colors(CURRENT, task=False)}')
+    print(f'parent at copy={parent_colors} index={read(PARENT + INDEX)}')
     print(f'child={colors(CHILD, task=True)} index={read(CHILD + INDEX)} '
-          f'next_counter={read(COUNTER)}')
-    print('PASS: successor inherited A and received a new exposure index while CP settings were B')
+          f'next_counter={read(COUNTER)} develop_color_space={read(obj + 0x34, 1)}')
+
+
+def main():
+    for old, new in ((A, B), (B, A)):
+        replay(old, new)
+    print('PASS: successor inherited its parent and received a new index in both color orders')
 
 
 if __name__ == '__main__':
