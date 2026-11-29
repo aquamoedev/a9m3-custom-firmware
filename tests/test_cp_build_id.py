@@ -4,6 +4,7 @@ The two processor programs run in separate VMs; delivery and reply copying
 are provided by the fixture. No hardware, installation or boot is observed.
 """
 import argparse
+from ctypes import c_int32
 import hashlib
 import json
 from pathlib import Path
@@ -50,7 +51,8 @@ def verify(folder, previous):
     def query(status):
         h.mu.mem_write(out-4,guard)
         before = (len(h.rpc_log),len(h.registered_jobs),dict(h.internal_fs))
-        assert h.call('a9clut_ap_read_cp_build_id',out) == status
+        got = c_int32(h.call('a9clut_ap_read_cp_build_id',out)).value
+        assert got == status,(got,status)
         want = guard[:4]+expected+guard[-4:] if status == 0 else guard
         assert bytes(h.mu.mem_read(out-4,24)) == want
         assert h.rpc_log[before[0]:] == [11] and (len(h.registered_jobs),h.internal_fs)==before[1:]
