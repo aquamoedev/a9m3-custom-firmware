@@ -11,6 +11,10 @@
   "size": [6000, 4000],
   "regions": [[1800, 1100, 1860, 1160], [2400, 1100, 2460, 1160]],
   "margin_rgb": 3,
+  "recipe_pair": {
+    "ACROS-100": "filters_fuji_acros.json",
+    "Velvia-100": "filters_fuji_velvia.json"
+  },
   "groups": {
     "OFF-before": ["off1.jpg", "off2.jpg"],
     "ACROS-100": ["acros1.jpg", "acros2.jpg"],
@@ -19,6 +23,8 @@
   }
 }
 ```
+
+将实际使用的两个原 JSON 随样片保留。`recipe_pair` 的键必须对应两个拍摄分组；填写后工具用本地 A7M4 参考编译器验证文件，在报告中给出文件摘要、配方摘要、八项默认值与两路实际不同的表。原版 ACROS 和 Velvia 的默认值相同（对比度、高光、阴影、褪色、饱和度均为 0，锐度 4、锐度范围 3、清晰度 1）；取景和照片两路的系数、矩阵、Gamma、网格分别都有差异。若只有一路不同，或八项默认值不同，工具拒绝将它们作为这组对照。未提供该字段时仍可单独比较图片，报告的 `declared_recipe_control` 为 null。文件核对不能证明机身选择、实际微调或曝光归属。
 
 从工程根目录运行 `python tools/compare_still_jpeg.py 样片目录/manifest.json`（Python 3.11+、Pillow、NumPy）。填写实际选定的主 JPEG 尺寸；十档使用独立分组。工具解码顶层 JPEG，检查型号、尺寸、朝向、拍摄参数与重复文件，并输出样片摘要及各色块 RGB 中位数。每两组比较一次：只有该色块所有跨组配对中的最小 RGB 距离，大于两组各自内部的最大距离加预设容差时，才标为 `separated`。这些是 JPEG 编码值，不是感知色差；上例的 3 不是机型标定值。
 

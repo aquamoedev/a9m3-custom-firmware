@@ -4,9 +4,47 @@ import hashlib
 from itertools import combinations, product
 import json
 from pathlib import Path
+import sys
 
 import numpy as np
 from PIL import Image
+
+
+def recipe_control(folder, groups, pair):
+    """Check the declared capture inputs only; no inference from image pixels."""
+    if not isinstance(pair, dict) or len(pair) != 2 or not pair.keys() <= groups.keys():
+        raise ValueError("recipe_pair must map two capture group names to recipe files")
+    source = Path(__file__).resolve().parents[2] / "sony-a7m4-custom-firmware/training/source"
+    sys.path.insert(0, str(source))
+    try:
+        import look_v2
+    finally:
+        sys.path.pop(0)
+    records, tables, defaults = {}, [], []
+    for name, filename in pair.items():
+        with (folder / filename).open("rb") as stream:
+            raw = stream.read(look_v2.MAX_BYTES + 1)
+        doc = look_v2.parse(raw)
+        if doc["draft"]:
+            raise ValueError(f"{filename}: draft recipe")
+        native = look_v2.compile_native(doc)
+        defaults.append(doc["defaults"])
+        records[name] = {"file": filename, "sha256": hashlib.sha256(raw).hexdigest(),
+                         "payload_sha256": doc["payload_sha256"]}
+        branches = {}
+        for branch in ("live", "photo"):
+            # The reference compiler appends eight int16 defaults to photo.
+            data = native[branch][:-16] if branch == "photo" else native[branch]
+            branches[branch] = {"coefficients": data[:48], "matrices": data[48:624],
+                                "gamma": data[624:], "grid": native["grids"][branch]}
+        tables.append(branches)
+    if defaults[0] != defaults[1]:
+        raise ValueError("recipe_pair: eight native defaults must match")
+    different = {b: [k for k, v in t.items() if v != tables[1][b][k]]
+                 for b, t in tables[0].items()}
+    if not all(different.values()):
+        raise ValueError("recipe_pair: color tables must differ on both live and photo paths")
+    return {"recipes": records, "defaults": defaults[0], "different_tables": different}
 
 
 def samples(stream, size, regions):
@@ -61,6 +99,8 @@ def run(manifest):
     if not np.isfinite(margin) or margin < 0:
         raise ValueError("invalid RGB margin")
     groups, signature, hashes = {}, None, set()
+    control = (recipe_control(manifest.parent, spec["groups"], spec["recipe_pair"])
+               if "recipe_pair" in spec else None)
     inventory = {}
     primary_files = {}
     for name, files in spec["groups"].items():
@@ -89,6 +129,7 @@ def run(manifest):
     if len(groups) < 2:
         raise ValueError("specify at least two groups")
     return {"scope": "primary JPEG patch separation only", "size": size, "regions": regions,
+            "declared_recipe_control": control,
             "margin_rgb": margin, "captures": inventory,
             "comparisons": [{"left": a, "right": b, "patches": compare(groups[a], groups[b], margin)}
                             for a, b in combinations(groups, 2)]}

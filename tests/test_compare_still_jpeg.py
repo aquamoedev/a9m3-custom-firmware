@@ -7,10 +7,37 @@ import unittest
 from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-from compare_still_jpeg import run
+from compare_still_jpeg import recipe_control, run
 
 
 class MainJpegTest(unittest.TestCase):
+    def test_declared_control_must_distinguish_both_paths(self):
+        root = Path(__file__).resolve().parents[1]
+        originals = root / "build/a7m4-public-looks"
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            pair = {"A-100": "acros.json", "B-100": "velvia.json"}
+            for filename in pair.values():
+                (folder / filename).write_bytes((originals / ("filters_fuji_" + filename)).read_bytes())
+            report = recipe_control(folder, pair, pair)
+            for branch in ("photo", "live"):
+                self.assertEqual(set(report["different_tables"][branch]),
+                                 {"coefficients", "matrices", "gamma", "grid"})
+            import look_v2
+            a, b = [look_v2.parse((folder / f).read_bytes()) for f in pair.values()]
+            for branch in ("photo", "live"):
+                # Still two valid and differently named recipes; one branch is identical.
+                changed = look_v2.seal(b)
+                changed["parameters"][branch] = a["parameters"][branch]
+                changed["parameters"]["grid"][branch] = a["parameters"]["grid"][branch]
+                (folder / "velvia.json").write_bytes(look_v2.encode(look_v2.seal(changed)))
+                with self.assertRaisesRegex(ValueError, "both live and photo"):
+                    recipe_control(folder, pair, pair)
+            b["defaults"]["contrast"] = 1
+            (folder / "velvia.json").write_bytes(look_v2.encode(look_v2.seal(b)))
+            with self.assertRaisesRegex(ValueError, "eight native defaults"):
+                recipe_control(folder, pair, pair)
+
     def test_separation_noise_and_invalid_captures(self):
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)
