@@ -49,7 +49,8 @@ SLICES = (
     (INIT, 0xBA714C, '15987095679ff20a6f5d300cefc7198ec331f4da96698d811be43df5255f2e20'),
     (0x4C315C, 0x4C3200, '5c2319d446384c2084f7f41b29fa3d5336537aac73a83da883848734c3dc16e5'),
     (0xBA78BE, 0xBA78F4, '4aa8d15cc5f61884beee2887f9def620fded14c8c2e77d7716a8d5d246875913'),
-    (0x25812E, 0x258136, '0c23a8dc6f8218cfc456dc3b4f472eb1aca5426cc914a238f3bde988ec8ef824'),
+    (0x257EF0, 0x257EF4, 'f6ce20de9b070a2851d25a7e6e9498bd88323d69df46d7b38e121732c8eac8fc'),
+    (0x258062, 0x258136, '2ac2bc9173edfac2fe9b0e9ad28a63cd78cb43539a3c53064aff69a4eaaadb56'),
 )
 R0, R1, R2 = arm.UC_ARM_REG_R0, arm.UC_ARM_REG_R1, arm.UC_ARM_REG_R2
 R3, R4, R5 = arm.UC_ARM_REG_R3, arm.UC_ARM_REG_R4, arm.UC_ARM_REG_R5
@@ -154,20 +155,29 @@ def replay(parent_colors, newer_colors):
     # Distinguish a read of the child's saved bytes from reads of the parent
     # or either shared source. Do not repopulate or reserialize child memory.
     obj = STACK + 0x200
-    write(PARENT + 0x144, newer_colors[-1])
-    write(obj + 0x34, 0xEE, 1)
+    for (_, _, off, width), value in zip(FIELDS, newer_colors, strict=True):
+        write(PARENT + off, value, width)
+    dest = (0x2E, 0x33, 0x30, 0x34)
+    for off in dest:
+        write(obj + off, 0xEE, 1)
     reads = []
     vm.hook_add(uc.UC_HOOK_MEM_READ, lambda _, access, addr, size, value, data:
                 reads.append((addr, size)))
-    run(0x25812E, 0x258136, {R0: obj, R4: CHILD + PARAMS})
-    assert (CHILD + 0x144, 4) in reads, reads
-    assert read(obj + 0x34, 1) == parent_colors[-1] != newer_colors[-1]
+    run(0x257EF0, 0x257EF4, {R0: obj, R4: CHILD + PARAMS})
+    run(0x258062, 0x258136, {})
+    observed = tuple(read(obj + off, 1) for off in dest)
+    for i in (0, 1, 2, 4):
+        _, _, off, width = FIELDS[i]
+        assert (CHILD + off, width) in reads, reads
+    expected = tuple(parent_colors[i] for i in (0, 1, 2, 4))
+    assert observed == expected, (observed, expected)
+    assert (CHILD + 0x1FD, 1) not in reads
 
     print('field order: ' + ', '.join(name for name, *_ in FIELDS))
     print(f'current/snapshot={colors(CURRENT, task=False)}')
     print(f'parent at copy={parent_colors} index={read(PARENT + INDEX)}')
     print(f'child={colors(CHILD, task=True)} index={read(CHILD + INDEX)} '
-          f'next_counter={read(COUNTER)} develop_color_space={read(obj + 0x34, 1)}')
+          f'next_counter={read(COUNTER)} develop_projection={observed}')
 
 
 def main():
