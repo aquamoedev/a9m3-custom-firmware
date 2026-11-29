@@ -1,5 +1,7 @@
 # A9M3 4.00 照片色彩应用：离线验证记录
 
+本地 A7M4 对照、A9M3 照片任务引用及原厂 Gamma 末点反例见[两机的任务归属与 Gamma 数据](a7m4-photo-owner-comparison.md)。
+
 [刷前恢复材料核验](photo-look-recovery.md)：两组历史 AP 备份的主程序及菜单资源与正常功能基线不同；整片 NOR 归档及分片一致，尚无普通 CP 无法启动后的整片恢复记录。
 
 [主 JPEG 对照验收](photo-look-jpeg-comparison.md)说明如何用重复曝光估计同设置下的波动，和普通取景分开记录。尚无本版实机样片。

@@ -63,7 +63,8 @@ int a9photo_ordinary_source_observed(a9photo_creation *creation,
  * Image (observed by the adapter on the native path; zero on failure).
  * This consumes the outer frame's evidence once, even on failure. Copy/Share
  * do not call this. A comparison without a matching source decision cannot
- * return a ticket.
+ * return a ticket. A successful registration transfers one bank reference
+ * to this occupation, including the interval before ST qualification.
  * Native task ST qualification is still required before custom lookup.
  * Retain the zero-initialized book's serials across pool activations; serialize
  * first use and geometry changes at quiescence. */
@@ -72,7 +73,8 @@ uint32_t a9photo_ordinary_image_acquired(a9photo_book *book, a9photo_creation *c
                                         uint32_t image, uint32_t image_task);
 /* Only the ordinary zero-reference return path calls this, after 0x4C1688
  * and before publishing task on the native free list at 0xBA8EA8. The native
- * caller must still own the slot exclusively. Returns whether it cleared a record. */
+ * caller must still own the slot exclusively. Clearing a pending or bound
+ * record drops precisely its bank reference, independently of publication. */
 int a9photo_before_final_return(a9photo_book *book, uint32_t task);
 /* Call only when native ST has been established for this ordinary task. */
 int a9photo_bind_st(a9photo_book *book, uint32_t ticket, uint32_t task);

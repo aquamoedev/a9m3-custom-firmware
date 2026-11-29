@@ -6,6 +6,7 @@ and the explicit PQD ticket. Factory Thumb slices produce the comparison
 operands and frame words. The full allocator, constructor, worker and ISP are
 not run.
 """
+import argparse
 import ctypes
 from dataclasses import dataclass, replace
 import hashlib
@@ -218,7 +219,7 @@ def check_gamma_work(vm, peer, pointers, look):
         vm.run(vm.TEST_TABLE, col, vm.PHOTO, record, want[:516], want[516:528])
 
 
-def main():
+def main(cp_elf=None):
     originals, looks, docs = {}, [], []
     for name, sha in FILES.items():
         raw = (ROOT / 'build/a7m4-public-looks' / f'filters_fuji_{name}.json').read_bytes()
@@ -233,7 +234,7 @@ def main():
     docs.append(json.loads(originals['z-disabled.json']))
     with tempfile.TemporaryDirectory() as td:
         tmp = Path(td)
-        peer = cp.CpUnicornHarness(*cp.inspect_elf(cp.build_cp_elf(tmp, photo_tasks=True)),
+        peer = cp.CpUnicornHarness(*cp.inspect_elf(cp_elf or cp.build_cp_elf(tmp, photo_tasks=True)),
                                    synthetic_gamma=True)
         host = APWithCP(*ap.parse_ap_elf(ap.build_ap_m3_elf(tmp)), 0x10000000, originals)
         host.peer = peer
@@ -302,6 +303,11 @@ def main():
             assert status == 0 and marker == 0xC0 + bank and generation
             return SnapshotLook(generation, sequence, CP_CAPTURE_ST, bank, 100,
                                 bytes.fromhex(docs[slot]['payload_sha256']))
+        def bank_refs(look):
+            # cp_engine.h: initialized, active_marker, active_lease, cache.
+            cache = peer.syms['g_a9clut_cp'] + 8 + ctypes.sizeof(ap.m1.P6cLease)
+            state = cache + look.bank * ctypes.sizeof(ap.m1.P6cBank) + ap.m1.P6cBank.state.offset
+            return pool.word(state) >> 1
         def matrix(ticket, task, look, diagonal, group):
             ctx, out = book+0x1400, book+0x1500
             sentinel = bytes(range(58))
@@ -352,6 +358,8 @@ def main():
         assert host.request(ap.REQ_OFF) == 0
         b = pool.acquired(tb, ib)
         assert b and b != a and not call('bind_st', a, tb)
+        # Off has dropped the active reference: only publication + task remain.
+        assert (bank_refs(look_a), bank_refs(look_b)) == (2, 2)
         assert not lookup(a, ta) and not lookup(b, tb)
         grid_source(a, ta)
         grid_source(b, tb)
@@ -360,6 +368,13 @@ def main():
         # Both ordinary objects are classified only now, after Off. Neither
         # late ST decision can consult the current menu choice.
         assert call('bind_st', b, tb) and call('bind_st', a, ta)
+        assert (bank_refs(look_a), bank_refs(look_b)) == (2, 2)
+        # A second task sharing A is cancelled before its ST classification.
+        cancel = pool.take_native()
+        assert pool.register(cancel, pool.image(cancel), look_a)
+        assert bank_refs(look_a) == 3
+        pool.release_native(cancel, registered=True)
+        assert not call('before_final_return', cancel) and bank_refs(look_a) == 2
         # Both tasks are still live. B[2] names the other task's real choice
         # record while A[1] and the ticket continue naming the first task.
         for ticket in (a, None):
@@ -413,9 +428,11 @@ def main():
         pool.put(ta + 4, 2)  # replay a native additional reference
         pool.release_native(ta, registered=True)
         assert pool.word(ta + 4) == 1 and lookup(a, ta)
+        assert bank_refs(look_a) == 2
         cc1(None, ta, looks[0])
         pool.release_native(ta, registered=True)
         assert not lookup(a, ta) and not call('before_final_return', ta)
+        assert (bank_refs(look_a), bank_refs(look_b)) == (1, 2)
         cc1(None, ta, None)
         grid_source(None, ta)
         matrix(None, ta, None, [1536]*3, 0)
@@ -544,4 +561,6 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--cp-elf', type=Path, help='replay an existing photo-task research link')
+    main(parser.parse_args().cp_elf)

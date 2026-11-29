@@ -87,18 +87,15 @@ int a9photo_ordinary_source_observed(a9photo_creation *c, uint32_t sp,
     return 1;
 }
 
-static int published_look(const a9photo_snapshot_look *look) {
+static int pin_published_look(const a9photo_snapshot_look *look, p6c_lease *lease) {
     if (look->bank >= P6C_BANKS || !look->generation) return 0;
-    p6c_lease lease = {0};
-    if (p6c_acquire(&g_a9clut_cp.cache, look->bank, look->generation, &lease) != P6C_OK)
+    if (p6c_acquire(&g_a9clut_cp.cache, look->bank, look->generation, lease) != P6C_OK)
         return 0;
     const a9clut_bank_payload *bp = g_a9clut_cp.bank_pool[look->bank];
     int matched = bp && bp->strength == look->strength &&
         cache_equal(g_a9clut_cp.published_sha[look->bank], look->content_sha256,
                     sizeof(look->content_sha256));
-    /* The original publication reference is retained until CP reset; this
-     * temporary lease synchronizes and validates the published tuple. */
-    (void)p6c_release(&g_a9clut_cp.cache, &lease);
+    if (!matched) (void)p6c_release(&g_a9clut_cp.cache, lease);
     return matched;
 }
 
@@ -120,16 +117,22 @@ uint32_t a9photo_ordinary_image_acquired(a9photo_book *b, a9photo_creation *c,
         base > UINT32_MAX - (count * STRIDE - 1u) ||
         !slot_index(base, count, task, &i) ||
         !native_word(task + TASK_REFS)) return 0;
-    if (!published_look(&c->look)) return 0;
+    p6c_lease lease = {0};
+    if (!pin_published_look(&c->look, &lease)) return 0;
+    if (!use_pool(b, base, count)) goto drop;
     uint32_t pending = PENDING_BASE + c->look.bank;
-    if (!use_pool(b, base, count)) return 0;
     uint32_t old = __atomic_load_n(&b->cell[i], __ATOMIC_ACQUIRE);
     uint32_t serial = (old >> 8) + 1u;
-    if ((old & 255u) != VACANT || serial > SERIAL_MAX) return 0;
+    if ((old & 255u) != VACANT || serial > SERIAL_MAX) goto drop;
     uint32_t next = (serial << 8) | pending;
     if (!__atomic_compare_exchange_n(&b->cell[i], &old, next, 0,
-                                     __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return 0;
+                                     __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) goto drop;
+    /* Transfer the pin to the cell. Both pending and bound tags identify
+     * its slot; the pinned generation cannot be recycled before return. */
     return (serial << 9) | i;
+drop:
+    (void)p6c_release(&g_a9clut_cp.cache, &lease);
+    return 0;
 }
 
 static int valid(const a9photo_book *b, uint32_t t) {
@@ -181,9 +184,19 @@ int a9photo_before_final_return(a9photo_book *b, uint32_t task) {
     uint32_t *cell = &b->cell[i];
     uint32_t old = __atomic_load_n(cell, __ATOMIC_ACQUIRE);
     uint32_t serial = old >> 8;
-    while ((old >> 8) == serial && (old & 255u) != VACANT)
+    while ((old >> 8) == serial) {
+        uint32_t tag = old & 255u, bank;
+        if (tag >= PENDING_BASE && tag < PENDING_BASE + P6C_BANKS)
+            bank = tag - PENDING_BASE;
+        else if (a9clut_is_custom_marker(tag))
+            bank = a9clut_marker_to_bank(tag);
+        else return 0;
         if (__atomic_compare_exchange_n(cell, &old, old & ~255u, 0,
-                                        __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return 1;
+                                        __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+            p6c_drop_owned(&g_a9clut_cp.cache, bank);
+            return 1;
+        }
+    }
     return 0;
 }
 
