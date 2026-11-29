@@ -2,18 +2,21 @@
 
 此分区恢复「照片原生微调 → 选择/微调色彩」，保留自定义快门声。100% 使用 A7M4 JSON 的八项默认值加本槽微调，并限制在原生范围内。降低强度会把这八项值拉向 A9M3 的出厂 ST 值。它不把配方的曲线、系数、矩阵或网格送进主 JPEG 或普通 EVF。
 
-当前候选适用于 **ILCE-9M3 4.00 的 `nflasha15` 分区**，未刷入真机。构建源码提交为 `365f6818f28bb51d49213a080208b76bda35e5d3`。
+当前候选适用于 **ILCE-9M3 4.00 的 `nflasha15` 分区**，未刷入真机。构建源码提交为 `8932a784cbef360877f6de1a98a53341d309cd10`。
 
 | 本地文件 | 字节数 | SHA-256（Windows 独立复算，与打包清单一致） |
 | --- | ---: | --- |
-| [当前：导入或删除后自动恢复选择页](../output/native-still-controls/365f681/nflasha15_native_controls.bin) | 847249408 | `d2723f7fa858837ff980760420299294d88f482260f40e10babf320010a7a608` |
+| [当前：原厂可能强制清零时保留原生外观设置](../output/native-still-controls/8932a78/nflasha15_native_controls.bin) | 847249408 | `288f9faeef4fd04714c742cb0e79549a50e84bec6a86889652a941ec2ea1cfc1` |
+| [上一版：导入或删除后自动恢复选择页](../output/native-still-controls/365f681/nflasha15_native_controls.bin) | 847249408 | `d2723f7fa858837ff980760420299294d88f482260f40e10babf320010a7a608` |
 | [上一版：导入槽位 Busy 恢复、十档原生微调](../output/native-still-controls/f654e91/nflasha15_native_controls.bin) | 847249408 | `069f6c736e9cd8ae11d7e84fd05d2dbcaa958a9a7e87d5780a833b39bdd254b5` |
 | [上一版：十档原生微调](../output/native-still-controls/ce21f9b/nflasha15_native_controls.bin) | 847249408 | `2aeb617a48acecbed5fe046fbda7c57fdcdc0fe7a24f65fb471d6810ec0f72c4` |
 | [上一版：八项微调，强度仅保存](../output/native-still-controls/ddb965b/nflasha15_native_controls.bin) | 847249408 | `60895230a9fbc5e9da68c0f17e494c3bb0dc7511a50bb98355372e41daa75b14` |
 | [先前的八项候选，未经真机验证](../output/native-still-controls/d1102e6c6/nflasha15_native_controls.bin) | 847249408 | `716faaf9e345ca73c060b55c39eb7e11d72b4d818548fa858466abd24f47a2ad` |
 | [此前已验证正常的基线副本](../output/a9m3-ap-library/nflasha15_ap_library.bin) | 847249408 | `e422f4ba456285a5a9de74b0190af6b98876e2ae80b3821c23bedf8b18b6423b` |
 
-成品通过只读文件系统检查（`e2fsck -fn` 返回 0）。从成品重新提取的 AP 程序及全部 68 个菜单资源均匹配；见[分区清单](../output/native-still-controls/365f681/partition.json)和[验证记录](../output/native-still-controls/365f681/verification.json)。Windows 独立复算分区 SHA-256 一致。归档的测试 ELF 与分区内 AP 的代码、常量、菜单数据、初始内存和 82 项数据重定位一致。该 ELF 在两个加载地址运行菜单回放；从原 ACROS 文件开始，逐档保存调整，用原厂指令实写并核对全部八个字节。
+成品通过只读文件系统检查（`e2fsck -fn` 返回 0）。从成品重新提取的 AP 程序及全部 68 个菜单资源均匹配；见[分区清单](../output/native-still-controls/8932a78/partition.json)和[验证记录](../output/native-still-controls/8932a78/verification.json)。Windows 独立复算分区 SHA-256 一致。归档的测试 ELF 与分区内 AP 的代码、常量、菜单数据、初始内存和 82 项数据重定位一致。该 ELF 在两个加载地址运行菜单回放；从原 ACROS 文件开始，逐档保存调整，用原厂指令实写并核对全部八个字节。
+
+与上一版相比，`8932a78` 额外核对普通照片入口是否可能把其他外观强制写成 ST。在原厂回放产生完全相同的设置块时，上一版三次都套用导入的八项值。新版在外层标记为 1 的那次保留全部原厂值；标记为 0 或 2 且其他条件满足时，仍可应用微调。无法可靠取得标记时保留原厂。这个改动没有识别出哪些真机操作会触发该分支，也不能证明黑屏或不能回放与它有关。
 
 在 `f654e91` 的菜单程序中复现了两种故障。冷启动后，如果“删除全部”在等待页超时、随后打开选择页，删除实际完成后选择页仍显示无法载入。已有缓存时，如果在导入或删除写入期间打开选择页，会采用上一次的槽位。新版在同一把锁内检查槽位写入是否结束并读取快照；写入仍在进行时，提示 `Storage busy. MENU: back`，允许 MENU 返回。写入结束后正常重画会采用新槽位（全部删除后为 Off）；等待、退出和重新打开不追加读写或递交第二个任务。回放显式模拟了慢存储，不能据此判断实机黑屏或无法回放的原因。
 
