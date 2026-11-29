@@ -13,6 +13,7 @@ These files are offline research components, not a flashable camera image:
     lib/appFw.so
     share/app/string_*_{horizontal,vertical}.uxc
     cp/cpapp-b.bin
+    replay-symbols/{a9clut_ap,a9clut_cp}.elf
     build-manifest.json
 """
 from __future__ import annotations
@@ -1077,6 +1078,14 @@ def patch_all_uxc(out_app_dir: Path, *, expected_hashes: dict[str, str] | None =
 
 
 def verify_component_files(out_dir: Path, manifest: dict) -> None:
+    if "replay_elf_sha256" in manifest:
+        names = ("a9clut_ap.elf","a9clut_cp.elf")
+        if set(manifest["replay_elf_sha256"]) != set(names):
+            raise ValueError("expected both AP and CP replay ELFs")
+        for name in names:
+            with (out_dir / "replay-symbols" / name).open("rb") as src:
+                if hashlib.file_digest(src,"sha256").hexdigest() != manifest["replay_elf_sha256"][name]:
+                    raise ValueError(f"replay ELF differs: {name}")
     # Compare disk content with hashes computed from the in-memory build.
     for field, rel in (("appFw", "lib/appFw.so"), ("cpapp", "cp/cpapp-b.bin")):
         path = out_dir / rel
@@ -1096,7 +1105,17 @@ def verify_component_files(out_dir: Path, manifest: dict) -> None:
             raise ValueError(f"language resource readback differs: {name}")
 
 
-def build_all(out_dir: Path | None = None) -> dict:
+def require_committed_source(expected: str) -> None:
+    """Verify tracked sources for a build attributed to a specific commit."""
+    head = subprocess.check_output(["git","rev-parse","HEAD"],cwd=HERE,text=True).strip()
+    if head != expected:
+        raise ValueError(f"requested component source {expected}, found {head}")
+    subprocess.run(["git","diff","--quiet","HEAD","--","."],cwd=HERE,check=True)
+
+
+def build_all(out_dir: Path | None = None, *, source_commit: str | None = None) -> dict:
+    if source_commit is not None:
+        require_committed_source(source_commit)
     if out_dir is None:
         COMPONENT_BUILDS.mkdir(parents=True, exist_ok=True)
         out_dir = Path(tempfile.mkdtemp(prefix="build-", dir=COMPONENT_BUILDS))
@@ -1120,8 +1139,18 @@ def build_all(out_dir: Path | None = None) -> dict:
     resources: dict[str, str] = {}
     uxc_count = patch_all_uxc(out_dir / "share" / "app", expected_hashes=resources)
 
+    symbols = out_dir / "replay-symbols"
+    symbols.mkdir()
+    replay_sha = {}
+    for elf in (clut_ap_elf, clut_cp_elf):
+        linked = elf.read_bytes()
+        (symbols / elf.name).write_bytes(linked)
+        replay_sha[elf.name] = hashlib.sha256(linked).hexdigest()
+
     manifest = {
         "target": "ILCE-9M3 4.00",
+        "source_commit": source_commit,
+        "replay_elf_sha256": replay_sha,
         "profile": "research-components: photo looks and shutter sounds",
         "device_image": None,
         "lens_unlock": False,
@@ -1138,6 +1167,8 @@ def build_all(out_dir: Path | None = None) -> dict:
         ],
     }
     verify_component_files(out_dir, manifest)
+    if source_commit is not None:
+        require_committed_source(source_commit)
     (out_dir / "build-manifest.json").write_text(
         json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8"
     )
