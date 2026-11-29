@@ -18,6 +18,7 @@ class Faults(Manager):
     allow_runtime_rpc = False
     short_write = None
     pause_index_sync = False
+    pause_sd_read = False
     injected = 0
 
     def __init__(self, args, files):
@@ -47,6 +48,12 @@ class Faults(Manager):
             mu.reg_write(ap.A64.UC_ARM64_REG_X0, 1)
             return
         super()._on_code(mu, addr, size, data)
+        if self.pause_sd_read and name == 'fsys_read':
+            self.pause_sd_read = False
+            # The stub has returned bytes; resume at its caller, without
+            # invoking the simulated read a second time on the same buffer.
+            mu.reg_write(ap.A64.UC_ARM64_REG_PC, mu.reg_read(ap.A64.UC_ARM64_REG_X30))
+            mu.emu_stop()
 
     def _on_svc(self, mu, num, data):
         a = ap.A64
@@ -210,6 +217,104 @@ def selector_after_slow_delete(args, saved):
     assert len(h.file_calls) == reads and len(h.registered_jobs) == 1 and not h.sd_calls
 
 
+def leave_before_storage_claim(args, saved):
+    # The fixture delivers standby from the native registration call or the
+    # menu transition before dispatch. A late scheduler callback is real AP
+    # code, but these event orderings are not a device timing measurement.
+    for kind, action, state in (('scan','card_confirm',8), ('import','confirm_ok',7),
+                                ('delete','delall_ok',6)):
+        for exit_at in ('register', 'queued'):
+            h = Faults(args, saved)
+            if kind == 'delete':
+                h.open_delete_all()
+            else:
+                h.route(); h.finish(); h.choose(1, CARD)
+                if kind == 'import':
+                    h.pick_file(1)
+            h.routes.clear()
+            if exit_at == 'register':
+                h.on_register = 'standby'
+            assert h.hook(action,state) == 1
+            h.on_register = None
+            if exit_at == 'register':
+                assert h.word(0) == 0 and not h.routes, (kind,h.routes)
+            else:
+                assert h.routes == [(0,0x29a if kind == 'delete' else 0x298)]
+                # A different menu route closes the waiting flow even before
+                # its scheduler callback has run (no standby session change).
+                assert h.route(0x5a0) == 0x515 and h.word(0) == 0
+            old = h.registered_jobs[-1][1]
+            before = len(h.file_calls), len(h.sd_calls), dict(h.internal_fs), list(h.routes)
+            h.callback(old,2)
+            assert before == (len(h.file_calls),len(h.sd_calls),h.internal_fs,h.routes)
+            h.route()
+            # A stray completion from the delete controller does not pop the
+            # newly opened slot manager or publish the old ticket's error.
+            before = list(h.routes)
+            assert h.hook('delall_wait_tick') == 1 and h.word(0) == SLOTS
+            assert h.routes == before
+            if h.rows()[0] == '(Busy)':
+                h.finish()
+            assert h.rows()[0] == 'Look A'
+
+
+def distinct_wait_pages(args, saved):
+    for delete in (False,True):
+        h = Faults(args,saved)
+        if delete:
+            h.open_delete_all()
+            h.hook('delall_ok',6)
+        else:
+            h.route(); h.finish(); h.choose(1,CARD); h.pick_file(1)
+            h.hook('confirm_ok',7)
+        h.finish()
+        before = list(h.routes)
+        # Both writes are SAVING but the two factory pages have distinct
+        # completion handlers. The wrong one must not consume this result.
+        wrong,right = ('wait_tick','delall_wait_tick') if delete else ('delall_wait_tick','wait_tick')
+        assert h.hook(wrong) == 1 and h.word(0) == SAVING and h.routes == before
+        assert h.hook(right) == 1 and h.word(0) == (0 if delete else SLOTS)
+        assert h.routes[-1] == ((4,None) if delete else (3,0x156))
+
+
+def leave_coalesced_delete(args, saved):
+    h = Faults(args, saved)
+    h.open_delete_all()
+    preview = h.call('a9clut_worker_submit', ap.REQ_PREVIEW,0,0,0)
+    assert preview and len(h.registered_jobs) == 1
+    h.hook('delall_ok',6)
+    ticket, = struct.unpack('<I',h.mu.mem_read(h.bias+h.syms['wait_ticket'],4))
+    assert ticket and ticket != preview and len(h.registered_jobs) == 1
+    h.route(0x5a0)
+    h.finish()
+    assert h.poll(ticket) == -1410 and h.internal_fs == saved
+    assert not h.file_calls and not h.sd_calls and not h.rpc_log
+
+
+def leave_during_sd_read(elf,bias):
+    looks = Path(__file__).resolve().parents[1]/'build/a7m4-public-looks'
+    raw = (looks/'filters_fuji_acros.json').read_bytes()
+    for standby in (False,True):
+        h = Faults((*elf,bias,{'acros.json':raw}),{})
+        h.route(); h.finish(); h.choose(0,CARD); h.pick_file(0)
+        h.hook('confirm_ok',7)
+        h.pause_sd_read = True
+        worker = h.pause_worker()
+        assert not h.pause_sd_read
+        if standby:
+            h.standby()
+        else:
+            assert h.route(0x5a0) == 0x515
+        assert h.word(0) == 0
+        routes = list(h.routes)
+        h.resume_worker(worker)
+        assert h.word(0) == 0 and h.routes == routes
+        if standby:
+            assert ROOT+'L00.JSON' not in h.internal_fs
+        else:
+            assert h.internal_fs[ROOT+'L00.JSON'] == raw
+
+
 def selector_during_warm_write(args, saved, operations=(True, False), combined=False):
     for delete in operations:
         h = Faults(args, saved)
@@ -324,6 +429,11 @@ def main():
             assert seed.request(ap.REQ_SCAN) == seed.request(ap.REQ_IMPORT, 0) == 0
             waits_finish(args, seed.internal_fs)
             refused_metadata(args, seed.internal_fs)
+            leave_before_storage_claim(args, seed.internal_fs)
+            distinct_wait_pages(args, seed.internal_fs)
+            leave_during_sd_read(elf,bias)
+            if options.combined:
+                leave_coalesced_delete(args, seed.internal_fs)
             selector_during_warm_write(args, seed.internal_fs, combined=options.combined)
             selector_after_slow_delete(args, seed.internal_fs)
             if options.components:

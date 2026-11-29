@@ -64,6 +64,7 @@ static void drop_waiting(uint32_t ticket, int32_t rc) {
 }
 static void abandon(library_job *j) { drop_waiting(j->ticket, P4L_CANCELED); }
 void a9clut_metadata_drop_ticket(uint32_t ticket) { drop_waiting(ticket, P4L_CANCELED); }
+void a9clut_storage_drop_ticket(uint32_t ticket) { drop_waiting(ticket, P4L_CANCELED); }
 static void destroy(library_job *j) { abandon(j); clut_native_base_destroy(j); }
 static void dispose(library_job *j) { destroy(j); clut_native_sized_delete(j, sizeof(*j)); }
 

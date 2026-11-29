@@ -465,6 +465,18 @@ void a9clut_metadata_drop_ticket(uint32_t ticket) {
      * cache; no worker, including a late completion, ever writes UI state. */
     cancel_waiting(ticket, P4L_CANCELED);
 }
+void a9clut_storage_drop_ticket(uint32_t ticket) {
+    /* A storage request can replace a queued preview. Its request ticket
+     * then differs from the native job owner. Never stop an executing job. */
+    ap_lock();
+    const a9clut_worker_req *req = &g_a9clut_ap.pending_req;
+    if (ticket && !executing && g_a9clut_ap.req_pending && req->gen == ticket &&
+        is_storage(req->kind)) {
+        record_result(req, P4L_CANCELED);
+        g_a9clut_ap.req_pending = 0; release_job();
+    }
+    ap_unlock();
+}
 static void abandon(a9clut_seq_job *j) {
     if (j && j->magic == A9CLUT_JOB_MAGIC) cancel_waiting(j->owner, P4L_CANCELED);
 }

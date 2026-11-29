@@ -242,6 +242,7 @@ a9clut_ui_state *a9clut_ui_get_state(void);
 void a9clut_ui_load_slot_settings(a9clut_ui_state *, uint32_t slot);
 int32_t a9clut_selector_read_cache(a9clut_ui_state *); /* OK, BUSY (slot writer), or UNCERTAIN */
 void a9clut_metadata_drop_ticket(uint32_t ticket);
+void a9clut_storage_drop_ticket(uint32_t ticket);
 uint32_t         a9clut_ui_cl_is_active(void);
 uint32_t         a9clut_ui_scr7246_is_active(void);
 int32_t          a9clut_ui_open_selector(void);

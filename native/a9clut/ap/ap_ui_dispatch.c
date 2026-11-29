@@ -645,7 +645,7 @@ int32_t a9clut_hook_c7_dispatch(void *ctrl, const void *msg, uint32_t event) {
 
 /* ---------- 2. Shared scr7246 Header Swap & Coordinator (Chained before a9csnd) ---------- */
 
-static uint32_t wait_ticket, library_message;
+static uint32_t wait_ticket, wait_epoch, registering_wait, library_message;
 static uint32_t slot_ticket, replace_chosen;
 static int32_t slot_result;
 
@@ -689,7 +689,32 @@ static int request_slot_rows(a9clut_ui_state *ui) {
     slot_ticket = ticket;
     return 1;
 }
-#define submit_library(...) (wait_ticket = a9clut_worker_submit(__VA_ARGS__))
+/* Registration can call back into the UI before returning a ticket. Never
+ * navigate or publish that ticket on behalf of a page which has since left. */
+static void open_library_wait(void *controller, uint32_t mode, uint32_t scene,
+                              uint32_t kind, uint32_t slot, uint32_t arg, uint32_t card) {
+    a9clut_ui_state *ui = &g_a9clut_ui;
+    uint32_t epoch = ++wait_epoch;
+    wait_ticket = 0;
+    registering_wait = 1;
+    ui->scene = scene;
+    __atomic_store_n(&ui->mode, mode, __ATOMIC_RELEASE);
+    uint32_t ticket = a9clut_worker_submit(kind, slot, arg, card, NULL);
+    if (wait_epoch != epoch || ui->mode != mode || ui->scene != scene) {
+        a9clut_storage_drop_ticket(ticket);
+        return;
+    }
+    wait_ticket = ticket;  /* zero is a refused submission; let the page report it */
+    registering_wait = 0;
+    ui_route_scene(controller, scene);
+}
+
+static void leave_library_wait(void) {
+    ++wait_epoch;
+    registering_wait = 0;
+    if (wait_ticket) a9clut_storage_drop_ticket(wait_ticket);
+    wait_ticket = 0;
+}
 static uint32_t library_error(int32_t rc) {
     if (rc == P4L_UNCERTAIN) return A9CLUT_TXT_UNCERTAIN;
     if (rc == P4L_CANCELED) return A9CLUT_TXT_CANCELED;
@@ -725,6 +750,7 @@ static void set_clut_headers(int enable) {
 static void close_scr7246_flow(void) {
     a9clut_ui_state *ui = &g_a9clut_ui;
     if (a9clut_ui_scr7246_is_active()) {
+        leave_library_wait();
         if (slot_ticket) a9clut_metadata_drop_ticket(slot_ticket);
         slot_ticket = 0;
         set_clut_headers(0);
@@ -750,6 +776,8 @@ uintptr_t a9clut_hook_menu_route(void *controller, const uint32_t *scene,
         return clut_original_menu_route(controller, scene, secondary, third);
     }
     if (mid == A9CLUT_MENU_IMPORT_EDIT && *scene == A9CLUT_SCENE_SLOT_LIST) {
+        if (ui->mode == A9CLUT_UIM_SCR_SCAN || ui->mode == A9CLUT_UIM_SCR_SAVING)
+            leave_library_wait();
         if (a9clut_ui_cl_is_active()) forget_selector_ticket(ui);
         ui->scr_slot = 0u;
         ui->scr_action_delete = 0u;
@@ -1013,10 +1041,8 @@ int a9clut_hook_card_confirm(void *controller, const void *msg) {
     st = clut_native_controller_state((uint8_t *)controller + 0x190);
     if (st != 7u && st != 8u) return 1;
     ui->scr_card = (st == 8u) ? 0u : 1u;
-    ui->scene = A9CLUT_SCENE_WAIT;
-    __atomic_store_n(&ui->mode, A9CLUT_UIM_SCR_SCAN, __ATOMIC_RELEASE);
-    (void)submit_library(A9CLUT_REQ_SCAN, ui->scr_slot, 0u, ui->scr_card, NULL);
-    ui_route_scene(controller, A9CLUT_SCENE_WAIT);
+    open_library_wait(controller, A9CLUT_UIM_SCR_SCAN, A9CLUT_SCENE_WAIT,
+                      A9CLUT_REQ_SCAN, ui->scr_slot, 0u, ui->scr_card);
     return 1;
 }
 
@@ -1131,15 +1157,14 @@ int a9clut_hook_confirm_ok(void *controller, const void *msg) {
     if (ui->mode != A9CLUT_UIM_SCR_CONFIRM) return 1;
     st = clut_native_controller_state((uint8_t *)controller + 0x190);
     if (st == 7u) {
-        ui->scene = A9CLUT_SCENE_WAIT;
-        __atomic_store_n(&ui->mode, A9CLUT_UIM_SCR_SAVING, __ATOMIC_RELEASE);
         if (ui->scr_action_delete) {
-            (void)submit_library(A9CLUT_REQ_DELETE, 0u, (1u << ui->scr_slot), 0u, NULL);
+            open_library_wait(controller, A9CLUT_UIM_SCR_SAVING, A9CLUT_SCENE_WAIT,
+                              A9CLUT_REQ_DELETE, 0u, 1u << ui->scr_slot, 0u);
         } else {
-            (void)submit_library(replace_chosen ? A9CLUT_REQ_IMPORT : A9CLUT_REQ_IMPORT_EMPTY, ui->scr_slot,
-                                       ui->scr_file_row, ui->scr_card, NULL);
+            open_library_wait(controller, A9CLUT_UIM_SCR_SAVING, A9CLUT_SCENE_WAIT,
+                              replace_chosen ? A9CLUT_REQ_IMPORT : A9CLUT_REQ_IMPORT_EMPTY,
+                              ui->scr_slot, ui->scr_file_row, ui->scr_card);
         }
-        ui_route_scene(controller, A9CLUT_SCENE_WAIT);
     } else {
         ui->scene = A9CLUT_SCENE_SLOT_LIST;
         __atomic_store_n(&ui->mode, A9CLUT_UIM_SCR_SLOTS, __ATOMIC_RELEASE);
@@ -1160,7 +1185,8 @@ int a9clut_hook_confirm_cancel(void *controller, const void *msg) {
 int a9clut_hook_wait_tick(void *controller) {
     a9clut_ui_state *ui = &g_a9clut_ui;
     if (!a9clut_ui_scr7246_is_active()) return clut_chain_wait_tick(controller);
-    if (ui->mode != A9CLUT_UIM_SCR_SCAN && ui->mode != A9CLUT_UIM_SCR_SAVING) return 1;
+    if (registering_wait || ui->scene != A9CLUT_SCENE_WAIT ||
+        (ui->mode != A9CLUT_UIM_SCR_SCAN && ui->mode != A9CLUT_UIM_SCR_SAVING)) return 1;
     int32_t result;
     if (a9clut_library_poll(wait_ticket, &result)) return 1;
     library_message = library_error(result);
@@ -1215,10 +1241,8 @@ int a9clut_hook_delall_ok(void *controller, const void *msg) {
         library_message = 0; close_scr7246_flow(); ui_route_back(controller); return 1;
     }
     if (st == 6u) {
-        ui->scene = A9CLUT_SCENE_DELALL_WAIT;
-        __atomic_store_n(&ui->mode, A9CLUT_UIM_SCR_SAVING, __ATOMIC_RELEASE);
-        (void)submit_library(A9CLUT_REQ_DELETE, 0u, 0xFFFFu, 0u, NULL);
-        ui_route_scene(controller, A9CLUT_SCENE_DELALL_WAIT);
+        open_library_wait(controller, A9CLUT_UIM_SCR_SAVING, A9CLUT_SCENE_DELALL_WAIT,
+                          A9CLUT_REQ_DELETE, 0u, 0xFFFFu, 0u);
     } else {
         close_scr7246_flow();
         ui_route_back(controller);
@@ -1228,6 +1252,8 @@ int a9clut_hook_delall_ok(void *controller, const void *msg) {
 
 int a9clut_hook_delall_wait_tick(void *controller) {
     if (!a9clut_ui_scr7246_is_active()) return clut_chain_delall_wait_tick(controller);
+    if (registering_wait || g_a9clut_ui.scene != A9CLUT_SCENE_DELALL_WAIT ||
+        g_a9clut_ui.mode != A9CLUT_UIM_SCR_SAVING) return 1;
     int32_t result;
     if (a9clut_library_poll(wait_ticket, &result)) return 1;
     library_message = library_error(result);
