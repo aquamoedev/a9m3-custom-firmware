@@ -24,7 +24,10 @@ def audit(archive, stock, sectors):
     regular(archive, ARCHIVE_SIZE)
     regular(stock, LENGTH)
     with stock.open("rb") as inp:
-        stock_sha = hashlib.file_digest(inp, "sha256").hexdigest()
+        reference = hashlib.sha256()
+        for block in iter(lambda: inp.read(1 << 20), b""):
+            reference.update(block)
+        stock_sha = reference.hexdigest()
     if stock_sha != STOCK_SHA256:
         raise ValueError("reference file does not match factory ILCE-9M3 4.00 CP")
     # The full archive and per-sector backups contain raw storage-order bytes.

@@ -1,9 +1,12 @@
-"""Read-only archive comparison for ILCE-9M3 4.00 (Linux/WSL, debugfs)."""
+"""Read-only archive comparison for ILCE-9M3 4.00 (Linux/WSL: debugfs or mtools)."""
+import argparse
 import hashlib
 import json
 from pathlib import Path
 import re
 import subprocess
+
+import audit_cp_backup as cp
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "output"
@@ -59,6 +62,65 @@ def member_hash(image, member):
     return h.hexdigest()
 
 
+def staging_comparison():
+    """Compare named files inside historical FAT images with the physical backup."""
+    if digest(cp.ARCHIVE) != NOR_HASH:
+        raise ValueError("unexpected full NOR archive")
+    nor = cp.audit(cp.ARCHIVE, cp.STOCK, cp.SECTORS)
+    if not nor["factory_match"] or nor["matching_sectors"] != nor["saved_sectors"]:
+        raise ValueError("physical backup does not match its CP reference/sector files")
+    # Pin the named research build independently of the older 'combined'
+    # image; the shared filenames alone don't identify an installation.
+    research = OUT / "research/photo-look-components/d004099"
+    manifest = json.loads((research/"build-manifest.json").read_text(encoding="utf-8"))
+    candidate_hash = digest(research/"cp/cpapp-b.bin")
+    if (manifest["source_commit"] != "d0040992a7c332120238e66e99ea2a74bca973b6"
+            or manifest["device_image"] is not None or manifest["lens_unlock"]
+            or candidate_hash != "a38a2cc307f658850eb0e627007cc13a89f45e4077ffccfb921b29043aaffcc7"
+            or candidate_hash != manifest["cpapp"]["sha256_out"]):
+        raise ValueError("research CP identity differs from its manifest")
+    refs = {"archived_physical_cp": nor["archived_cp_sha256"],
+            "research_d004099": candidate_hash,
+            "older_combined": digest(OUT/"a9m3-combined/cp/cpapp-b.bin"),
+            "experimental_lens_build": digest(OUT/"a9m3-lens-unlock/cpapp-b.bin")}
+    if (refs["older_combined"] != "81c11d7f6cd9c804db7f49d6548509d71240153ab187a8d5e61fbb6b5718c899"
+            or refs["experimental_lens_build"] != "3b11155e7d7519d9caccbc04c8e51e0774273760ac3aba7239e183825f771a25"):
+        raise ValueError("historical comparison builds changed")
+    files = [OUT/"live-backup/nflasha8_live.bin", OUT/"pre-clut-backup/nflasha8_pre.bin"]
+    files += [OUT/"fastboot-flash"/f"nflasha8_{suffix}.bin"
+              for suffix in ("combined", "lens_unlock", "user_img_safe")]
+    files += [NOR/name for name in ("nflasha8.bin", "nflasha8_current_20261024.bin",
+                                    "nflasha8_pre20261025.bin", "nflasha8_readback.bin",
+                                    "final_20261025/nflasha8.bin")]
+    # Fixed allowlist from the extracted 4.00 staging filesystem. The
+    # additional nor_ldr.img in these archives has no loose package peer.
+    names = ("DGU.bin", "DmmCfg.bin", "MIS.bin", "OldAmtCL.bin", "SysSound.bin",
+             "cpImg.dat", "loader_spi.bin", "mini_ldr.bin", "pcie_phy_fw.bin", "tomco.txt")
+    peers = {name: digest(cp.STOCK.parent/name) for name in names}
+    def fat_member(image, name, length):
+        r = subprocess.run(["mcopy", "-i", str(image), "::/" + name, "-"],
+                           capture_output=True, check=True)
+        if r.stderr or len(r.stdout) != length:
+            raise ValueError(f"unexpected FAT member length or diagnostics: {image}: {name}")
+        return hashlib.sha256(r.stdout).hexdigest()
+    rows = {}
+    for image in files:
+        cp.regular(image, 64*MIB)
+        # Read through the FAT directory and cluster chain; no guessed raw
+        # offset, mount, filesystem repair or binary patch.
+        member = fat_member(image, "cpapp-b.bin", cp.LENGTH)
+        others = {n: fat_member(image, n, (cp.STOCK.parent/n).stat().st_size) for n in names}
+        rows[image.relative_to(ROOT.parent).as_posix()] = {
+            "partition_sha256": digest(image), "cp_bytes": cp.LENGTH, "cp_sha256": member,
+            "matches": [name for name, h in refs.items() if h == member],
+            "archived_nor_ldr_img_sha256": fat_member(image, "nor_ldr.img", 417792),
+            "different_companions": {n: h for n, h in others.items() if h != peers[n]}}
+    return {"scope": "local archive identity only; no device read, install or recovery test",
+            "nor_sha256": NOR_HASH, "references": refs,
+            "package_companion_sha256": peers, "archived_nor_ldr_img_bytes": 417792,
+            "staging_images": rows}
+
+
 def main():
     layout = [("cetus_nor.bin", 51*MIB)]
     layout += [(f"nor_chunk_0x{n*MIB:x}.bin", 2*MIB) for n in range(51, 63, 2)]
@@ -99,4 +161,9 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--staging", action="store_true", help="compare CP staging files with archived NOR")
+    if parser.parse_args().staging:
+        print(json.dumps(staging_comparison(), indent=2))
+    else:
+        main()
