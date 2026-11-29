@@ -53,13 +53,16 @@ int a9clut_saved_still_values(int16_t out[8]) {
     return ready;
 }
 #else
+/* Protected by the AP state lock, independent of the resident directory.
+ * Only the serialized worker publishes the full table + library identity. */
+static uint32_t frame_hidden;
 /* Take a consistent copy without waiting or performing I/O. The
  * ordinary still-mode entry may consume it; it is not a per-exposure callback. */
 int a9clut_ap_frame_selection(a9clut_frame_look *out, a9clut_library_source *library) {
     uint32_t expected = 0;
     if (!out || !__atomic_compare_exchange_n(&g_a9clut_ap.lock, &expected, 1u, 0,
             __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) return 0;
-    int ready = __atomic_load_n(&g_a9clut_ap.cp_synced, __ATOMIC_ACQUIRE) &&
+    int ready = !frame_hidden && __atomic_load_n(&g_a9clut_ap.cp_synced, __ATOMIC_ACQUIRE) &&
         g_a9clut_ap.active_session == __atomic_load_n(&g_a9clut_ap.cp_session, __ATOMIC_ACQUIRE) &&
         a9clut_is_custom_marker(g_a9clut_ap.active_marker) && g_a9clut_ap.active_generation;
     if (ready) {
@@ -100,6 +103,30 @@ static int32_t rpc_call(const void *req, size_t req_len, a9clut_rpc_reply *rep, 
         return AP_REPLY_UNCERTAIN;
     }
     return rep->status;
+}
+
+/* The peer can change before synchronous RPC returns. Stop admitting NEW
+ * ordinary settings sources before sending; previously frozen sources keep
+ * their own identity. Never hold the AP lock across transport. */
+static int32_t selection_rpc(const a9clut_rpc_req_hdr *req, size_t len,
+                             a9clut_rpc_reply *rep, uint32_t session) {
+    ap_lock();
+    uint32_t was_hidden = frame_hidden;
+    frame_hidden = 1u;
+    ap_unlock();
+    int32_t rc = rpc_call(req, len, rep, session);
+    /* An explicit CP rejection before activation preserves the old selection.
+     * Stale/ambiguous replies must not revalidate it. A successful call stays
+     * hidden until the worker publishes the matching bank, digest and slot. */
+    if (req->op != A9CLUT_OP_OFF &&
+        (rc == A9CLUT_ST_BAD_ARG || rc == A9CLUT_ST_BUSY || rc == A9CLUT_ST_NOT_READY ||
+         rc == A9CLUT_ST_STATE || rc == A9CLUT_ST_FORMAT || rc == A9CLUT_ST_CRC ||
+         rc == A9CLUT_ST_NO_MEM)) {
+        ap_lock();
+        if (session == power_session()) frame_hidden = was_hidden;
+        ap_unlock();
+    }
+    return rc;
 }
 
 /* ---------- Synchronous RPC Primitives ---------- */
@@ -158,7 +185,7 @@ static int32_t select_in_session(uint32_t bank, uint64_t gen, const uint8_t sha[
     req.hdr.reserved = sizeof(req);
     cache_copy(req.content_sha256, sha, sizeof(req.content_sha256));
 
-    int32_t rc = rpc_call(&req, sizeof(req), &rep, session);
+    int32_t rc = selection_rpc(&req.hdr, sizeof(req), &rep, session);
     if (rc == A9CLUT_ST_OK && (bank >= A9CLUT_MAX_BANKS || !gen || rep.bank != bank ||
         rep.style_marker != a9clut_bank_to_marker(bank) || rep.gen_lo != (uint32_t)gen ||
         rep.gen_hi != (uint32_t)(gen >> 32))) return AP_REPLY_UNCERTAIN;
@@ -177,7 +204,7 @@ static int32_t off_in_session(uint32_t session) {
     req.api_id   = A9CLUT_IPC_API_ID;
     req.magic    = A9CLUT_RPC_MAGIC;
     req.seq      = next_seq();
-    int32_t rc = rpc_call(&req, sizeof(req), &rep, session);
+    int32_t rc = selection_rpc(&req, sizeof(req), &rep, session);
     if (rc == A9CLUT_ST_OK && (rep.style_marker || rep.bank != UINT32_MAX || rep.gen_lo || rep.gen_hi))
         return AP_REPLY_UNCERTAIN;
     return rc;
@@ -285,7 +312,8 @@ static int32_t upload_in_session(const p4_json_result *res, const p6_settings *s
     creq.flags        = activate ? 1u : 0u;
     creq.expected_crc = ~cache_crc_update(~0u, res->envelope, res->envelope_bytes);
 
-    rc = rpc_call(&creq, sizeof(creq), &rep, session);
+    rc = activate ? selection_rpc(&creq.hdr, sizeof(creq), &rep, session)
+                  : rpc_call(&creq, sizeof(creq), &rep, session);
     if (rc != A9CLUT_ST_OK) return rc;
 
     uint64_t gen = (uint64_t)rep.gen_lo | ((uint64_t)rep.gen_hi << 32);
@@ -600,6 +628,7 @@ static int32_t apply_slot(uint32_t slot, const p6_settings *st, int is_commit, u
     cache_copy(g_a9clut_ap.active_content_sha256, resident[bank].content_sha256,
                sizeof(g_a9clut_ap.active_content_sha256));
     g_a9clut_ap.active_strength = resident[bank].strength;
+    frame_hidden = 0u;
     __atomic_store_n(&g_a9clut_ap.cp_synced, 1u, __ATOMIC_RELEASE);
     ap_unlock();
     if (is_commit) return p6_library_commit(g_a9clut_ap.lib_ctx, slot, &snap->slot[slot].id, &eff_st);
@@ -683,6 +712,7 @@ static int32_t stop_runtime(uint32_t session) {
     g_a9clut_ap.active_generation = 0;
     ap_zero(g_a9clut_ap.active_content_sha256, sizeof(g_a9clut_ap.active_content_sha256));
     g_a9clut_ap.active_strength = 0;
+    frame_hidden = 0u;
     ap_unlock();
     return P4L_OK;
 #endif
