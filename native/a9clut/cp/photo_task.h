@@ -13,7 +13,10 @@ typedef struct {
 } a9photo_book;
 
 /* A trusted provider must attach this identity to the exact native settings
- * snapshot being compared, before the task observer runs. No production
+ * snapshot being compared, before the task observer runs. A previous task
+ * can overwrite this shared snapshot's colors without changing its ID or
+ * even its bytes. Invalidate its old provenance on that write, including
+ * for later tasks whose own refresh predicate is false. No production
  * provider exists. Neither an equal sequence nor a valid bank alone proves
  * provenance. The domain tag rejects an accidental AP source record (whose
  * word here is always 1). It does not establish the association. NULL means

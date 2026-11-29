@@ -100,22 +100,23 @@ class StillRefresh(FactoryCapturePublication):
         self.vm.emu_start(start | 1, stop, count=4096)
         assert self.vm.reg_read(arm.UC_ARM_REG_PC) == stop, hex(stop)
 
-    def run_refresh(self, capture_id, refresh_state):
+    def run_refresh(self, capture_id, refresh_state, *, task=TASK):
         self.executed.clear()
+        self._map(task, 0x6900)
         self.vm.mem_write(CAPTURE_REQUEST, struct.pack('<I', capture_id))
         self.vm.mem_write(REFRESH_STATE, struct.pack('<I', refresh_state))
-        self.vm.mem_write(TASK + TASK_ID, b'\x00' * 4)
-        self.vm.mem_write(TASK + TASK_REFRESH, b'\xff')
-        self._slice(SET_TASK, TASK_READY, R4=TASK, R8=CAPTURE_REQUEST, R9=TASK_ID)
+        self.vm.mem_write(task + TASK_ID, b'\x00' * 4)
+        self.vm.mem_write(task + TASK_REFRESH, b'\xff')
+        self._slice(SET_TASK, TASK_READY, R4=task, R8=CAPTURE_REQUEST, R9=TASK_ID)
         assert {READ_STATE, 0x4C32CE, 0x4C32DC} <= self.executed
-        assert self._read(TASK + TASK_ID, 4) == struct.pack('<I', capture_id)
-        assert self._read(TASK + TASK_REFRESH, 1) == bytes([bool(refresh_state)])
+        assert self._read(task + TASK_ID, 4) == struct.pack('<I', capture_id)
+        assert self._read(task + TASK_REFRESH, 1) == bytes([bool(refresh_state)])
 
-        self._slice(REFRESH, HANDOFF, R4=TASK)
+        self._slice(REFRESH, HANDOFF, R4=task)
         assert {READ_SNAPSHOT, 0xBA78EC, 0xBA55FC, 0xBA57EC} <= self.executed
         assert (self.executed & COLOR_STORES) == (COLOR_STORES if refresh_state else set())
         assert (READ_CURRENT in self.executed) == bool(refresh_state)
-        assert self.vm.reg_read(arm.UC_ARM_REG_R0) == TASK + 0x20
+        assert self.vm.reg_read(arm.UC_ARM_REG_R0) == task + 0x20
         assert self.vm.reg_read(arm.UC_ARM_REG_R1) == PAYLOAD
         return self.capture()
 
@@ -156,6 +157,43 @@ def main():
               + ', '.join(map(str, values[1:])) + ')')
     print('[PASS] In this fixture ON changed the nine color fields; current B stayed unchanged')
     print('[PASS] Both branches passed the same snapshot payload to the task initializer')
+
+    # The previous ON branch modified shared RAM. A distinct task may now
+    # take the no-refresh branch after current settings have changed again.
+    # Keep the CP wrapper, shared snapshot and original task memory alive.
+    other = TASK + 0x6900
+    c = make_settings(b, (0, 2, 1, 0, 1, 0, 4, 3, 1), 67)
+    vm.stage(c)
+    mixed = make_settings(a, b_values, a_count)
+    assert vm.refresh(a_id, companion=1) == Capture(a_id, 1, mixed, 1)
+    result = vm.run_refresh(a_id, 0, task=other)
+    assert result == Capture(a_id, 1, mixed, 1)
+    assert vm._read(SOURCE, PAYLOAD_BYTES) == c
+    assert vm._read(TASK + TASK_REFRESH, 1) == b'\x01'
+    assert vm._read(other + TASK_REFRESH, 1) == b'\x00'
+    # The full-copy control can restore current colors at the very same
+    # shared address. Reuse of the numeric request ID is a fixture input.
+    vm.release(a_id)
+    assert vm.publish(a_id).published == Capture(a_id, 1, c, 0)
+    assert vm.run_refresh(a_id, 0, task=other) == Capture(a_id, 1, c, 0)
+    print('[PASS] A second task without refresh receives B colors in the A snapshot; '
+          'same-ID companion update does not restore A. Fresh full copy yields C.')
+
+    # Control: equal native color values make the first task's writes
+    # invisible in the second task's input, even with the complete payload.
+    second_inputs = []
+    for earlier_refresh in (0, 1):
+        vm.release(a_id)
+        vm.stage(a)
+        vm.publish(a_id)
+        vm.stage(make_settings(b_template, a_values, b_count))
+        vm.run_refresh(a_id, earlier_refresh)
+        assert (vm.executed & COLOR_STORES) == (COLOR_STORES if earlier_refresh else set())
+        vm.stage(c)
+        second_inputs.append(vm.run_refresh(a_id, 0, task=other))
+    assert second_inputs == [Capture(a_id, 1, a, 0)] * 2
+    print('[PASS] Earlier rewrite vs no rewrite with equal native colors: '
+          'identical complete snapshot for the later task in both histories.')
 
 
 if __name__ == '__main__':
