@@ -39,6 +39,8 @@ HANDLE, CALLER, LOOKUP = 0x1234, 0x2345, 0x3456
 
 
 class Replay:
+    ranges = RANGES
+
     def __init__(self, path):
         image = path.read_bytes()
         digest = hashlib.sha256(image).hexdigest()
@@ -46,12 +48,12 @@ class Replay:
             raise ValueError(f"stock CP SHA-256 mismatch: {digest}")
         self.vm = Uc(UC_ARCH_ARM, UC_MODE_THUMB)
         self.pages = set()
-        for lo, hi, expected in RANGES:
+        for lo, hi, expected in self.ranges:
             first, limit = lo - VA_BASE, hi - VA_BASE
             if not 0 <= first < limit <= len(image):
                 raise ValueError(f"range outside CP file: {lo:#x}..{hi:#x}")
             data = image[first:limit]
-            if hashlib.sha256(data).hexdigest() != expected:
+            if expected is not None and hashlib.sha256(data).hexdigest() != expected:
                 raise ValueError(f"range disagrees with IDA: {lo:#x}..{hi:#x}")
             self.map(lo, hi - lo)
             self.vm.mem_write(lo, data)
@@ -67,15 +69,15 @@ class Replay:
     def check_pc(self, vm, address, size, _data):
         if address == self.stop:
             vm.emu_stop()
-        elif not any(lo <= address and address + size <= hi for lo, hi, _ in RANGES):
+        elif not any(lo <= address and address + size <= hi for lo, hi, _ in self.ranges):
             raise RuntimeError(f"instruction outside verified ranges: {address:#x}")
 
-    def run(self, start, stop, **regs):
+    def run(self, start, stop, *, count=48, **regs):
         self.stop = stop
         self.map(stop)
         for name, value in regs.items():
             self.vm.reg_write(getattr(arm, f"UC_ARM_REG_{name.upper()}"), value)
-        self.vm.emu_start(start | 1, 0, count=48)
+        self.vm.emu_start(start | 1, 0, count=count)
         assert self.reg("pc") == stop, hex(self.reg("pc"))
 
     def reg(self, name):
