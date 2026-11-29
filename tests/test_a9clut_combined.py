@@ -771,12 +771,21 @@ def run_m4_ui_unicorn(load_bias: int) -> None:
     st = read_ui_state()
     assert st["mode"] == 2 and st["scene"] == 0xC7 and st["detail_cell"] == 0
 
+    # From contrast, left wraps to strength. Navigation alone neither
+    # changes an edit nor queues a color preview.
+    call_fn("a9clut_hook_c7_dispatch", ctrl, 0, EVT_KEY_LEFT)
+    assert read_ui_state()["detail_cell"] == 8
+    call_fn("a9clut_hook_c7_dispatch", ctrl, 0, EVT_KEY_RIGHT)
+    assert read_ui_state()["detail_cell"] == 0
+
     # Verify exact (widget_idx - 80) != detail_cell visibility rule across cells 0..8
     for cell in range(9):
         for w in range(80, 89):
             vis = call_fn("a9clut_ui_detail_hitbox_visible", w)
             assert vis == (1 if (w - 80) != cell else 0), f"Hitbox mismatch cell={cell} w={w}"
-        call_fn("a9clut_hook_c7_dispatch", SCRATCH + 0x1000, 0, EVT_KEY_DOWN)
+        call_fn("a9clut_hook_c7_dispatch", ctrl, 0, EVT_KEY_RIGHT)
+    after_nav = read_ui_state()
+    assert all(after_nav[k] == st[k] for k in ("detail_cell", "edit_delta", "edit_strength", "preview_count"))
 
     # Touch widget 88 -> focuses cell 8 (Effect Strength)
     mu.mem_write(msg_va, struct.pack("<7I", 4, 0, EVT_TOUCH_WIDGET, 0, 88, 0xC7, 0))
@@ -784,13 +793,14 @@ def run_m4_ui_unicorn(load_bias: int) -> None:
     assert read_ui_state()["detail_cell"] == 8
     # Step strength 100 -> 90 -> 80 -> 70%
     for expected_s in (90, 80, 70):
-        call_fn("a9clut_hook_c7_dispatch", SCRATCH + 0x1000, 0, EVT_KEY_LEFT)
+        call_fn("a9clut_hook_c7_dispatch", ctrl, 0, EVT_KEY_DOWN)
         assert read_ui_state()["edit_strength"] == expected_s
+        assert read_ui_state()["detail_cell"] == 8
     # Step contrast (cell 0) +2
     mu.mem_write(msg_va, struct.pack("<7I", 4, 0, EVT_TOUCH_WIDGET, 0, 80, 0xC7, 0))
     call_fn("a9clut_hook_c7_dispatch", SCRATCH + 0x1000, msg_va, EVT_TOUCH_WIDGET)
-    call_fn("a9clut_hook_c7_dispatch", SCRATCH + 0x1000, 0, EVT_KEY_RIGHT)
-    call_fn("a9clut_hook_c7_dispatch", SCRATCH + 0x1000, 0, EVT_KEY_RIGHT)
+    call_fn("a9clut_hook_c7_dispatch", ctrl, 0, EVT_KEY_UP)
+    call_fn("a9clut_hook_c7_dispatch", ctrl, 0, EVT_KEY_UP)
     assert read_ui_state()["edit_delta"][0] == 2
     # Commit detail edits (OK) -> returns to 0xC6 cleanly (async commit drained by worker!)
     call_fn("a9clut_hook_c7_dispatch", SCRATCH + 0x1000, 0, EVT_KEY_OK)

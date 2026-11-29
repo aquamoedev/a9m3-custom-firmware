@@ -595,20 +595,29 @@ int32_t a9clut_hook_c7_dispatch(void *ctrl, const void *msg, uint32_t event) {
         }
     }
 
-    if (is_evt_up(event)) {
+    /* Keep the separately shipped native-controls editor's key layout.
+     * The full-look editor follows the A7M4 horizontal parameter strip. */
+#ifdef A9CLUT_NATIVE_SCALARS
+    const int previous = is_evt_up(event), next = is_evt_down(event);
+    const int decrease = is_evt_left(event), increase = is_evt_right(event);
+#else
+    const int previous = is_evt_left(event), next = is_evt_right(event);
+    const int decrease = is_evt_down(event), increase = is_evt_up(event);
+#endif
+    if (previous) {
         ui->detail_cell = (ui->detail_cell == 0u) ? (A9CLUT_DETAIL_CELL_COUNT - 1u)
                                                   : (ui->detail_cell - 1u);
         return 1;
     }
-    if (is_evt_down(event)) {
+    if (next) {
         ui->detail_cell = (ui->detail_cell + 1u) % A9CLUT_DETAIL_CELL_COUNT;
         return 1;
     }
-    if (is_evt_left(event) || is_evt_dccw(event)) {
+    if (decrease || is_evt_dccw(event)) {
         adjust_detail_cell(ui, -1);
         return 1;
     }
-    if (is_evt_right(event) || is_evt_dcw(event)) {
+    if (increase || is_evt_dcw(event)) {
         adjust_detail_cell(ui, +1);
         return 1;
     }

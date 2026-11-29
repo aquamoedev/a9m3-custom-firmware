@@ -825,12 +825,12 @@ def run_at_bias(secs, syms, relocs, bias, sd_files):
     assert struct.unpack('<8h', reboot.mu.mem_read(ui + 60, 16)) == defaults
     assert not reboot.rpc_log
     assert reboot.call('a9clut_ui_enter_detail') == 0
-    assert reboot.call('a9clut_hook_c7_dispatch', 0, 0, 0x02010009) == 1  # contrast +1
+    assert reboot.call('a9clut_hook_c7_dispatch', 0, 0, 0x02010000) == 1  # up: contrast +1
     assert struct.unpack('<8h', reboot.mu.mem_read(ui + 20, 16)) == (3,-1,0,0,0,0,0,0)
     for _ in range(6):
-        reboot.call('a9clut_hook_c7_dispatch', 0, 0, 0x02010003)
+        reboot.call('a9clut_hook_c7_dispatch', 0, 0, 0x02010009)  # right: next item
     for _ in range(4):
-        reboot.call('a9clut_hook_c7_dispatch', 0, 0, 0x02010006)
+        reboot.call('a9clut_hook_c7_dispatch', 0, 0, 0x02010003)  # down: lower value
     assert struct.unpack('<8h', reboot.mu.mem_read(ui + 20, 16)) == (3,-1,0,0,0,0,-2,0)
 
     # 5. Standby and capture leave private transport idle even with a saved look.
