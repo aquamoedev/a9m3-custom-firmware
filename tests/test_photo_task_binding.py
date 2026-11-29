@@ -13,6 +13,7 @@ import hashlib
 import json
 import struct
 import tempfile
+import uuid
 from pathlib import Path
 
 from factory_grid_work import FactoryGridWork
@@ -23,7 +24,7 @@ from test_photo_look_apply import APWithCP, ap, cp
 ROOT = Path(__file__).resolve().parents[1]
 STRIDE, DESC = 0x6900, 0x343c
 POOL = 0x013bf54c
-CP_CAPTURE_ST = 0x43505354
+CP_CAPTURE_ST = 0x43505332
 FILES = {
     'acros': 'ffd83376abc31fcbe1d67241064db69af0f36e631ea81e4b0dd3ea6c5eda3dff',
     'velvia': '1622a5110557acfd83de60d9069f23c1b412e4173491622af7ab7be56b272baa',
@@ -38,10 +39,18 @@ class SnapshotLook:
     bank: int
     strength: int
     sha: bytes
+    slot: int
+    revision: int
+    uuid: bytes
 
     def encode(self):
-        return struct.pack('<Q4I32s', self.generation, self.sequence,
-                           self.snapshot_kind, self.bank, self.strength, self.sha)
+        return struct.pack('<Q4I32sII16s', self.generation, self.sequence,
+                           self.snapshot_kind, self.bank, self.strength, self.sha,
+                           self.slot, self.revision, self.uuid)
+
+    def selection(self):
+        return struct.pack('<QII32sII16s', self.generation, self.bank, self.strength,
+                           self.sha, self.slot, self.revision, self.uuid)
 
 
 class CapturePoolReplay:
@@ -296,13 +305,27 @@ def main(cp_elf=None):
             assert ok and bytes(peer.mu.mem_read(out-2, 52)) == sentinel[:2] + expected + b'ZZ'
         def select(slot):
             assert host.request(ap.REQ_PREVIEW, slot) == 0
-        def snapshot_look(slot, sequence=0xAA):
+        def snapshot_look(slot, sequence=0xAA, *, doc=None):
             # Fixture only: capture the publication when constructing this
             # snapshot, never when the Image is delivered.
             status, bank, marker, generation = peer.send_rpc(cp.OP_STATUS, 0x8100 + slot)
             assert status == 0 and marker == 0xC0 + bank and generation
-            return SnapshotLook(generation, sequence, CP_CAPTURE_ST, bank, 100,
-                                bytes.fromhex(docs[slot]['payload_sha256']))
+            doc = docs[slot] if doc is None else doc
+            look = SnapshotLook(generation, sequence, CP_CAPTURE_ST, bank, 100,
+                                bytes.fromhex(doc['payload_sha256']),slot,doc['revision'],
+                                uuid.UUID(doc['id']).bytes)
+            at = book+0x1a00
+            assert peer.call(peer.syms['a9clut_cp_read_selection'],at)
+            assert bytes(peer.mu.mem_read(at,72)) == look.selection()
+            return look
+
+        def task_selection(ticket, task, expected):
+            at = book+0x1a00
+            guard = bytes([0xa5])*80
+            peer.mu.mem_write(at-4,guard)
+            assert call('read_selection',ticket,task,at) == (expected is not None)
+            assert bytes(peer.mu.mem_read(at-4,80)) == (
+                guard if expected is None else guard[:4]+expected.selection()+guard[-4:])
         def bank_refs(look):
             # cp_engine.h: initialized, active_marker, active_lease, cache.
             cache = peer.syms['g_a9clut_cp'] + 8 + ctypes.sizeof(ap.m1.P6cLease)
@@ -470,6 +493,7 @@ def main(cp_elf=None):
             replace(look_b, snapshot_kind=0),
             replace(look_b, snapshot_kind=1),  # the AP source kind is not a CP capture
             replace(look_b, snapshot_kind=2),
+            replace(look_b, snapshot_kind=0x43505354),  # legacy 56-byte snapshot
             replace(look_b, sequence=look_b.sequence + 1),
             replace(look_b, bank=63),
             replace(look_b, generation=0),
@@ -477,6 +501,10 @@ def main(cp_elf=None):
             replace(look_b, sha=look_a.sha),
             replace(look_b, sha=look_b.sha[:-1] + bytes([look_b.sha[-1] ^ 1])),
             replace(look_b, strength=look_b.strength - 1),
+            replace(look_b, slot=16),
+            replace(look_b, revision=0),
+            replace(look_b, revision=look_b.revision+1),
+            replace(look_b, uuid=look_a.uuid),
         ):
             assert pool.begin(take) and pool.observe(site, wrong)
             assert not pool.observe(site, look_b)
@@ -548,6 +576,58 @@ def main(cp_elf=None):
         cc1(None, td_disable, None)
         assert pool.take_native() == 0 and pool.word(POOL + 8) == 0
         pool.release_native(tc, registered=False)
+        # Both fixture snapshots refer to one immutable publication. Move
+        # its JSON to slot 15, replace slot 0 with another recipe, then ask
+        # the two still-held owners for their selections after global Off.
+        first, second = base+4*STRIDE, base+5*STRIDE
+        pool.activate(base,6,(first,second))
+        select(0)
+        early = snapshot_look(0)
+        assert pool.take_native() == first
+        one = pool.register(first,pool.image(first),early)
+        assert one
+        task_selection(one,first,None)
+        select(1)
+        assert host.request(ap.REQ_DELETE,0,1) == 0
+        assert host.request(ap.REQ_SCAN) == 0
+        assert host.request(ap.REQ_IMPORT,15,0) == 0
+        select(15)
+        later = snapshot_look(15,doc=docs[0])
+        assert later == replace(early,slot=15)
+        assert not pool.register(first,pool.image(first),later)
+        assert pool.take_native() == second
+        two = pool.register(second,pool.image(second),later)
+        assert two and two != one
+        assert host.request(ap.REQ_DELETE,0,1<<1) == 0
+        assert host.request(ap.REQ_SCAN) == 0
+        assert host.request(ap.REQ_IMPORT,0,1) == 0
+        select(0)
+        assert snapshot_look(0,doc=docs[1]).uuid != early.uuid
+        assert host.request(ap.REQ_OFF) == 0
+        assert call('bind_st',two,second) and call('bind_st',one,first)
+        task_selection(two,second,later)
+        task_selection(one,first,early)
+        task_selection(one,second,None)
+        assert bank_refs(early) == 3
+        pool.release_native(first,registered=True)
+        task_selection(one,first,None)
+        task_selection(two,second,later)
+        assert bank_refs(early) == 2
+        select(0)
+        replacement = snapshot_look(0,doc=docs[1])
+        assert pool.take_native() == first
+        three = pool.register(first,pool.image(first),replacement)
+        assert three and three != one and call('bind_st',three,first)
+        task_selection(one,first,None)
+        task_selection(three,first,replacement)
+        task_selection(two,second,later)
+        pool.release_native(first,registered=True)
+        assert host.request(ap.REQ_OFF) == 0
+        pool.release_native(second,registered=True)
+        task_selection(two,second,None)
+        assert bank_refs(early) == 1
+    print('[PASS] Same-bank ACROS owners read slots 15 and 0 in reverse after replacement and Off; '
+          'wrong, pending and retired owners have no readback')
     print('[PASS] ACROS / Velvia / Off: interleaved owners retain matrix and grid, write their own '
           '24 CC1 values and supply 28 native direct Gamma results; stale/unclassified owners use no look')
     print('[PASS] Four A9 factory Copy3DLUT runs: 405 words each match the A7 table and raw JSON, '

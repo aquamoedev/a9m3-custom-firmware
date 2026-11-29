@@ -78,8 +78,16 @@ def exercise(tmp, directory=None, *, color_space_gate=False):
 
     looks = [select(0)]
     received = []
+    tags = []
+    def collect(index):
+        received.append(read_identity(looks[index]))
+        if 'a9clut_ap_still_selection' in h.syms:
+            assert h.call('a9clut_ap_still_selection',source,SEQ,out) == 1
+            selection = bytes(h.mu.mem_read(out,80))
+            assert selection[:56] == received[-1]
+            tags.append(struct.unpack_from('<II16s',selection,56))
     def collect_a():
-        received.append(read_identity(looks[0]))
+        collect(0)
         looks.append(select(1))
         assert read_identity(looks[0]) == received[0]
         read_identity(seq=SEQ+1)
@@ -112,7 +120,7 @@ def exercise(tmp, directory=None, *, color_space_gate=False):
     a_packet = scope.run(DEFAULTS,sequence=SEQ,during=collect_a)
     read_identity()  # returned scope; same mapped address, contents and sequence
     def collect_b():
-        received.append(read_identity(looks[1]))
+        collect(1)
         assert h.request(ap.REQ_OFF) == 0
         assert read_identity(looks[1]) == received[1]
     b_packet = scope.run(DEFAULTS,sequence=SEQ,during=collect_b)
@@ -168,7 +176,12 @@ def exercise(tmp, directory=None, *, color_space_gate=False):
         # result and explicitly construct the CP provider's distinct type.
         generation,ap_seq,direct,bank,strength,sha = IDENTITY.unpack(source_record)
         assert ap_seq == SEQ and direct == 1
-        associated = SnapshotLook(generation,snap.capture_id,CP_CAPTURE_ST,bank,strength,sha)
+        if not tags:
+            assert pool.observe(site,None) and not pool.acquired(task,pool.image(task))
+            pool.release_native(task,registered=False)
+            assert publisher.release(capture_id).state == 0
+            continue
+        associated = SnapshotLook(generation,snap.capture_id,CP_CAPTURE_ST,bank,strength,sha,*tags[i])
         pool.mu.mem_write(pool.identity,associated.encode())
         assert pool.creation_event('snapshot_observed',pool.site,pool.identity)
         assert not pool.acquired(task,pool.image(task)), 'comparison alone licensed an unobserved color source'
@@ -189,6 +202,9 @@ def exercise(tmp, directory=None, *, color_space_gate=False):
         assert ticket and pool.call('bind_st',ticket,task)
         owners[i] = (ticket,task)
         assert publisher.release(capture_id).state == 0
+    if not tags:
+        print('[PASS] Legacy AP did not supply library identity; neither task acquired a look.')
+        return
     for i in (1,0,1,0):
         ticket,task = owners[i]
         ptr = pool.call('lookup',ticket,task+DESC)

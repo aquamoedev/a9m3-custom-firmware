@@ -1,6 +1,6 @@
 #ifndef A9CLUT_PHOTO_TASK_H
 #define A9CLUT_PHOTO_TASK_H
-#include "p6_blend.h"
+#include "cp_engine.h"
 #include <stddef.h>
 
 /* ImageParam_Capture and Share draw from one dynamic pool. A ticket denotes
@@ -9,6 +9,7 @@
 typedef struct {
     uint32_t base, count;
     uint32_t cell[A9PHOTO_MAX_SLOTS];
+    uint8_t library_slot[A9PHOTO_MAX_SLOTS]; /* published with the cell */
 } a9photo_book;
 
 /* A trusted provider must attach this identity to the exact native settings
@@ -17,14 +18,16 @@ typedef struct {
  * provenance. The domain tag rejects an accidental AP source record (whose
  * word here is always 1). It does not establish the association. NULL means
  * no custom look (including Off). This structure is never sent over IPC. */
-#define A9PHOTO_CAPTURE_ST UINT32_C(0x43505354)
+#define A9PHOTO_CAPTURE_ST UINT32_C(0x43505332) /* includes library source */
 typedef struct {
     uint64_t generation;
     uint32_t snapshot_id, snapshot_kind, bank, strength;
     uint8_t content_sha256[32];
+    a9clut_library_source source;
 } a9photo_snapshot_look;
 _Static_assert(offsetof(a9photo_snapshot_look, snapshot_kind) == 12 &&
-               sizeof(a9photo_snapshot_look) == 56, "snapshot look layout");
+               offsetof(a9photo_snapshot_look, source) == 56 &&
+               sizeof(a9photo_snapshot_look) == 80, "snapshot look layout");
 
 /* Private to one live ordinary creation frame. Never share between frames,
  * save after unwind, or reuse without begin (which also clears on failure). */
@@ -78,6 +81,10 @@ uint32_t a9photo_ordinary_image_acquired(a9photo_book *book, a9photo_creation *c
 int a9photo_before_final_return(a9photo_book *book, uint32_t task);
 /* Call only when native ST has been established for this ordinary task. */
 int a9photo_bind_st(a9photo_book *book, uint32_t ticket, uint32_t task);
+/* The caller holds the task reference. Read only a bound occupation; the
+ * slot is from its historical snapshot, never from the current selection. */
+int a9photo_read_selection(const a9photo_book *book, uint32_t ticket, uint32_t task,
+                           a9clut_cp_selection *out);
 /* Caller must hold the original task reference AND supply its original ticket.
  * D is the SetDevelopParam color descriptor, not the separately based block. */
 const a9clut_bank_payload *a9photo_lookup(const a9photo_book *book,

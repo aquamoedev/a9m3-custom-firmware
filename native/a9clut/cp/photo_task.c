@@ -10,7 +10,7 @@
 #define POOL_TOTAL 0x04u
 #define POOL_BASE 0x10u
 #define TASK_REFS 0x04u
-enum { VACANT = 0, PENDING_BASE = 0x40 };
+enum { VACANT = 0, PENDING_BASE = 0x40, CLAIMED = 0x80 };
 enum { CREATION_OPEN = 1, CREATION_COMPARED, CREATION_SOURCE_OBSERVED };
 #define ALLOC_FRAME 0x38u
 #define COMPARE_TO_OUTER 0xa0u
@@ -88,11 +88,14 @@ int a9photo_ordinary_source_observed(a9photo_creation *c, uint32_t sp,
 }
 
 static int pin_published_look(const a9photo_snapshot_look *look, p6c_lease *lease) {
-    if (look->bank >= P6C_BANKS || !look->generation) return 0;
+    if (look->bank >= P6C_BANKS || !look->generation ||
+        look->source.slot >= A9CLUT_LIBRARY_SLOTS || !look->source.revision) return 0;
     if (p6c_acquire(&g_a9clut_cp.cache, look->bank, look->generation, lease) != P6C_OK)
         return 0;
     const a9clut_bank_payload *bp = g_a9clut_cp.bank_pool[look->bank];
     int matched = bp && bp->strength == look->strength &&
+        look->source.revision == g_a9clut_cp.recipe[look->bank].revision &&
+        cache_equal(look->source.uuid, g_a9clut_cp.recipe[look->bank].uuid, 16u) &&
         cache_equal(g_a9clut_cp.published_sha[look->bank], look->content_sha256,
                     sizeof(look->content_sha256));
     if (!matched) (void)p6c_release(&g_a9clut_cp.cache, lease);
@@ -124,9 +127,13 @@ uint32_t a9photo_ordinary_image_acquired(a9photo_book *b, a9photo_creation *c,
     uint32_t old = __atomic_load_n(&b->cell[i], __ATOMIC_ACQUIRE);
     uint32_t serial = (old >> 8) + 1u;
     if ((old & 255u) != VACANT || serial > SERIAL_MAX) goto drop;
-    uint32_t next = (serial << 8) | pending;
-    if (!__atomic_compare_exchange_n(&b->cell[i], &old, next, 0,
+    if (!__atomic_compare_exchange_n(&b->cell[i], &old, (serial << 8) | CLAIMED, 0,
                                      __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) goto drop;
+    /* Same bank can be selected from several library slots. Only the slot
+     * varies independently of the held publication. A failed duplicate
+     * registration must not overwrite it. Native creation owns the task. */
+    b->library_slot[i] = (uint8_t)c->look.source.slot;
+    __atomic_store_n(&b->cell[i], (serial << 8) | pending, __ATOMIC_RELEASE);
     /* Transfer the pin to the cell. Both pending and bound tags identify
      * its slot; the pinned generation cannot be recycled before return. */
     return (serial << 9) | i;
@@ -165,6 +172,23 @@ static const a9clut_bank_payload *payload(const a9photo_book *b, uint32_t t) {
 
 const a9clut_bank_payload *a9photo_lookup(const a9photo_book *b, uint32_t t, uint32_t d) {
     return matches(b, t, d, DESCRIPTOR) ? payload(b, t) : 0;
+}
+
+int a9photo_read_selection(const a9photo_book *b, uint32_t t, uint32_t task,
+                           a9clut_cp_selection *out) {
+    if (!out || !matches(b, t, task, 0)) return 0;
+    uint32_t i = t & INDEX_MASK;
+    uint32_t w = __atomic_load_n(&b->cell[i], __ATOMIC_ACQUIRE);
+    if ((w >> 8) != (t >> 9) || !a9clut_is_custom_marker(w & 255u)) return 0;
+    uint32_t bank = a9clut_marker_to_bank(w & 255u);
+    out->generation = g_a9clut_cp.cache.bank[bank].generation;
+    out->bank = bank;
+    out->strength = g_a9clut_cp.bank_pool[bank]->strength;
+    cache_copy(out->content_sha256, g_a9clut_cp.published_sha[bank], 32u);
+    out->source.slot = b->library_slot[i];
+    out->source.revision = g_a9clut_cp.recipe[bank].revision;
+    cache_copy(out->source.uuid, g_a9clut_cp.recipe[bank].uuid, 16u);
+    return 1;
 }
 
 int a9photo_pqd_sources(const a9photo_book *b, uint32_t t, uint32_t p, const uint8_t *sources[7]) {
