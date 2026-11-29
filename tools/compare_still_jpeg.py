@@ -9,25 +9,29 @@ import numpy as np
 from PIL import Image
 
 
-def samples(path, size, regions):
-    with Image.open(path) as im:
+def samples(stream, size, regions):
+    name = Path(stream.name).name
+    with Image.open(stream) as im:
         if im.format != "JPEG" or im.size != size or im.mode != "RGB":
-            raise ValueError(f"{path.name}: expected RGB JPEG at {size}")
+            raise ValueError(f"{name}: expected RGB JPEG at {size}")
         exif = im.getexif()
         shot = exif.get_ifd(0x8769)
         if str(exif.get(0x110, "")).strip() != "ILCE-9M3":
-            raise ValueError(f"{path.name}: missing or different camera model")
+            raise ValueError(f"{name}: missing or different camera model")
         # Standard EXIF cannot establish that two manual WB presets, lighting
         # or firmware identities agree. These remain part of the capture log.
         tags = (0x829A, 0x829D, 0x8827, 0x920A, 0xA403, 0xA001)
         if any(shot.get(tag) is None for tag in tags) or shot[0xA403] != 1:
-            raise ValueError(f"{path.name}: incomplete exposure data or non-manual WB")
+            raise ValueError(f"{name}: incomplete exposure data or non-manual WB")
         signature = (exif.get(0x112, 1), *(shot[tag] for tag in tags))
         if signature[0] != 1:
-            raise ValueError(f"{path.name}: use the specified landscape sensor coordinates")
+            raise ValueError(f"{name}: use the specified landscape sensor coordinates")
         im.load()  # decode the primary JPEG, never a thumbnail embedded in EXIF
+        primary = hashlib.sha256()
+        for y in range(0,im.height,64):
+            primary.update(im.crop((0,y,im.width,min(y+64,im.height))).tobytes())
         rgb = [np.median(np.asarray(im.crop(box)).reshape(-1, 3), axis=0) for box in regions]
-    return signature, np.array(rgb)
+    return signature, np.array(rgb), primary.hexdigest()
 
 
 def compare(left, right, margin):
@@ -58,6 +62,7 @@ def run(manifest):
         raise ValueError("invalid RGB margin")
     groups, signature, hashes = {}, None, set()
     inventory = {}
+    primary_files = {}
     for name, files in spec["groups"].items():
         if not isinstance(files, list) or len(files) < 2:
             raise ValueError(f"{name}: at least two independent exposures are required")
@@ -66,15 +71,21 @@ def run(manifest):
             path = manifest.parent / filename
             with path.open("rb") as f:
                 sha = hashlib.file_digest(f, "sha256").hexdigest()
-            if sha in hashes:
-                raise ValueError(f"{path.name}: repeated file contents")
-            hashes.add(sha)
-            actual, patches = samples(path, size, regions)
+                if sha in hashes:
+                    raise ValueError(f"{path.name}: repeated file contents")
+                hashes.add(sha)
+                f.seek(0)
+                actual, patches, primary = samples(f, size, regions)
+            if primary in primary_files:
+                raise ValueError(f"{path.name}: identical primary pixels to {primary_files[primary]}; "
+                                 "cannot verify independent exposures")
+            primary_files[primary] = filename
             if signature is not None and signature != actual:
                 raise ValueError(f"{path.name}: exposure, focal length, orientation, WB mode or color space changed")
             signature = actual
             groups[name].append(patches)
-            inventory[name].append({"file": filename, "sha256": sha, "rgb": patches.tolist()})
+            inventory[name].append({"file": filename, "sha256": sha, "primary_rgb_sha256": primary,
+                                    "rgb": patches.tolist()})
     if len(groups) < 2:
         raise ValueError("specify at least two groups")
     return {"scope": "primary JPEG patch separation only", "size": size, "regions": regions,

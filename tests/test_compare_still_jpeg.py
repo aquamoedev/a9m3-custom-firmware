@@ -32,6 +32,21 @@ class MainJpegTest(unittest.TestCase):
             def verdict():
                 return [p["separated"] for p in run(manifest)["comparisons"][0]["patches"]]
             self.assertEqual(verdict(), [False, True])
+            # Different containers for one primary image cannot count as
+            # independent captures. Add a JPEG comment without re-encoding.
+            b = (folder / "b.jpg").read_bytes()
+            first = (folder / "a.jpg").read_bytes()
+            (folder / "b.jpg").write_bytes(first[:2] + b"\xff\xfe\x00\x05dup" + first[2:])
+            with self.assertRaisesRegex(ValueError, "identical primary pixels"):
+                verdict()
+            # Equal sampled patches do not mean the complete frames match.
+            with Image.open(folder / "a.jpg") as im:
+                im.paste((42,42,42), (0,24,8,32))
+                im.save(folder / "b.jpg",quality=98,exif=im.getexif())
+            report = run(manifest)["captures"]["A"]
+            self.assertEqual(report[0]["rgb"],report[1]["rgb"])
+            self.assertNotEqual(report[0]["primary_rgb_sha256"], report[1]["primary_rgb_sha256"])
+            (folder / "b.jpg").write_bytes(b)
             capture("c.jpg", (96, 96, 96))
             self.assertEqual(verdict(), [False, False])  # one B sample overlaps the A repeats
             capture("c.jpg", (95, 95, 95))
