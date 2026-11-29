@@ -10,6 +10,8 @@ Native execution: B703C0/B70414 configure the request, 482E54 through
 482ECE computes the rows/column, and 482F44 through the stop at 48365C
 looks up and copies the stock Y samples. For out-of-range columns stop
 at the diagnostic tail branch, after the native fallback store.
+For null entries only, the two calls to the diagnostic routine return without
+logging. The row/column decision, fallback pointer and copies execute normally.
 No scheduler, subsequent overrides, or JPEG/EVF pixel output is tested.
 """
 
@@ -27,6 +29,7 @@ STOCK_SHA = "5da0e9124aa927f2b2fc7b47fb362522cd617fd647a4ccd45e34a5784ac675fe"
 BASE, TABLE = 0x108000, 0x13B94A8
 STACK, CFG, INPUT, WORK, RETURN = 0x4100800, 0x4101000, 0x4101800, 0x4102000, 0x4103000
 ROW0_FIRST, ROW0_LAST, ROW10_LAST = 0x109ECA4, 0x109EEE4, 0x109FEA4
+DIAGNOSTIC = 0xBDF3E2
 
 
 class PhotoGammaRequest:
@@ -49,10 +52,18 @@ class PhotoGammaRequest:
             self.mu.mem_protect(addr, size, uc.UC_PROT_READ | (uc.UC_PROT_EXEC if executable else 0))
         self.mu.mem_map(STACK & -0x1000, 0x4000, uc.UC_PROT_READ | uc.UC_PROT_WRITE)
         self.trace = []
+        self.logs = []
+        self.mu.mem_map(DIAGNOSTIC & -0x1000, 0x1000, uc.UC_PROT_READ | uc.UC_PROT_EXEC)
         self.mu.hook_add(uc.UC_HOOK_CODE, self.observe)
 
     def observe(self, vm, pc, _size, _data):
-        if pc == 0x482C20:
+        if pc == DIAGNOSTIC:
+            lr = vm.reg_read(arm.UC_ARM_REG_LR)
+            assert lr in (0x482F91, 0x482FBF)
+            self.logs.append(lr)
+            vm.reg_write(arm.UC_ARM_REG_R0, 0xdeadbeef)
+            vm.reg_write(arm.UC_ARM_REG_PC, lr)
+        elif pc == 0x482C20:
             self.trace.append(("selector-r1", vm.reg_read(arm.UC_ARM_REG_R1)))
         elif pc == 0x482FBE:
             self.trace.append(("lookup-r6", vm.reg_read(arm.UC_ARM_REG_R6)))
@@ -71,9 +82,10 @@ class PhotoGammaRequest:
     def byte(self, addr):
         return self.mu.mem_read(addr, 1)[0]
 
-    def replay(self, cm, cfg4, cfg2c, enabled, requested, expected):
+    def replay(self, cm, cfg4, cfg2c, enabled, requested, expected, *, empty=False):
         selector, row, column, record, tail = expected
         self.trace.clear()
+        self.logs.clear()
         self.mu.mem_write(CFG, bytes(0x40))
         self.mu.mem_write(WORK, bytes(0x480))
         self.mu.mem_write(INPUT, bytes((1, cfg2c, enabled, requested)))
@@ -94,7 +106,7 @@ class PhotoGammaRequest:
         assert (self.word(WORK + 0x10), self.word(WORK + 0x14), self.byte(WORK + 0x18)) == (
             row, row, column
         )
-        assert self.word(TABLE + 28 * row + 4 * column) == record
+        assert self.word(TABLE + 28 * row + 4 * column) == (0 if empty else record)
         # Separate slice: neutral metadata stub, without 482ED0 onward
         # (which builds metadata and may apply a runtime override).
         self.mu.mem_write(INPUT, bytes(16))
@@ -102,6 +114,8 @@ class PhotoGammaRequest:
         assert self.trace == [("selector-r1", selector), ("lookup-r6", record), ("direct", 1)]
         assert self.mu.mem_read(WORK + 0x25C, 129 * 4) == self.mu.mem_read(record, 129 * 4)
         assert self.word(WORK + 0x25C + 128 * 4) == tail
+        assert self.logs == ([0x482F91, 0x482FBF] if empty else [])
+        assert (self.word(WORK + 0x10), self.word(WORK + 0x14), self.byte(WORK + 0x18)) == (row,row,column)
         return self.trace[0][1], row, column
 
 
@@ -125,6 +139,9 @@ def main():
         vm.replay(1, 1, 1, 1, col, expected)
     for requested in (7, 255):
         vm.replay(1, 1, 1, 1, requested, defaults)
+    for col in range(6):
+        vm.replay(1, 1, 0, 1, col, (1, 10, col, ROW0_LAST, 130946), empty=True)
+    print("[PASS] six empty photo entries keep requested row/column but use row 0/6 Y; logging stubbed")
     print("[PASS] photo row 0 columns 0..6: columns 0..5 share a record; column 6 differs")
     print("[PASS] column inputs 7 and 255 clamp to 6; all cases verify config writes and 129 stock Y samples")
 
