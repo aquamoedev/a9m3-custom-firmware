@@ -759,6 +759,46 @@ static void close_scr7246_flow(void) {
     }
 }
 
+/* Stock MENU is consumed by both waiting pages. Only the active custom
+ * storage page handles it here. Never wait for a running file operation. */
+static int storage_wait_menu(void *controller, uint32_t event, uint32_t scene) {
+    a9clut_ui_state *ui = &g_a9clut_ui;
+    if (event != A9CLUT_EVT_KEY_MENU || !controller || registering_wait ||
+        ui->scene != scene || (ui->mode != A9CLUT_UIM_SCR_SAVING &&
+        (scene != A9CLUT_SCENE_WAIT || ui->mode != A9CLUT_UIM_SCR_SCAN))) return 0;
+    uint32_t ticket = wait_ticket;
+    leave_library_wait();
+    int32_t rc;
+    if (a9clut_library_poll(ticket, &rc)) rc = P4L_UNCERTAIN;
+    library_message = library_error(rc);
+    if (scene == A9CLUT_SCENE_WAIT) {
+        ui->scene = A9CLUT_SCENE_SLOT_LIST;
+        __atomic_store_n(&ui->mode, A9CLUT_UIM_SCR_SLOTS, __ATOMIC_RELEASE);
+        set_clut_headers(1);
+        ui_route_pop_to(controller, A9CLUT_SCENE_SLOT_LIST);
+    } else {
+        if (library_message) {
+            ui->scene = A9CLUT_SCENE_DELALL_CONFIRM;
+            __atomic_store_n(&ui->mode, A9CLUT_UIM_SCR_DELALL, __ATOMIC_RELEASE);
+            set_clut_headers(1);
+        } else {
+            close_scr7246_flow();
+        }
+        ui_route_back(controller);
+    }
+    return 1;
+}
+
+int32_t a9clut_hook_import_wait_dispatch(void *ctrl, const void *msg, uint32_t event) {
+    if (storage_wait_menu(ctrl, event, A9CLUT_SCENE_WAIT)) return 1;
+    return clut_orig_import_wait_dispatch(ctrl, msg, event);
+}
+
+int32_t a9clut_hook_delete_wait_dispatch(void *ctrl, const void *msg, uint32_t event) {
+    if (storage_wait_menu(ctrl, event, A9CLUT_SCENE_DELALL_WAIT)) return 1;
+    return clut_orig_delete_wait_dispatch(ctrl, msg, event);
+}
+
 uintptr_t a9clut_hook_menu_route(void *controller, const uint32_t *scene,
                                  const uint32_t *secondary, const uint32_t *third) {
     uint32_t mid = *clut_native_menu_mid();

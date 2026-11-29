@@ -641,6 +641,8 @@ def patch_appfw_combined(
         # Creative Look 0xC6 (scr7036_0029 list + 0x020F0001 touch) & 0xC7 (scr7036_0030 8+1 detail) vtable[2]
         0x5435C60: clut_syms["a9clut_tramp_c6_dispatch"],
         0x5435CC8: clut_syms["a9clut_tramp_c7_dispatch"],
+        0x5440878: clut_syms["a9clut_hook_import_wait_dispatch"],
+        0x5440A18: clut_syms["a9clut_hook_delete_wait_dispatch"],
         # scr7246 controller factories & dtors (a9csnd lifecycle; safely no-ops when a9clut owns flow)
         0x49C88B8: csnd_syms["a9_tramp_card_ctor"],
         0x49C8978: csnd_syms["a9_tramp_action_ctor"],
@@ -714,6 +716,7 @@ def patch_appfw_combined(
     if library_only:
         del rela_updates[0x5435C60], rela_updates[0x5435CC8]
     updated_seen = set()
+    wait_original = {0x5440878: 0x01A7587C, 0x5440A18: 0x01A7653C}
     rel_count = STOCK_RELA_SZ // 24
     rel_tail_off = STOCK_RELA_OFF + STOCK_RELACOUNT * 24
     rel_end_off = STOCK_RELA_OFF + STOCK_RELA_SZ
@@ -721,6 +724,11 @@ def patch_appfw_combined(
         pos = STOCK_RELA_OFF + idx * 24
         r_off, r_info, _r_add = struct.unpack_from("<QQq", out, pos)
         if r_off in rela_updates:
+            if r_off in wait_original:
+                word, = struct.unpack_from("<Q", out, va_to_file_off(r_off))
+                if (r_info != R_AARCH64_RELATIVE or word != wait_original[r_off]
+                        or _r_add != word or r_off in updated_seen):
+                    raise RuntimeError(f"Unexpected factory wait dispatcher at {r_off:#x}")
             if (r_info & 0xFFFFFFFF) != R_AARCH64_RELATIVE:
                 raise RuntimeError(f"RELA slot {hex(r_off)} is not R_AARCH64_RELATIVE")
             new_val = rela_updates[r_off]

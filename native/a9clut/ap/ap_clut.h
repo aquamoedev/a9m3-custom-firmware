@@ -303,6 +303,8 @@ extern uint32_t *clut_0004_file_count1(void);
 extern uint32_t *clut_0004_file_count2(void);
 
 extern int32_t   clut_orig_c6_dispatch(void *ctrl, const void *msg, uint32_t event);
+extern int32_t   clut_orig_import_wait_dispatch(void *ctrl, const void *msg, uint32_t event);
+extern int32_t   clut_orig_delete_wait_dispatch(void *ctrl, const void *msg, uint32_t event);
 extern int32_t   clut_orig_c7_dispatch(void *ctrl, const void *msg, uint32_t event);
 extern void      clut_orig_c6_pres_update(void *presenter);
 extern void      clut_orig_c7_pres_update(void *presenter);

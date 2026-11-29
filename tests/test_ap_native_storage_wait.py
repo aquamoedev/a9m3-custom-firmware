@@ -24,6 +24,16 @@ class Faults(Manager):
     def __init__(self, args, files):
         super().__init__(args, files)
         self.routes = []
+        self.wait_forwarded = []
+        for name in ('clut_orig_import_wait_dispatch','clut_orig_delete_wait_dispatch'):
+            if name not in self.syms:
+                continue
+            addr = self.bias + self.syms[name]
+            if not any(lo <= addr <= hi for lo, hi, _ in self.mu.mem_regions()):
+                self.mu.mem_map(addr & ~4095,4096)
+            self.mu.mem_write(addr, bytes.fromhex('c0035fd6'))
+            self.stubs[addr] = name
+            self.mu.hook_add(ap.uc.UC_HOOK_CODE,self._on_code,begin=addr,end=addr)
         self.router = self.ctrl + 0x300
         vt = self.ctrl + 0x400
         self.mu.mem_write(self.router, struct.pack('<Q', vt))
@@ -42,6 +52,11 @@ class Faults(Manager):
 
     def _on_code(self, mu, addr, size, data):
         name = self.stubs[addr]
+        if name in ('clut_orig_import_wait_dispatch','clut_orig_delete_wait_dispatch'):
+            self.wait_forwarded.append((name, *(mu.reg_read(r) for r in
+                (ap.A64.UC_ARM64_REG_X0,ap.A64.UC_ARM64_REG_X1,ap.A64.UC_ARM64_REG_X2))))
+            mu.reg_write(ap.A64.UC_ARM64_REG_X0,0x71)
+            return
         assert self.allow_runtime_rpc or name != 'exec_infra_cmd'
         if self.sd_read_error and name == 'fsys_read':
             self.injected += 1
@@ -315,6 +330,58 @@ def leave_during_sd_read(elf,bias):
             assert h.internal_fs[ROOT+'L00.JSON'] == raw
 
 
+def menu_in_wait_pages(args, saved):
+    h = Faults(args,saved)
+    h.route(); h.finish(); h.choose(1,CARD); h.hook('card_confirm',8)
+    h.routes.clear()
+    assert h.call('a9clut_hook_import_wait_dispatch',h.ctrl,h.scratch,MENU) == 1
+    assert h.routes == [(3,0x156)] and h.word(0) == SLOTS
+    h.finish()
+    assert h.internal_fs == saved and h.routes == [(3,0x156)]
+    for delete in (False,True):
+        dispatch = 'delete' if delete else 'import'
+        name = f'a9clut_hook_{dispatch}_wait_dispatch'
+        original = f'clut_orig_{dispatch}_wait_dispatch'
+        for phase in ('queued','running','finished'):
+            h = Faults(args,saved)
+            message = h.scratch+0xec00
+            def event(e):
+                return h.call(name,h.ctrl,message,e)
+            assert event(MENU) == 0x71  # ordinary/sound flow
+            if delete:
+                h.open_delete_all(); h.hook('delall_ok',6)
+            else:
+                h.route(); h.finish(); h.choose(1,CARD); h.pick_file(1); h.hook('confirm_ok',7)
+            if phase == 'running':
+                h.pause_index_sync = True
+                worker = h.pause_worker()
+                assert not h.pause_index_sync
+            elif phase == 'finished':
+                h.finish()
+            # The native shooting-screen event must still reach the original
+            # dispatcher with all arguments while the custom page is waiting.
+            assert event(0x020f0106) == 0x71
+            assert h.wait_forwarded == [(original,h.ctrl,message,e) for e in (MENU,0x020f0106)]
+            h.routes.clear()
+            assert event(MENU) == 1 and len(h.wait_forwarded) == 2
+            assert h.routes == ([(4,None)] if delete else [(3,0x156)])
+            mode = (0 if phase == 'finished' else DELALL) if delete else SLOTS
+            assert h.word(0) == mode
+            before = list(h.routes)
+            if phase == 'queued':
+                h.finish()
+                assert h.internal_fs == saved
+            elif phase == 'running':
+                assert h.result_header(0x5701418 if delete else 0x5700f08) == 0x0200ab80
+                h.resume_worker(worker)
+            assert h.routes == before and h.word(0) == mode
+            if phase != 'queued':
+                if delete:
+                    assert ROOT+'L00.JSON' not in h.internal_fs
+                else:
+                    assert ROOT+'L01.JSON' in h.internal_fs
+
+
 def selector_during_warm_write(args, saved, operations=(True, False), combined=False):
     for delete in operations:
         h = Faults(args, saved)
@@ -398,6 +465,26 @@ def selector_during_warm_write(args, saved, operations=(True, False), combined=F
             assert activity() == before
 
 
+def verify_wait_dispatchers(directory, symbols):
+    from elftools.elf.elffile import ELFFile
+    slots = {0x5440878: symbols['a9clut_hook_import_wait_dispatch'],
+             0x5440a18: symbols['a9clut_hook_delete_wait_dispatch']}
+    with (directory/'lib/appFw.so').open('rb') as f:
+        elf = ELFFile(f)
+        dynamic = next(s for s in elf.iter_segments() if s['p_type'] == 'PT_DYNAMIC')
+        tags = {t.entry.d_tag:t.entry.d_val for t in dynamic.iter_tags()}
+        assert tags['DT_RELAENT'] == 24
+        off, = elf.address_offsets(tags['DT_RELA'],tags['DT_RELASZ'])
+        f.seek(off)
+        entries = [(va,info,target) for va,info,target in
+                   struct.iter_unpack('<QQq',f.read(tags['DT_RELASZ'])) if va in slots]
+        assert sorted(entries) == sorted((va,1027,target) for va,target in slots.items())
+        for va,target in slots.items():
+            off, = elf.address_offsets(va,8)
+            f.seek(off)
+            assert struct.unpack('<Q',f.read(8)) == (target,)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     source = parser.add_mutually_exclusive_group()
@@ -419,6 +506,7 @@ def main():
                 raise ValueError('archive has no recorded replay ELF hashes')
             verify_component_files(options.components, manifest)
             _, elf = component_modules(options.components)
+            verify_wait_dispatchers(options.components,elf[1])
             options.combined = True
         else:
             path = options.elf or ap.build_ap_m3_elf(Path(tmp), native_scalars=not options.combined, chain_stubs=CHAIN)
@@ -432,6 +520,7 @@ def main():
             leave_before_storage_claim(args, seed.internal_fs)
             distinct_wait_pages(args, seed.internal_fs)
             leave_during_sd_read(elf,bias)
+            menu_in_wait_pages(args,seed.internal_fs)
             if options.combined:
                 leave_coalesced_delete(args, seed.internal_fs)
             selector_during_warm_write(args, seed.internal_fs, combined=options.combined)

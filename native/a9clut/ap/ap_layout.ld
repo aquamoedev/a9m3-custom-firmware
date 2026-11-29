@@ -43,6 +43,8 @@ EXTERN(
     a9clut_ui_close_selector
     a9clut_ui_detail_hitbox_visible
     a9clut_hook_c6_dispatch
+    a9clut_hook_import_wait_dispatch
+    a9clut_hook_delete_wait_dispatch
     a9clut_hook_c7_dispatch
     a9clut_hook_c6_pres_update
     a9clut_hook_c7_pres_update
@@ -169,6 +171,8 @@ clut_0004_file_count1        = 0x028805a4;
 clut_0004_file_count2        = 0x02874d88;
 
 clut_orig_c6_dispatch        = 0x01b3d2f4;
+clut_orig_import_wait_dispatch = 0x01a7587c;
+clut_orig_delete_wait_dispatch = 0x01a7653c;
 clut_orig_c7_dispatch        = 0x01b3d94c;
 clut_orig_c6_pres_update     = 0x02269c0c;
 clut_orig_c7_pres_update     = 0x0226e698;
