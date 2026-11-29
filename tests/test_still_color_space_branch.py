@@ -12,9 +12,10 @@ capture, and the rest of the ISP are outside this replay.
 import hashlib
 import struct
 import unittest
+from unicorn import UC_HOOK_MEM_READ
 
 from factory_still_color_base import (
-    CC1_BANK, CN2_SHA256, MATRIX_BANK, STACK, STOCK_CP, STOP, TEMPLATE,
+    CC1_BANK, CHOICE, CN2_SHA256, MATRIX_BANK, STACK, STOCK_CP, STOP, TEMPLATE,
     Replay, read_cp_ranges,
 )
 from factory_still_color_space import (
@@ -81,6 +82,33 @@ class StillColorSpaceBranchTests(unittest.TestCase):
         self.assertIn((MATRIX_BANK + 0x196 + mode, 1), replay.reads)
         self.assertTrue({(base + 2*i, 2) for i in range(288)} <= set(replay.reads))
         return raw, tuple(native)
+
+    def test_cc1_and_matrix_follow_distinct_descriptor_members(self):
+        replay = Replay(self.template, self.cp_ranges)
+        replay.build()
+        replay.dispatch_case0()
+        # Split two addresses which coincide in the stock build fixture.
+        # This is a diagnostic input, not a claim the camera relocates B[2].
+        alternate = STOP + 0x400
+        replay.write(replay.b + 8, struct.pack('<I', alternate))
+        watched = {CHOICE + 1, alternate + 1}
+        mode_reads = []
+        def observe(vm, access, addr, size, value, data):
+            if addr in watched and size == 1:
+                mode_reads.append((replay.reg('pc'), addr))
+        replay.vm.hook_add(UC_HOOK_MEM_READ, observe)
+        for space, cc, matrix in ((3, 0x31, 0), (0, 0, 0x31)):
+            replay.write(CHOICE, bytes((0, matrix)))
+            replay.write(alternate, bytes((0xA5, 0xA5)))
+            self.assertEqual(replay.select(space), cc)
+            self.assertEqual(bytes(replay.vm.mem_read(CHOICE, 2)), bytes((0, matrix)))
+            self.assertEqual(bytes(replay.vm.mem_read(alternate, 2)), bytes((0, cc)))
+            mode_reads.clear()
+            self.replay_cc1(replay, cc, 19 if cc else 0)
+            self.assertEqual(mode_reads, [(0x246CC6, alternate + 1)])
+            mode_reads.clear()
+            self.replay_matrices(replay, matrix, 19 if matrix else 0)
+            self.assertEqual(mode_reads, [(0x7AA8C6, CHOICE + 1)] * 16)
 
     def test_legal_settings_reach_stock_color_tables(self):
         results = {}

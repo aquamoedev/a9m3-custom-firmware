@@ -17,10 +17,8 @@ from unicorn import arm_const as arm
 CODE_RANGES = (
     (0x246CB4, 0x246DDA,
      'cfc261620aa8a6ffc2689c0fb55adc90a90170cb42f3ec0f5ebf445b8c026ef1'),  # CC1 mode consumer
-    (0x247F86, 0x247F8E,
-     'cbcc208b5be94974ba29c1569a97f8be81750694be3ec9bcfde48288715d7290'),  # selector call
-    (0x24877C, 0x248790,
-     'b9e3c4a554694af266228930ca7e5f542a34e9927a7549fc769c05470791af21'),  # choice stores
+    (0x247F78, 0x248790,
+     '0ebcb054b180fc184e112f7682a2c77d33e6fa9b18fbfd446a9344bfb377bf96'),  # selector gate through stores
     (0x248E94, 0x2490D4,
      '25ebb38b1f71b723562fcb92faffe3b9fd86e2d888e62a3d154e2283c6f4ab52'),  # shared selector
     (0x257EF0, 0x257EF4,
@@ -207,19 +205,19 @@ class Replay:
         self.regs(r0=obj, r4=TASK + 0x20)
         self.run(0x25812E, 0x258136)
         assert self.vm.mem_read(obj + 0x34, 1)[0] == desc34
-        # Follow the direct CC1 caller in the shared consumer.
+        # Supply the direct CC1 branch's live frame and conditions. The
+        # native selector and stores execute in one run; no fixture copies
+        # the selector result or supplies the destination at the stores.
         self.write(obj + 0x01, bytes((1,)))
+        self.write(obj + 0x18, bytes((1, 2)))
         self.write(obj + 0x1A, bytes((1,)))
         tmp_sp = STACK - 0x2000
-        self.write(tmp_sp + 0x10, bytes(8))
-        self.regs(sp=tmp_sp, r11=self.a, r12=CHOICE)
-        self.run(0x247F86, 0x247F8E)
+        self.write(tmp_sp + 0x0C, struct.pack('<I', self.b) + bytes(9))
+        self.regs(sp=tmp_sp, r1=obj, r8=obj, r9=0, r10=0, r11=self.a, r4=1)
+        self.run(0x247F78, 0x248790)
         if desc34 == 3:
             assert self.vm.mem_read(tmp_sp + 0x16, 1)[0] == 0xFF
-        # Run the two native stores, skipping the intervening production code.
-        self.regs(sp=tmp_sp, r12=CHOICE)
-        self.run(0x24877E, 0x248790)
-        return self.vm.mem_read(CHOICE, 2)[1]
+        return self.vm.mem_read(self.word(self.b + 8), 2)[1]
 
     def cc1_entry(self):
         self.regs(sp=STACK - 0x1000, lr=STOP | 1, r0=self.a, r1=self.b)
