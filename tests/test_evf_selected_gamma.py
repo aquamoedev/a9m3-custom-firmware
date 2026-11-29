@@ -45,6 +45,12 @@ def component_modules(directory):
     return c,a
 
 
+def scenario_modules(tmp, directory=None):
+    if directory is not None:
+        return component_modules(directory)
+    return cp.inspect_elf(cp.build_cp_elf(tmp)), ap.parse_ap_elf(ap.build_ap_m3_elf(tmp))
+
+
 class Scenario:
     def __init__(self, c, a):
         files = {}
@@ -253,8 +259,7 @@ def exercise_rows(s):
 
 def main(directory=None):
     with tempfile.TemporaryDirectory() as td:
-        modules=(component_modules(directory) if directory else
-                 (cp.inspect_elf(cp.build_cp_elf(Path(td))),ap.parse_ap_elf(ap.build_ap_m3_elf(Path(td)))))
+        modules=scenario_modules(Path(td),directory)
         exercise_rows(Scenario(*modules))
         s=Scenario(*modules)
         s.refresh(None,2)

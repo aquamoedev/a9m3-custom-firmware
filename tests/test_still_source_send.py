@@ -5,12 +5,12 @@ import struct
 import tempfile
 
 from still_send_scope import OrdinarySend, SEND
-from test_evf_selected_gamma import Scenario, ap
+from test_evf_selected_gamma import Scenario, ap, scenario_modules
 
 
 def main(directory=None):
     with tempfile.TemporaryDirectory() as tmp:
-        setup=Scenario(Path(tmp),directory)
+        setup=Scenario(*scenario_modules(Path(tmp),directory))
         h=setup.ap
         if directory is None:
             gate,mode=None,None
