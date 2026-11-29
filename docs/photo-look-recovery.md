@@ -17,3 +17,5 @@
 **恢复路径。** [加载介质记录](../../a9m3-looks-port/analysis/CP_LOAD_PATH_FINDING.md)区分了 FAT 暂存区与实际运行程序的 OSPI-NOR。现有[原厂更新器分析](../../a9m3-fw-analysis/docs/08-updater.md)识别出独立更新代理，但没有证实它在普通 CP app 无法启动时仍然可用。[既往恢复报告](../../a9m3-unbrick/recovery-all-official-20261025/final-report.md)列出的是 AP 分区；[另一次读回](../../a9m3-looks-port/analysis/RESTORE-2026-10-30.md)核对的是暂存文件。两者均不包含“确认普通 CP app 启动失败 → 完整还原本机物理 NOR → 恢复后读回一致”的记录。
 
 现有材料不能充当当前机身的刷前备份，也不能放行完整版。工程中保留研究组件及 AP 参照物，不生成或发布可刷 CP 产物。
+
+索尼美国支持文档 00341218（ILCE-9M3 System Software Update Ver. 4.00，2025-10-30）给出的安装文件是 1,116,352,984 字节的 BODYDATA.DAT。其更新入口要求相机能显示版本菜单并确认更新；针对卡上数据复制异常的处置也是重新准备原厂包。文档没有说明普通 CP app 无法启动时，如何访问、还原并核对这台机身的物理 NOR。即使本地有同名同尺寸文件，也不能把这条官方更新流程计作独立恢复试验。
