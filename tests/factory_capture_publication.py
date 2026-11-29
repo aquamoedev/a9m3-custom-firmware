@@ -33,6 +33,7 @@ BEFORE_COPY, AFTER_COPY = 0xBA77C4, 0xBA77C8
 
 # End-exclusive ranges hashed directly from the already-open CP IDA database.
 SLICES = (
+    (0x511BDA, 0x511BF0, 'e3e882dc15f702f52bee2a86d431252f6a8eb4ad1c5f223265de358836c710e4'),
     (0xBBB5C0, 0xBBB650, 'a44eb132989c6489a28788eca35a6f50f90f283ac1e18440b9f15eb1f5db7cbf'),
     (0xBBB654, 0xBBB67A, 'cb0cb48717402d639af05d643986b263946eea69a4539b86b42625814ae7f35c'),
     (0x95B31A, 0x95B324, 'aa9d03f5770a5bd536442e87d6001e674c9ea691e13697215ebfab8416b032aa'),
@@ -194,6 +195,33 @@ class FactoryCapturePublication:
         self._run(0xBB98DA, OUTPUT, QUEUE)
         return self._read(OUTPUT, QUEUE_BYTES)
 
+    def mode_copy(self, condition, sixth):
+        """Supply the mode caller's upstream results; execute its call and copy."""
+        old = self.capture()
+        assert old.state == 1 and 0 <= condition <= 255
+        self.trace.clear()
+        sp = STACK + PAGE - 0x40
+        for reg, value in ((arm.UC_ARM_REG_SP, sp), (arm.UC_ARM_REG_R4, old.capture_id),
+                           (arm.UC_ARM_REG_R9, SOURCE), (arm.UC_ARM_REG_R11, 0),
+                           (arm.UC_ARM_REG_R0, sixth), (arm.UC_ARM_REG_R6, condition)):
+            self.vm.reg_write(reg, value)
+        regs = (arm.UC_ARM_REG_R0, arm.UC_ARM_REG_R1, arm.UC_ARM_REG_R2, arm.UC_ARM_REG_R3)
+        calls = []
+        def entry(vm, addr, size, _):
+            calls.append(tuple(vm.reg_read(r) for r in regs) +
+                         struct.unpack('<II', self._read(vm.reg_read(arm.UC_ARM_REG_SP), 8)))
+        hook = self.vm.hook_add(uc.UC_HOOK_CODE, entry, begin=0xBA7782, end=0xBA7782)
+        try:
+            self.vm.emu_start(0x511BDB, 0x511BF0, count=8192)
+        finally:
+            self.vm.hook_del(hook)
+        assert calls == [(old.capture_id, SOURCE, int(bool(condition)), 0, 0, sixth)]
+        assert self.vm.reg_read(arm.UC_ARM_REG_PC) == 0x511BF0
+        assert self.trace[BEFORE_COPY].payload == old.payload
+        assert self.trace[AFTER_COPY].payload == self._read(SOURCE, PAYLOAD_BYTES)
+        assert self._read(SNAPSHOT + 0xF28, 4) == struct.pack('<I', sixth)
+        return self.capture()
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -238,6 +266,13 @@ def main():
         print(f'[PASS] {label}: capture_id={capture.capture_id:#010x} '
               f'payload_sha256={capture.payload_sha256}')
     print('[PASS] Same-ID companion update, stale bytes after release, 0x1C queue copy')
+    for condition in (0, 2):
+        vm.stage(a)
+        assert vm.mode_copy(condition, 0x3235119) == Capture(b_id, 1, a, int(bool(condition)))
+        vm.stage(b)
+        assert vm.mode_copy(condition, 0x3235119) == Capture(b_id, 1, b, int(bool(condition)))
+    print('[PASS] Mode caller replaces the complete active snapshot under one ID; '
+          'zero/nonzero condition changes the companion, not the copy.')
 
 
 if __name__ == '__main__':
