@@ -20,9 +20,19 @@ void a9clut_hook_capture_cmd(void *a0, void *a1) {
 #include "photo_look_packet.h"
 #include "cache_common.h"
 
-extern void clut_orig_still_batch_entry(void *settings, void *result);
+extern uintptr_t clut_orig_still_batch_entry(void *settings, void *result);
 static uint32_t word_le(const uint8_t *p) {
     return (uint32_t)p[0] | (uint32_t)p[1]<<8 | (uint32_t)p[2]<<16 | (uint32_t)p[3]<<24;
+}
+
+static int still_source_veto(uintptr_t outer, uintptr_t carrier) {
+    enum { CARRIER = 0xf000, GATE = 0xf54c };
+    /* Without consistent carriers, preserve native behavior. A valid
+     * observation is only a call-time veto, not construction history. */
+    if (!outer || !carrier || ((outer | carrier) & 7u) ||
+        outer > UINTPTR_MAX - (GATE + sizeof(uint32_t) - 1u) ||
+        carrier != outer + CARRIER) return 1;
+    return *(const volatile uint32_t *)(outer + GATE) == 1u;
 }
 
 #ifdef A9CLUT_NATIVE_SCALARS
@@ -30,12 +40,14 @@ static uint32_t word_le(const uint8_t *p) {
 /* Only enter_rec_still_mode_proc owns this 0xd88-byte settings object.
  * Other modes call the original wrapper directly. Borrow eight scalar bytes
  * until its synchronous copy, without altering native style or lookup tables. */
-__attribute__((retain)) void a9clut_enter_still_settings(void *settings, void *result) {
+uintptr_t a9clut_enter_still_settings_from_source(void *settings, void *result,
+                                                  uintptr_t outer, uintptr_t carrier) {
     static const int8_t lo[8] = {-9,-9,-9,0,-9,0,1,0}, hi[8] = {9,9,9,9,9,9,5,9};
     uint8_t *p = settings, saved[8];
     /* Base ST alone does not distinguish a native custom slot. Only borrow
      * scalars for the direct-ST input pair; pass other inputs through intact. */
-    if (!p || !a9clut_source_is_direct_st(word_le(p+0xf0),word_le(p+0xf4))) goto unmodified;
+    if (still_source_veto(outer, carrier) ||
+        !p || !a9clut_source_is_direct_st(word_le(p+0xf0),word_le(p+0xf4))) goto unmodified;
     int16_t values[8];
     if (!a9clut_saved_still_values(values)) goto unmodified;
     int uses_table = word_le(p+0x728) == 1u && (p[0x82c] & 1u);
@@ -50,11 +62,11 @@ __attribute__((retain)) void a9clut_enter_still_settings(void *settings, void *r
         saved[i] = p[0x6a4+i];
         p[0x6a4+i] = (uint8_t)values[i];
     }
-    clut_orig_still_batch_entry(settings, result);
+    uintptr_t native = clut_orig_still_batch_entry(settings, result);
     for (unsigned i=first; i<8u; ++i) p[0x6a4+i] = saved[i];
-    return;
+    return native;
 unmodified:
-    clut_orig_still_batch_entry(settings, result);
+    return clut_orig_still_batch_entry(settings, result);
 }
 #else
 /* Native ownership keeps one settings object private to its synchronous
@@ -96,7 +108,7 @@ static int veto_still(struct still_send *s, uintptr_t owner, uintptr_t settings)
     return 1;
 }
 
-static struct still_send *claim_still(const uint8_t *settings) {
+static struct still_send *claim_still(const uint8_t *settings, int source_veto) {
     uintptr_t key=(uintptr_t)settings;
     if (!key || (key&3u)) return NULL;
     if (!try_still_lock()) {
@@ -118,7 +130,8 @@ static struct still_send *claim_still(const uint8_t *settings) {
         }
         if (!owner && !free_slot) free_slot=s;
     }
-    if (free_slot && a9clut_source_is_direct_st(word_le(settings+0xf0),word_le(settings+0xf4)) &&
+    if (free_slot && !source_veto &&
+        a9clut_source_is_direct_st(word_le(settings+0xf0),word_le(settings+0xf4)) &&
         a9clut_ap_frame_look(&free_slot->look) && free_slot->look.session==still_session()) {
         free_slot->source_sequence=word_le(settings);
         __atomic_store_n(&free_slot->owner,key,__ATOMIC_RELEASE);
@@ -129,10 +142,15 @@ static struct still_send *claim_still(const uint8_t *settings) {
     return free_slot; /* No wait on this path. Native processing still runs. */
 }
 
-__attribute__((retain)) void a9clut_enter_still_settings(void *settings, void *result) {
-    struct still_send *s=claim_still(settings);
-    clut_orig_still_batch_entry(settings,result);
-    if (s) __atomic_store_n(&s->owner,0,__ATOMIC_RELEASE);
+uintptr_t a9clut_enter_still_settings_from_source(void *settings, void *result,
+                                                  uintptr_t outer, uintptr_t carrier) {
+    /* Still look for an existing owner on a vetoed nested call, so it
+     * cannot borrow that owner's identity while it formats. */
+    struct still_send *s=claim_still(settings,still_source_veto(outer,carrier));
+    if (!s) return clut_orig_still_batch_entry(settings,result);
+    uintptr_t native=clut_orig_still_batch_entry(settings,result);
+    __atomic_store_n(&s->owner,0,__ATOMIC_RELEASE);
+    return native;
 }
 
 static int read_still(const uint8_t *settings, uint32_t source_sequence, a9clut_frame_look *out) {

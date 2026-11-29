@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from test_photo_look_apply import APWithCP, ap, cp
+from test_photo_look_apply import APWithCP, ap, cp, set_still_source_carriers
 
 
 class StillSourceNesting(unittest.TestCase):
@@ -25,7 +25,7 @@ class StillSourceNesting(unittest.TestCase):
             mu.mem_write(src, data)
             mu.mem_write(other, data)
             lock = h.bias + h.syms["still_lock"]
-            outer = h.bias + h.syms["a9clut_enter_still_settings"]
+            entry = h.bias + h.syms["a9clut_enter_still_settings"]
             inner = h.bias + h.syms["clut_orig_still_batch_entry"]
             if not any(lo <= inner <= hi for lo, hi, _ in mu.mem_regions()):
                 mu.mem_map(inner & ~0xfff, 0x1000)
@@ -36,6 +36,13 @@ class StillSourceNesting(unittest.TestCase):
             traffic = list(h.rpc_log), len(h.registered_jobs), dict(h.internal_fs)
             initial_top = h.stack_top
             parked = []
+            entering = False
+
+            def stop_at_formatter(machine, *_):
+                if entering:
+                    machine.emu_stop()
+
+            mu.hook_add(ap.uc.UC_HOOK_CODE, stop_at_formatter, begin=inner, end=inner)
 
             def set_lock(busy):
                 mu.mem_write(lock, struct.pack("<I", int(busy)))
@@ -47,12 +54,18 @@ class StillSourceNesting(unittest.TestCase):
                 self.assertEqual(bytes(mu.mem_read(out - 4, len(sentinel))),
                                  sentinel[:4] + expected + sentinel[-4:] if accepted else sentinel)
 
-            def enter(pointer):
+            def enter(pointer, *, source_gate=0, outer=None, carrier=None):
+                nonlocal entering
+                set_still_source_carriers(h, source_gate=source_gate, outer=outer, carrier=carrier)
                 for reg, value in ((regs.UC_ARM64_REG_SP, h.stack_top - 0x400),
                                    (regs.UC_ARM64_REG_X0, pointer), (regs.UC_ARM64_REG_X1, 0),
                                    (regs.UC_ARM64_REG_X30, h.ret_sentinel)):
                     mu.reg_write(reg, value)
-                mu.emu_start(outer, inner, count=5000)
+                entering = True
+                try:
+                    mu.emu_start(entry, h.ret_sentinel, count=5000)
+                finally:
+                    entering = False
                 self.assertEqual(mu.reg_read(regs.UC_ARM64_REG_PC), inner)
                 parked.append(mu.context_save())
                 h.stack_top -= 0x2000
@@ -72,7 +85,7 @@ class StillSourceNesting(unittest.TestCase):
                 observe(src, 1)
                 if collision_under_lock:
                     set_lock(True)
-                enter(src)
+                enter(src, source_gate=1)
                 set_lock(False)
                 observe(src, 0)
                 for _ in range(2):  # tag that discards the pointer re-registers here
@@ -102,6 +115,12 @@ class StillSourceNesting(unittest.TestCase):
                         set_lock(False)
                         while parked:
                             leave()
+            enter(src, source_gate=1)
+            observe(src, 0)
+            leave()
+            enter(src, source_gate=1, carrier=0)
+            observe(src, 0)
+            leave()
             self.assertEqual((h.rpc_log, len(h.registered_jobs), h.internal_fs), traffic)
 
 

@@ -76,6 +76,18 @@ a9clut_tramp_leaf_402f:
 a9clut_tramp_capture_cmd:
     b       a9clut_hook_capture_cmd
 
+#ifndef A9CLUT_LIBRARY_ONLY
+    .global a9clut_enter_still_settings
+    .type a9clut_enter_still_settings, %function
+a9clut_enter_still_settings:
+    /* Capture the ordinary caller's carriers before any C prologue.
+     * Keep the factory settings/result arguments and caller LR intact. */
+    mov     x2, x21
+    mov     x3, x20
+    b       a9clut_enter_still_settings_from_source
+    .size a9clut_enter_still_settings, .-a9clut_enter_still_settings
+#endif
+
 #if !defined(A9CLUT_LIBRARY_ONLY) && !defined(A9CLUT_NATIVE_SCALARS)
     .global a9clut_still_batch_send
     .type a9clut_still_batch_send, %function

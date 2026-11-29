@@ -10,6 +10,7 @@ import struct
 import test_a9clut_ap_unicorn as ap
 from factory_still_batch_receive import FactoryStillBatchReceive
 from factory_still_batch_send import build_batch, verify_reference
+from test_photo_look_apply import set_still_source_carriers
 
 
 OFFSETS=(0x1d4,0x6e4,0x6f0,0x6fc,0x1e0,0x1ec,0x708,0x714)
@@ -47,7 +48,7 @@ class OrdinarySend:
 
     def run(self,effective,*,selector=0,base=0,mode=0,flag=0,idx=0,invalid=False,
             apply=True,ordinary=True,other_object=False,damage=None,during=None,locked=False,
-            receive=True,sequence=0x57210395):
+            receive=True,sequence=0x57210395,source_gate=0,outer=None,carrier=None):
         h,mu=self.h,self.h.mu
         source,status,batch=h.scratch+0x18000,h.scratch+0x19000,h.scratch+0x1a000
         settings=bytearray(0xd88)
@@ -63,9 +64,13 @@ class OrdinarySend:
         count=(len(h.rpc_log),len(h.registered_jobs),dict(h.internal_fs))
         if locked: mu.mem_write(state+4,struct.pack('<I',1))
         if ordinary:
+            set_still_source_carriers(h,source_gate=source_gate,outer=outer,carrier=carrier)
             mu.reg_write(SP,h.stack_top-0x400)
             mu.reg_write(X[0],source); mu.reg_write(X[1],status); mu.reg_write(X[30],h.ret_sentinel)
-            mu.emu_start(self.start,self.inner,count=5000)
+            hook=mu.hook_add(ap.uc.UC_HOOK_CODE,lambda m,*_:m.emu_stop(),
+                             begin=self.inner,end=self.inner)
+            try: mu.emu_start(self.start,self.start+4,count=5000)
+            finally: mu.hook_del(hook)
             assert mu.reg_read(PC)==self.inner and (mu.reg_read(X[0]),mu.reg_read(X[1]))==(source,status)
             assert bytes(mu.mem_read(source,len(settings)))==settings
             suspended=mu.context_save()
@@ -111,8 +116,10 @@ class OrdinarySend:
         if ordinary:
             mu.context_restore(suspended)
             mu.mem_write(status,bytes(4))  # factory caller writes a separate status word
+            native_return=0x31c959087654321
+            mu.reg_write(X[0],native_return)
             mu.emu_start(mu.reg_read(X[30]),self.start+4,count=1000)
-            assert mu.reg_read(PC)==self.start+4
+            assert mu.reg_read(PC)==self.start+4 and mu.reg_read(X[0])==native_return
         assert bytes(mu.mem_read(source,len(settings)))==settings
         if not during: assert (len(h.rpc_log),len(h.registered_jobs),h.internal_fs)==count
         return got
@@ -131,6 +138,11 @@ def check_scope(host,effective,site_word=None,entry_word=None):
     run(checks='none',ordinary=False)
     run(checks='none',locked=True)
     run(checks='none',invalid=True)
+    run(checks='none',source_gate=1)
+    run(source_gate=2)
+    run(checks='none',source_gate=1,carrier=0)
+    run(checks='none',outer=0xfffffffffffffff8)  # derived carrier wraps at 64 bits
+    run(checks='none',outer=host.scratch+0x20001)  # equal displacement, unaligned object
     for offset in (4,0x1c4,0x6de,0x714):
         # A mismatched sequence, native style header, last command header
         # or packed scalar must leave the entire factory packet untouched.

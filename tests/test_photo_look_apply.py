@@ -65,6 +65,22 @@ class APWithCP(ap.ApUnicornHarness):
             mu.emu_stop()  # reply in AP memory; transport has not returned yet
 
 
+def set_still_source_carriers(host, *, source_gate=0, outer=None, carrier=None):
+    """Default X21 to mapped scratch, and X20 to X21+0xF000.
+
+    source_gate initializes the default object's +0xF54C only. A caller
+    supplying outer owns its mapping and contents. Zero is an explicit override.
+    """
+    if outer is None:
+        outer = host.scratch + 0x20000
+        host.mu.mem_write(outer + 0xf54c, struct.pack('<I', source_gate))
+    if carrier is None:
+        carrier = (outer + 0xf000) & ((1 << 64) - 1)
+    host.mu.reg_write(ap.A64.UC_ARM64_REG_X21, outer)
+    host.mu.reg_write(ap.A64.UC_ARM64_REG_X20, carrier)
+    return outer, carrier
+
+
 def exercise_still_entry(host, effective):
     """Exercise the matching combined or legacy AP-only production route."""
     if 'a9clut_still_batch_send' in host.syms:
@@ -101,7 +117,8 @@ def exercise_still_entry(host, effective):
         seen.append((borrowed,vm.reg_read(ap.A64.UC_ARM64_REG_PC),bytes(vm.mem_read(packet,len(blank)))))
         mu.mem_write(status,struct.pack('<I',0x87654321))
     host.mu.hook_add(ap.uc.UC_HOOK_CODE,original,begin=pos,end=pos)
-    def run(first=0,style=0,mode=0,flag=0,idx=0,checks='all',invalid=False,locked=False):
+    def run(first=0,style=0,mode=0,flag=0,idx=0,checks='all',invalid=False,locked=False,
+            *, source_gate=0,outer=None,carrier=None):
         settings=bytearray([0xa7])*0xd88
         struct.pack_into('<II',settings,0xf0,first,style)
         struct.pack_into('<I',settings,0x728,mode)
@@ -116,6 +133,7 @@ def exercise_still_entry(host, effective):
         host.mu.mem_write(addr,bytes(settings));host.mu.mem_write(status,bytes(4))
         count=(len(host.rpc_log),len(host.registered_jobs),dict(host.internal_fs))
         if locked: host.mu.mem_write(state+4,struct.pack('<I',1))
+        set_still_source_carriers(host,source_gate=source_gate,outer=outer,carrier=carrier)
         try: host.call('a9clut_enter_still_settings',addr,status)
         finally:
             if locked: host.mu.mem_write(state+4,bytes(4))
@@ -144,6 +162,8 @@ def exercise_still_entry(host, effective):
         run(first=selector, style=0, checks='none')
     run(first=0x0a, style=0, mode=1, flag=1, idx=0, checks='none')
     run(invalid=True,checks='none');run(locked=True,checks='none')
+    run(source_gate=1,checks='none');run(source_gate=2)
+    run(source_gate=1,carrier=0,checks='none')
     print('[PASS] ordinary still-mode wrapper: whole object restored; actual stock packing instructions, table/direct/fallback/assert boundaries; no extra transport')
     return run
 
