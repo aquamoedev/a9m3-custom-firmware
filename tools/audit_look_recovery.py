@@ -121,6 +121,46 @@ def staging_comparison():
             "staging_images": rows}
 
 
+def menu_resources(reference):
+    resources = sorted(p.name for p in (reference/"share/app").glob("*.uxc"))
+    if len(resources) != 68 or not all(re.fullmatch(r"string_[a-z0-9_]+[.]uxc", s)
+                                       for s in resources):
+        raise ValueError("unexpected menu resource list")
+    return resources
+
+
+def restore_record_comparison():
+    """Resolve the October AP15 report against the files currently on disk."""
+    base = NOR.parent
+    report = json.loads((base/"restore-report-2026-10-24.json").read_text(encoding="utf-8-sig"))
+    files = {"restore_image": "nflasha15_restore_official_20261024.bin",
+             "readback": "nflasha15_readback.bin"}
+    rows = {}
+    for key, name in files.items():
+        if report["partition"] != "nflasha15" or report[key] != "backups/" + name:
+            raise ValueError("unexpected AP15 restore report")
+        p = cp.regular(NOR/name, report["partition_size"])
+        h = digest(p)
+        rows[key] = {"file": report[key], "expected_sha256": report[key+"_sha256"],
+                     "actual_sha256": h, "matches_report": h == report[key+"_sha256"],
+                     "app_sha256": member_hash(p, "/lib/appFw.so")}
+    differences = {}
+    names = menu_resources(OUT/"a9m3-ap-library")
+    for name in names:
+        hashes = {k: member_hash(NOR/v, "/share/app/" + name) for k, v in files.items()}
+        if hashes["restore_image"] != hashes["readback"]:
+            differences[name] = hashes
+    peers = ["recovery-all-official-20261025/pre/nflasha15.bin",
+             "backups/final_20261025/nflasha15.bin", "backups/nflasha15_recheck.bin",
+             "backups/nflasha15_postfix_20261025.bin"]
+    return {"scope": "historical AP partition files only; no device or physical CP recovery test",
+            "report": "restore-report-2026-10-24.json", "partition_bytes": report["partition_size"],
+            "records": rows, "menu_files_compared": len(names), "menu_differences": differences,
+            "other_archive_sha256": {name: digest(base/name) for name in peers},
+            "recorded_cold_boot": {k: report["cold_boot_result"][k]
+                                   for k in ("camera_boots", "preview", "shutter", "memory_card_insertion")}}
+
+
 def main():
     layout = [("cetus_nor.bin", 51*MIB)]
     layout += [(f"nor_chunk_0x{n*MIB:x}.bin", 2*MIB) for n in range(51, 63, 2)]
@@ -130,10 +170,7 @@ def main():
     baseline = reference / "nflasha15_ap_library.bin"
     if digest(baseline) != AP_HASH:
         raise ValueError("normal-function reference partition differs")
-    resources = sorted(p.name for p in (reference/"share/app").glob("*.uxc"))
-    if len(resources) != 68 or not all(re.fullmatch(r"string_[a-z0-9_]+[.]uxc", s)
-                                       for s in resources):
-        raise ValueError("unexpected menu resource list")
+    resources = menu_resources(reference)
     members = ["/lib/appFw.so"] + ["/share/app/" + s for s in resources]
     ref = {s: member_hash(baseline, s) for s in members}
     if any(ref[s] != digest(reference / s[1:]) for s in members):
@@ -162,8 +199,13 @@ def main():
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--staging", action="store_true", help="compare CP staging files with archived NOR")
-    if parser.parse_args().staging:
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--staging", action="store_true", help="compare CP staging files with archived NOR")
+    mode.add_argument("--ap-restore-record", action="store_true", help="compare the AP15 restore report with its named files")
+    args = parser.parse_args()
+    if args.ap_restore_record:
+        print(json.dumps(restore_record_comparison(), indent=2))
+    elif args.staging:
         print(json.dumps(staging_comparison(), indent=2))
     else:
         main()
