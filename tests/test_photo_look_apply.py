@@ -233,13 +233,14 @@ def exercise_all_slots(ap_elf, cp_elf):
     # is simulated; the frame API must copy all eight values by value.
     assert select(0) == identities[0]
     old_frame = host.scratch + 0x6200
-    next_frame = old_frame + 32
+    next_frame = old_frame + 72
     assert host.call('a9clut_ap_frame_look', old_frame)
     bank, gen = identities[0]
     header = (gen, bank, 0xc0 + bank)
     defaults = (2,-3,4,1,-2,5,3,2)
-    original = struct.pack('<QII8h', *header, *defaults)
-    assert bytes(host.mu.mem_read(old_frame,32)) == original
+    original = struct.pack('<QII8h32sII', *header, *defaults,
+                           bytes.fromhex(docs[0]['payload_sha256']), 100, 0)
+    assert bytes(host.mu.mem_read(old_frame,72)) == original
     for i in range(72):
         contrast, highlights = i % 9 - 6, i // 9 - 3
         assert select(0, contrast, highlights) == identities[0], 'native edits consumed a new color bank'
@@ -247,7 +248,7 @@ def exercise_all_slots(ap_elf, cp_elf):
         assert host.call('a9clut_ap_frame_look', next_frame)
         expected = (2+contrast, -3+highlights, *defaults[2:])
         assert struct.unpack('<QII8h', host.mu.mem_read(next_frame,32)) == (*header,*expected)
-    assert bytes(host.mu.mem_read(old_frame,32)) == original
+    assert bytes(host.mu.mem_read(old_frame,72)) == original
     assert select(0) == identities[0]
     print('[PASS] 16 imported curves, 64 repeat selections, 72 distinct edits without allocating a bank or changing an earlier frame snapshot')
     # A queued menu edit can outlive its power session. Exercise the real
@@ -355,10 +356,10 @@ def main():
             dest = host.scratch + 0x6000
             if not host.call('a9clut_ap_frame_look', dest):
                 return None
-            return bytes(host.mu.mem_read(dest, 32))
+            return bytes(host.mu.mem_read(dest, 72))
         look = read_look()
         expected_adj = (2,-9,9,0,-2,9,1,0)
-        assert struct.unpack('<QII8h', look) == (gen, bank, marker, *expected_adj)
+        assert struct.unpack_from('<QII8h', look) == (gen, bank, marker, *expected_adj)
         verify_still = exercise_still_entry(host,expected_adj)
         cmds = (0x402f,0x4030,0x40f3,0x40f4,0x40f5,0x4031,0x4032,0x40f6,0x40f7)
         def packet(style, live):
@@ -396,8 +397,8 @@ def main():
             for base in (1,11,0x100,0xffffffff):
                 assert not apply(buf,is_live,base=base) and buf==old
             wrong = list(expected_adj); wrong[6] = 0
-            for args in [dict(s=bytes(32)),dict(s=struct.pack('<QII8h',gen,bank+1,marker,*expected_adj)),
-                         dict(s=struct.pack('<QII8h',gen,bank,marker,*wrong)),dict(n=len(buf)-1),dict(policy=0)]:
+            for args in [dict(s=bytes(72)),dict(s=struct.pack('<QII8h40x',gen,bank+1,marker,*expected_adj)),
+                         dict(s=struct.pack('<QII8h40x',gen,bank,marker,*wrong)),dict(n=len(buf)-1),dict(policy=0)]:
                 assert apply(buf, is_live, **args) == 0 and bytes(buf) == old
             for policy in (2,1):
                 buf[:] = old
@@ -423,7 +424,7 @@ def main():
         assert request(ap.REQ_PREVIEW, 0, delta=updated_delta) == 0
         assert host.rpc_log == [cp.OP_SELECT]
         updated = read_look()
-        assert struct.unpack('<QII8h', updated) == (gen,bank,marker,*updated_values)
+        assert struct.unpack_from('<QII8h', updated) == (gen,bank,marker,*updated_values)
         for s, values in ((updated,updated_values), (look,expected_adj)):
             for layout in (0,1):
                 records, offsets = packet(0,layout)

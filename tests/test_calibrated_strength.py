@@ -147,7 +147,8 @@ def exercise(raw, data, *, observe_bank=None):
             names = ('contrast','highlights','shadows','fade','saturation','sharpness','sharpness_range','clarity')
             scalar = tuple(blend(a,doc['defaults'][k],strength)
                            for a,k in zip((0,0,0,0,0,4,3,1),names,strict=True))
-            assert struct.unpack('<QII8h',host.mu.mem_read(frame,32)) == (gen,bank,marker,*scalar)
+            assert struct.unpack('<QII8h32sII',host.mu.mem_read(frame,72)) == (
+                gen,bank,marker,*scalar,bytes.fromhex(doc['payload_sha256']),strength,0)
             identities[strength] = (bank,gen)
             row = 52 + 2*bank
             table = peer.syms['a9clut_gamma_table'] + row*28

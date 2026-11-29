@@ -89,6 +89,9 @@ typedef struct {
     char         cached_names[P4L_SLOTS][sizeof(((p4l_identity *)0)->name)];
 #ifdef A9CLUT_NATIVE_SCALARS
     uint32_t cached_generation;
+#else
+    uint8_t active_content_sha256[32];
+    uint32_t active_strength;
 #endif
 } a9clut_ap_state;
 

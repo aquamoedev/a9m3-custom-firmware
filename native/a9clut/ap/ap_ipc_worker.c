@@ -67,6 +67,10 @@ int a9clut_ap_frame_look(a9clut_frame_look *out) {
         out->marker = g_a9clut_ap.active_marker;
         out->bank = a9clut_marker_to_bank(out->marker);
         cache_copy(out->values, g_a9clut_ap.active_adj, sizeof(out->values));
+        cache_copy(out->content_sha256, g_a9clut_ap.active_content_sha256,
+                   sizeof(out->content_sha256));
+        out->strength = g_a9clut_ap.active_strength;
+        out->session = g_a9clut_ap.active_session;
     }
     ap_unlock();
     return ready;
@@ -261,8 +265,9 @@ static int32_t upload_in_session(const p4_json_result *res, const p6_settings *s
     if (rep.bank >= A9CLUT_MAX_BANKS || !gen || (activate && rep.style_marker != a9clut_bank_to_marker(rep.bank)))
         return AP_REPLY_UNCERTAIN;
     resident[rep.bank].session = session;
-    cache_copy(resident[rep.bank].content_sha256, res->content_sha256, 32u);
-    resident[rep.bank].strength = st->strength;
+    cache_copy(resident[rep.bank].content_sha256,
+               res->envelope + offsetof(a9clut_p3_header, content_sha256), 32u);
+    resident[rep.bank].strength = creq.strength;
     resident[rep.bank].generation = gen;
 
     if (out_bank)   *out_bank   = rep.bank;
@@ -553,12 +558,17 @@ static int32_t apply_slot(uint32_t slot, const p6_settings *st, int is_commit, u
         return P4L_UNCERTAIN;
     }
     g_a9clut_ap.active_session = session;
-    __atomic_store_n(&g_a9clut_ap.cp_synced, 1u, __ATOMIC_RELEASE);
     g_a9clut_ap.active_generation = gen;
     g_a9clut_ap.active_marker   = marker;
     g_a9clut_ap.active_slot     = slot;
     g_a9clut_ap.active_settings = eff_st;
     cache_copy(g_a9clut_ap.active_adj, eff_adj, (uint32_t)sizeof(eff_adj));
+    /* COMMIT acknowledged the envelope CRC and requested strength; SELECT
+     * checked the same resident digest and strength before acknowledging. */
+    cache_copy(g_a9clut_ap.active_content_sha256, resident[bank].content_sha256,
+               sizeof(g_a9clut_ap.active_content_sha256));
+    g_a9clut_ap.active_strength = resident[bank].strength;
+    __atomic_store_n(&g_a9clut_ap.cp_synced, 1u, __ATOMIC_RELEASE);
     ap_unlock();
     if (is_commit) return p6_library_commit(g_a9clut_ap.lib_ctx, slot, &snap->slot[slot].id, &eff_st);
     return p4_library_set_preview(g_a9clut_ap.lib_ctx, &snap->slot[slot].id);
@@ -639,6 +649,8 @@ static int32_t stop_runtime(uint32_t session) {
     g_a9clut_ap.active_marker = 0u;
     g_a9clut_ap.active_slot = P4L_OFF_SLOT;
     g_a9clut_ap.active_generation = 0;
+    ap_zero(g_a9clut_ap.active_content_sha256, sizeof(g_a9clut_ap.active_content_sha256));
+    g_a9clut_ap.active_strength = 0;
     ap_unlock();
     return P4L_OK;
 #endif

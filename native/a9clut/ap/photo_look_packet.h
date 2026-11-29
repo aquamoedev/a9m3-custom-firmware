@@ -7,11 +7,50 @@ typedef struct {
     uint64_t generation;
     uint32_t bank, marker;
     int16_t values[8];
+    uint8_t content_sha256[32]; /* compiled payload_sha256 acknowledged by CP */
+    uint32_t strength;
+    uint32_t session;
 } a9clut_frame_look;
-_Static_assert(sizeof(a9clut_frame_look) == 32, "look snapshot layout");
+_Static_assert(offsetof(a9clut_frame_look, generation) == 0 &&
+               offsetof(a9clut_frame_look, bank) == 8 &&
+               offsetof(a9clut_frame_look, marker) == 12 &&
+               offsetof(a9clut_frame_look, values) == 16 &&
+               offsetof(a9clut_frame_look, content_sha256) == 32 &&
+               offsetof(a9clut_frame_look, strength) == 64 &&
+               offsetof(a9clut_frame_look, session) == 68 &&
+               sizeof(a9clut_frame_look) == 72, "look snapshot layout");
+
+/* AP observation of the ordinary 0x4063 settings source. The recipe fields
+ * identify the acknowledged publication. source_sequence is the native AP
+ * settings sequence, in a different namespace from CP capture requests.
+ * This object must not be used as a CP snapshot identity or wire record. */
+typedef struct {
+    uint64_t generation;
+    uint32_t source_sequence;
+    uint32_t direct_st;
+    uint32_t bank;
+    uint32_t strength;
+    uint8_t content_sha256[32]; /* compiled payload_sha256 */
+} a9clut_still_source_look;
+_Static_assert(offsetof(a9clut_still_source_look, generation) == 0 &&
+               offsetof(a9clut_still_source_look, source_sequence) == 8 &&
+               offsetof(a9clut_still_source_look, direct_st) == 12 &&
+               offsetof(a9clut_still_source_look, bank) == 16 &&
+               offsetof(a9clut_still_source_look, strength) == 20 &&
+               offsetof(a9clut_still_source_look, content_sha256) == 24 &&
+               sizeof(a9clut_still_source_look) == 56, "AP still source look layout");
 
 int a9clut_saved_still_values(int16_t out[8]);
 int a9clut_ap_frame_look(a9clut_frame_look *out);
+/* Research AP only. Copy the registered ordinary settings identity during
+ * its synchronous lifetime. A miss leaves out untouched. The caller must
+ * supply the settings pointer and native sequence from the same invocation.
+ * The native formatter must own the object for the synchronous call.
+ * Same-address nesting vetoes the outer identity until it returns;
+ * independently scheduled calls sharing one settings object are unsupported.
+ * This is an AP observation, not evidence of a paired CP task. */
+int a9clut_ap_still_identity(const void *settings, uint32_t source_sequence,
+                             a9clut_still_source_look *out);
 /* Qualify before the factory converter collapses native custom slots onto
  * their base style. A converted 0x402f value alone cannot identify direct ST. */
 static inline int a9clut_source_is_direct_st(uint32_t selector, uint32_t base) {
