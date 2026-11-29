@@ -273,12 +273,17 @@ def main():
                 return ()
             assert data[:2] == sentinel[:2] and data[-2:] == sentinel[-2:]
             return struct.unpack('<7I', data[2:-2])
-        def cc1(ticket, task, look):
+        def cc1(ticket, task, look, *, choice=None, no_table=False):
             ctx, out = book+0x1000, book+0x1100
             peer.mu.mem_write(ctx, struct.pack('<III', 0, task+DESC, 0))
+            table = book+0x1040
+            pool.put(table+8, task+DESC+0x24 if choice is None else choice)
             sentinel = bytes(range(50))
             peer.mu.mem_write(out-2, sentinel + b'ZZ')
-            ok = call('develop_cc1', ctx, out) if ticket is None else call('write_cc1', ticket, ctx, out)
+            table_arg = 0 if no_table else table
+            ok = (call('develop_cc1', ctx, table_arg, out) if ticket is None else
+                  peer.call(peer.syms['a9photo_write_cc1'], book, ticket, ctx, table_arg,
+                            stack_words=(out,)))
             if look is None:
                 assert not ok and bytes(peer.mu.mem_read(out-2, 52)) == sentinel + b'ZZ'
                 return
@@ -355,6 +360,12 @@ def main():
         # Both ordinary objects are classified only now, after Off. Neither
         # late ST decision can consult the current menu choice.
         assert call('bind_st', b, tb) and call('bind_st', a, ta)
+        # Both tasks are still live. B[2] names the other task's real choice
+        # record while A[1] and the ticket continue naming the first task.
+        for ticket in (a, None):
+            cc1(ticket, ta, None, choice=tb+DESC+0x24)
+            cc1(ticket, ta, None, choice=0)
+            cc1(ticket, ta, None, no_table=True)
         assert not call('bind_st', a, ta)
         # A copied task can use the same pool, with refcount 1 and matching
         # bytes. Its creation does not reach the ordinary continuation.

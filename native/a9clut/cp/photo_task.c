@@ -187,8 +187,9 @@ int a9photo_before_final_return(a9photo_book *b, uint32_t task) {
     return 0;
 }
 
-int a9photo_write_cc1(const a9photo_book *b, uint32_t t, uint32_t *a, int16_t out[24]) {
-    if (!a || !out) return 0;
+int a9photo_write_cc1(const a9photo_book *b, uint32_t t, uint32_t *a,
+                      const uint32_t *table_b, int16_t out[24]) {
+    if (!a || !table_b || !out || !matches(b, t, table_b[2], DESCRIPTOR + 0x24u)) return 0;
     const a9clut_bank_payload *p = a9photo_lookup(b, t, a[1]);
     if (!p) return 0;
     a9clut_cp_expand_cc1(out, p->photo_cc1, a);
@@ -225,9 +226,10 @@ static uint32_t held_develop_ticket(const a9photo_book *b, const uint32_t *a) {
     return ((w >> 8) << 9) | i;
 }
 
-int a9photo_develop_cc1(const a9photo_book *b, uint32_t *a, int16_t out[24]) {
+int a9photo_develop_cc1(const a9photo_book *b, uint32_t *a, const uint32_t *table_b,
+                        int16_t out[24]) {
     uint32_t t = held_develop_ticket(b,a);
-    return t && a9photo_write_cc1(b,t,a,out);
+    return t && a9photo_write_cc1(b,t,a,table_b,out);
 }
 
 int a9photo_develop_matrix(const a9photo_book *b, const uint32_t *a,

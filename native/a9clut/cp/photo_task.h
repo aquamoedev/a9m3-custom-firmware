@@ -80,8 +80,11 @@ int a9photo_bind_st(a9photo_book *book, uint32_t ticket, uint32_t task);
  * D is the SetDevelopParam color descriptor, not the separately based block. */
 const a9clut_bank_payload *a9photo_lookup(const a9photo_book *book,
                                           uint32_t ticket, uint32_t d);
-/* The main CC1 call supplies A. Preserve output if A[1] does not identify the owner. */
-int a9photo_write_cc1(const a9photo_book *book, uint32_t ticket, uint32_t *a, int16_t out[24]);
+/* The direct CC1 caller supplies both native tables. A[1] identifies the
+ * owner and B[2] must point at that owner's observed choice record. Neither
+ * a matching mode byte nor a descriptor reconstructed by the caller suffices. */
+int a9photo_write_cc1(const a9photo_book *book, uint32_t ticket, uint32_t *a,
+                      const uint32_t *table_b, int16_t out[24]);
 int a9photo_write_matrix(const a9photo_book *book, uint32_t ticket, const uint32_t *a,
                          uint32_t group, int16_t out[27]);
 /* Select from the bound photo recipe using A[1]. On success, *source is the
@@ -92,7 +95,8 @@ int a9photo_grid_source(const a9photo_book *book, uint32_t ticket, const uint32_
 /* Ordinary 0xEB DevIPParallel, on the synchronous path that holds the
  * native Image reference. No ticket argument crosses the stock color ABI.
  * Never use these entries for PQD, queued work, or a bare saved descriptor. */
-int a9photo_develop_cc1(const a9photo_book *book, uint32_t *a, int16_t out[24]);
+int a9photo_develop_cc1(const a9photo_book *book, uint32_t *a, const uint32_t *table_b,
+                        int16_t out[24]);
 int a9photo_develop_matrix(const a9photo_book *book, const uint32_t *a,
                            uint32_t group, int16_t out[27]);
 int a9photo_develop_grid(const a9photo_book *book, const uint32_t *a,
