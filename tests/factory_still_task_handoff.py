@@ -42,9 +42,11 @@ class TaskHandoff(StillRefresh):
             return
         super()._instruction(vm, addr, size, context)
 
-    def copy_colors(self, seq, refresh, task):
+    def copy_colors(self, seq, refresh, task, *, before_copy=None):
         self.run_refresh(seq, refresh, task=task)
         assert self.vm.reg_read(arm.UC_ARM_REG_PC) == HANDOFF
+        if before_copy:
+            before_copy(self)
         # Start on the actual BL with live registers and stop at its return PC.
         reads = []
         h = self.vm.hook_add(uc.UC_HOOK_MEM_READ, lambda _, access, addr, size, val, data:

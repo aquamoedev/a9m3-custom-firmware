@@ -12,7 +12,7 @@
 #define TASK_REFS 0x04u
 enum { VACANT = 0, VETO_BASE = 1, PENDING_BASE = 0x40, CLAIMED = 0x80 };
 _Static_assert(VETO_BASE + P6C_BANKS <= PENDING_BASE, "disjoint task states");
-enum { CREATION_OPEN = 1, CREATION_COMPARED, CREATION_SOURCE_OBSERVED };
+enum { CREATION_OPEN = 1, CREATION_COMPARED, CREATION_SOURCE_OBSERVED, CREATION_TONE_SAMPLED };
 #define ALLOC_FRAME 0x38u
 #define COMPARE_TO_OUTER 0xa0u
 #define SOURCE_TO_OUTER (COMPARE_TO_OUTER - 0x18u)
@@ -50,6 +50,7 @@ int a9photo_ordinary_creation_begin(a9photo_creation *c, uint32_t sp,
     if (!c) return 0;
     c->phase = 0;
     c->look.snapshot_kind = 0;
+    c->tone = (a9photo_tone){0, 0, 0xff};
     if (!sp || (sp & 7u) || sp > UINT32_MAX - ALLOC_FRAME ||
         lr != ORDINARY_RETURN || !task || (task & 3u)) return 0;
     c->outer_sp = sp + ALLOC_FRAME;
@@ -88,6 +89,24 @@ int a9photo_ordinary_source_observed(a9photo_creation *c, uint32_t sp,
     return 1;
 }
 
+int a9photo_ordinary_tone_observed(a9photo_creation *c, uint32_t sp,
+                                   uint32_t destination, uint32_t source) {
+    if (!c || c->phase != CREATION_SOURCE_OBSERVED || !sp ||
+        sp > UINT32_MAX - SOURCE_TO_OUTER || sp + SOURCE_TO_OUTER != c->outer_sp ||
+        c->task > UINT32_MAX - 0x20u || destination != c->task + 0x20u ||
+        source != 0x017b8348u) return 0;
+    c->phase = CREATION_TONE_SAMPLED;
+    if (c->look.snapshot_kind != A9PHOTO_CAPTURE_ST) return 0;
+    /* One aligned load: contrast, shadows, highlights, fade in memory order.
+     * No generation/owner information can be inferred from these values. */
+    uint32_t w = native_word(source + 0xaf0u);
+    a9photo_tone tone = {(int8_t)(w >> 16), (int8_t)(w >> 8), (uint8_t)(w >> 24)};
+    if (tone.highlights < -9 || tone.highlights > 9 ||
+        tone.shadows < -9 || tone.shadows > 9 || tone.fade > 9) return 0;
+    c->tone = tone;
+    return 1;
+}
+
 static int pin_published_look(const a9photo_snapshot_look *look, p6c_lease *lease) {
     if (look->bank >= P6C_BANKS || !look->generation ||
         look->source.slot >= A9CLUT_LIBRARY_SLOTS || !look->source.revision) return 0;
@@ -107,7 +126,7 @@ uint32_t a9photo_ordinary_image_acquired(a9photo_book *b, a9photo_creation *c,
                                         uint32_t sp, uint32_t task,
                                         uint32_t image, uint32_t image_task) {
     if (!c || !c->phase || sp != c->outer_sp) return 0;
-    int matched = c->phase == CREATION_SOURCE_OBSERVED &&
+    int matched = (c->phase == CREATION_SOURCE_OBSERVED || c->phase == CREATION_TONE_SAMPLED) &&
                   c->task == task && c->request_id == c->snapshot_id &&
                   c->look.snapshot_kind == A9PHOTO_CAPTURE_ST &&
                   c->look.snapshot_id == c->snapshot_id;
@@ -134,6 +153,7 @@ uint32_t a9photo_ordinary_image_acquired(a9photo_book *b, a9photo_creation *c,
      * varies independently of the held publication. A failed duplicate
      * registration must not overwrite it. Native creation owns the task. */
     b->library_slot[i] = (uint8_t)c->look.source.slot;
+    b->tone[i] = c->tone;
     __atomic_store_n(&b->cell[i], (serial << 8) | pending, __ATOMIC_RELEASE);
     /* Transfer the pin to the cell. Both pending and bound tags identify
      * its slot; the pinned generation cannot be recycled before return. */
@@ -178,6 +198,14 @@ static const a9clut_bank_payload *payload(const a9photo_book *b, uint32_t t) {
 
 const a9clut_bank_payload *a9photo_lookup(const a9photo_book *b, uint32_t t, uint32_t d) {
     return matches(b, t, d, DESCRIPTOR) ? payload(b, t) : 0;
+}
+
+int a9photo_read_tone(const a9photo_book *b, uint32_t t, uint32_t task, a9photo_tone *out) {
+    if (!out || !matches(b, t, task, 0) || !payload(b, t)) return 0;
+    a9photo_tone tone = b->tone[t & INDEX_MASK];
+    if (tone.fade == 0xff) return 0;
+    *out = tone;
+    return 1;
 }
 
 int a9photo_read_selection(const a9photo_book *b, uint32_t t, uint32_t task,

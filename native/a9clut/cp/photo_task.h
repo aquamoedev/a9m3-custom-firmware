@@ -7,9 +7,15 @@
  * one occupation in this CP session, not an exposure or the task's sequence. */
 #define A9PHOTO_MAX_SLOTS 490u
 typedef struct {
+    int8_t highlights, shadows;
+    uint8_t fade;
+} a9photo_tone;
+_Static_assert(sizeof(a9photo_tone) == 3, "three native tone bytes");
+typedef struct {
     uint32_t base, count;
     uint32_t cell[A9PHOTO_MAX_SLOTS];
     uint8_t library_slot[A9PHOTO_MAX_SLOTS]; /* published with the cell */
+    a9photo_tone tone[A9PHOTO_MAX_SLOTS]; /* fade == 0xff: not observed */
 } a9photo_book;
 
 /* A trusted provider must attach this identity to the exact native settings
@@ -37,6 +43,7 @@ _Static_assert(offsetof(a9photo_snapshot_look, snapshot_kind) == 12 &&
 typedef struct {
     uint32_t outer_sp, task, phase, request_id, snapshot_id;
     a9photo_snapshot_look look;
+    a9photo_tone tone;
 } a9photo_creation;
 
 /* Values captured before executing CMP at 0xBA78CE, using its native SP
@@ -65,6 +72,11 @@ int a9photo_ordinary_snapshot_observed(a9photo_creation *creation,
  * a look attributed only to the earlier snapshot. */
 int a9photo_ordinary_source_observed(a9photo_creation *creation,
                                      uint32_t sp, uint32_t task, uint32_t refresh);
+/* At the ordinary initializer BL (0xBA57F0), before running its callee.
+ * Freeze the three values absent from its 512-byte destination. Only a
+ * single observation of the matching frame and operands is accepted. */
+int a9photo_ordinary_tone_observed(a9photo_creation *creation,
+                                   uint32_t sp, uint32_t destination, uint32_t source);
 /* Only at 0x4C2CB8: native SP, R6, R0 and the task word of the successful
  * Image (observed by the adapter on the native path; zero on failure).
  * This consumes the outer frame's evidence once, even on failure. Copy/Share
@@ -90,6 +102,9 @@ int a9photo_bind_st(a9photo_book *book, uint32_t ticket, uint32_t task);
  * slot is from its historical snapshot, never from the current selection. */
 int a9photo_read_selection(const a9photo_book *book, uint32_t ticket, uint32_t task,
                            a9clut_cp_selection *out);
+/* Same held task and bound ticket contract. A missing sample is not zero. */
+int a9photo_read_tone(const a9photo_book *book, uint32_t ticket, uint32_t task,
+                      a9photo_tone *out);
 /* Caller must hold the original task reference AND supply its original ticket.
  * D is the SetDevelopParam color descriptor, not the separately based block. */
 const a9clut_bank_payload *a9photo_lookup(const a9photo_book *book,

@@ -228,6 +228,86 @@ def check_gamma_work(vm, peer, pointers, look):
         vm.run(vm.TEST_TABLE, col, vm.PHOTO, record, want[:516], want[516:528])
 
 
+def check_tone_handoff(pool, look, base):
+    """Same known recipe for both tasks; actual native copy operands select the tone source."""
+    from unicorn import arm_const as reg
+    from factory_still_task_handoff import TaskHandoff, PAYLOAD_BYTES, make_settings
+    stock = TaskHandoff()
+    pool.activate(base, 6, (base+4*STRIDE, base+5*STRIDE))
+    dummy = bytes(PAYLOAD_BYTES)
+    stock.stage(dummy)
+    stock.publish(look.sequence)
+    def take(values, *, refresh=0, observe_tone=True):
+        task = pool.take_native()
+        hi, sh, fade = values
+        data = make_settings(dummy, (0, 0, hi & 255, sh & 255, fade, 0, 4, 3, 1), 17)
+        stock.stage(data)
+        stock.mode_copy(0, 0)
+        def observe(stock):
+            sp, dest, src = [stock.vm.reg_read(r) for r in
+                             (reg.UC_ARM_REG_SP, reg.UC_ARM_REG_R0, reg.UC_ARM_REG_R1)]
+            outer = sp + 0x88
+            alloc, site = capture_comparison(outer, dest-0x20, look.sequence, look.sequence)
+            assert pool.begin(alloc) and pool.observe(site, look, refresh=refresh)
+            frames.append(outer)
+            if not observe_tone:
+                return
+            # The two VMs exchange the bytes actually present at the BL.
+            # No tone values or destination slot are passed to the observer.
+            pool.mu.mem_write(src+0xaf0, stock._read(src+0xaf0, 4))
+            event = lambda s, d, p: pool.creation_event('tone_observed', s, d, p)
+            assert not event(sp+8,dest,src) and not event(sp,dest+STRIDE,src)
+            assert not event(sp,dest,src+4)
+            expected = -9 <= hi <= 9 and -9 <= sh <= 9 and fade <= 9 and not refresh
+            assert bool(event(sp,dest,src)) == expected
+            pool.put(src+0xaf0, 0)
+            assert not event(sp,dest,src)  # cannot re-sample even rejected native values
+        frames = []
+        stock.copy_colors(look.sequence, refresh, task, before_copy=observe)
+        pool.mu.mem_write(task+0x20, stock._read(task+0x20, 0x200))
+        ticket = pool.acquired(task, pool.image(task), frame=frames[0])
+        return ticket, task
+    def read(owner, expected):
+        ticket, task = owner
+        out = pool.book + 0x1010
+        guard = bytes(range(9))
+        pool.mu.mem_write(out-3, guard)
+        got = pool.call('read_tone', ticket, task, out)
+        assert bool(got) == (expected is not None)
+        middle = guard[3:6] if expected is None else struct.pack('<bbB', *expected)
+        assert bytes(pool.mu.mem_read(out-3,9)) == guard[:3]+middle+guard[6:]
+    a,b = (-9,7,1), (4,-6,9)
+    first, second = take(a), take(b)
+    read(first,None)
+    stock.stage(dummy)
+    stock.mode_copy(0,0)
+    for owner, values in ((second,b),(first,a)):
+        assert pool.call('bind_st', *owner)
+        read(owner,values)
+    read((first[0],second[1]),None)
+    for owner in (first,second):
+        pool.release_native(owner[1], registered=True)
+        read(owner,None)
+    for invalid in ((10,0,0),(0,-10,0),(0,0,10)):
+        owner = take(invalid)
+        assert pool.call('bind_st', *owner)
+        read(owner,None)
+        pool.release_native(owner[1],registered=True)
+    empty = take((0,0,0))
+    assert pool.call('bind_st', *empty)
+    read(empty,(0,0,0))
+    pool.release_native(empty[1], registered=True)
+    skipped = take(a, observe_tone=False)
+    assert pool.call('bind_st', *skipped)
+    read(skipped,None)
+    pool.release_native(skipped[1], registered=True)
+    no_ticket, task = take(a, refresh=1)
+    assert not no_ticket
+    pool.release_native(task,registered=False)
+    print('[PASS] Native BL operands: two same-recipe tasks retain distinct signed highlights, '
+          'shadows and fade after a later full copy; invalid, stale or mixed owners yield no tone')
+
+
 def main(cp_elf=None):
     originals, looks, docs = {}, [], []
     for name, sha in FILES.items():
@@ -648,6 +728,8 @@ def main(cp_elf=None):
         pool.release_native(second,registered=True)
         task_selection(two,second,None)
         assert bank_refs(early) == 1
+        select(0)
+        check_tone_handoff(pool, snapshot_look(0,doc=docs[1]), base)
     print('[PASS] Same-bank ACROS owners read slots 15 and 0 in reverse after replacement and Off; '
           'wrong, pending and retired owners have no readback')
     print('[PASS] ACROS / Velvia / Off: interleaved owners retain matrix and grid, write their own '

@@ -69,7 +69,7 @@ def capture_comparison(outer_sp, task, request_id, snapshot_id, *, refresh=None)
             code[DIAGNOSTIC] = '7047'  # Fixture: return from the diagnostic.
         data = (REFRESH_STATE, task + TASK_REFRESH)
     for page in sorted({addr & ~0xFFF for addr in (
-        *code, *data, outer_sp - 0xA0, descriptor, REQUEST_ID, SNAPSHOT_ID, task + TASK_ID
+        *code, *data, outer_sp - 0xA0, outer_sp - 1, descriptor, REQUEST_ID, SNAPSHOT_ID, task + TASK_ID
     )}):
         vm.mem_map(page, 0x1000)
     for addr, encoded in code.items():
