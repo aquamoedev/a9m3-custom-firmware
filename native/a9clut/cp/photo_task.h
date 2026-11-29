@@ -82,7 +82,9 @@ uint32_t a9photo_ordinary_image_acquired(a9photo_book *book, a9photo_creation *c
  * caller must still own the slot exclusively. Clearing a pending or bound
  * record drops precisely its bank reference, independently of publication. */
 int a9photo_before_final_return(a9photo_book *book, uint32_t task);
-/* Call only when native ST has been established for this ordinary task. */
+/* Call only when direct native ST has independently been established for
+ * this ordinary task. A conflicting native task mode or color space vetoes
+ * the occupation until final return; matching bytes do not establish ST. */
 int a9photo_bind_st(a9photo_book *book, uint32_t ticket, uint32_t task);
 /* The caller holds the task reference. Read only a bound occupation; the
  * slot is from its historical snapshot, never from the current selection. */

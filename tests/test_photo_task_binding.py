@@ -398,6 +398,28 @@ def main(cp_elf=None):
         assert bank_refs(look_a) == 3
         pool.release_native(cancel, registered=True)
         assert not call('before_final_return', cancel) and bank_refs(look_a) == 2
+        # Even a supplied qualifying event cannot override the task's own
+        # native mode and color space. Changing those bytes later is not a
+        # second qualification for the same occupation.
+        for mode, space in ((0x14,0), (0xff,0), (0,3), (0,2), (0x100,1)):
+            temp = pool.take_native()
+            ticket = pool.register(temp, pool.image(temp), look_a)
+            assert ticket
+            pool.put(temp + 0x138, mode)
+            pool.put(temp + 0x144, space)
+            assert not call('bind_st', ticket, temp), (mode, space)
+            pool.put(temp + 0x138, 0)
+            pool.put(temp + 0x144, 1)
+            assert not call('bind_st', ticket, temp) and not lookup(ticket, temp)
+            assert bank_refs(look_a) == 3
+            pool.release_native(temp, registered=True)
+            assert bank_refs(look_a) == 2
+        temp = pool.take_native()
+        ticket = pool.register(temp, pool.image(temp), look_a)
+        assert ticket and call('bind_st', ticket, temp) and lookup(ticket, temp)
+        pool.release_native(temp, registered=True)
+        print('[PASS] Task-local FL3, special/unknown modes and nonordinary color spaces veto binding; '
+              'each veto survives byte changes and releases its pin on final return')
         # Both tasks are still live. B[2] names the other task's real choice
         # record while A[1] and the ticket continue naming the first task.
         for ticket in (a, None):

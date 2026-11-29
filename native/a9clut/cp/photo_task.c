@@ -10,7 +10,8 @@
 #define POOL_TOTAL 0x04u
 #define POOL_BASE 0x10u
 #define TASK_REFS 0x04u
-enum { VACANT = 0, PENDING_BASE = 0x40, CLAIMED = 0x80 };
+enum { VACANT = 0, VETO_BASE = 1, PENDING_BASE = 0x40, CLAIMED = 0x80 };
+_Static_assert(VETO_BASE + P6C_BANKS <= PENDING_BASE, "disjoint task states");
 enum { CREATION_OPEN = 1, CREATION_COMPARED, CREATION_SOURCE_OBSERVED };
 #define ALLOC_FRAME 0x38u
 #define COMPARE_TO_OUTER 0xa0u
@@ -156,9 +157,14 @@ int a9photo_bind_st(a9photo_book *b, uint32_t t, uint32_t task) {
     uint32_t old = __atomic_load_n(cell, __ATOMIC_ACQUIRE), tag = old & 255u;
     if ((old >> 8) != (t >> 9)) return 0;
     if (tag < PENDING_BASE || tag >= PENDING_BASE + P6C_BANKS) return 0;
-    uint32_t next = a9clut_bank_to_marker(tag - PENDING_BASE);
+    /* These native task fields survive a subsequent global selection.
+     * They can contradict ST but cannot prove it (a native custom slot
+     * based on ST can also encode mode zero). Keep the external proof. */
+    uint32_t bank = tag - PENDING_BASE;
+    int eligible = native_word(task + 0x138u) == 0u && native_word(task + 0x144u) <= 1u;
+    uint32_t next = eligible ? a9clut_bank_to_marker(bank) : VETO_BASE + bank;
     return __atomic_compare_exchange_n(cell, &old, (old & ~255u) | next, 0,
-                                       __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+                                       __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE) && eligible;
 }
 
 static const a9clut_bank_payload *payload(const a9photo_book *b, uint32_t t) {
@@ -212,6 +218,8 @@ int a9photo_before_final_return(a9photo_book *b, uint32_t task) {
         uint32_t tag = old & 255u, bank;
         if (tag >= PENDING_BASE && tag < PENDING_BASE + P6C_BANKS)
             bank = tag - PENDING_BASE;
+        else if (tag >= VETO_BASE && tag < VETO_BASE + P6C_BANKS)
+            bank = tag - VETO_BASE;
         else if (a9clut_is_custom_marker(tag))
             bank = a9clut_marker_to_bank(tag);
         else return 0;
