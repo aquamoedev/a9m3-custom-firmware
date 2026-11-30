@@ -1023,7 +1023,11 @@ uint32_t a9clut_worker_submit(uint32_t kind, uint32_t slot, uint32_t cand_or_mas
     uint32_t gen = new_ticket();
     uint32_t must_schedule = !owner;
     if (must_schedule) owner = gen;
-    if (must_schedule || executing || is_storage(kind)) queued_at = now;
+    /* A confirmation can take over a queued preview's native object. Its
+     * deadline starts at OK. Dial repeats alone must not keep a lost
+     * preview callback alive indefinitely. */
+    if (must_schedule || executing || is_storage(kind) ||
+        kind == A9CLUT_REQ_COMMIT || kind == A9CLUT_REQ_OFF) queued_at = now;
     g_a9clut_ap.pending_req.session       = session;
     g_a9clut_ap.pending_req.kind          = kind;
     g_a9clut_ap.pending_req.gen           = gen;
