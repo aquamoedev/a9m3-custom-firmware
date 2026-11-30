@@ -7,7 +7,7 @@ from test_evf_selected_gamma import component_modules
 from test_photo_look_apply import ap, cp
 
 
-def run(folder, in_flight):
+def run(folder, in_flight, *, failed=False, old=False):
     c, a = component_modules(folder)
     raw = (ap.ROOT/'build/a7m4-public-looks/filters_fuji_acros.json').read_bytes()
     h = CursorPeer(*a, 0x10000000, {'acros.json': raw})
@@ -22,6 +22,32 @@ def run(folder, in_flight):
     job = h.registered_jobs[-1][1]
     count = len(h.registered_jobs)
     menu = 0x0201000f
+    if failed:
+        # Exit while the save is still queued, then lose the stored recipe.
+        # The CP still previews ACROS; the durable selection is Off.
+        magic,ticket=struct.unpack('<II',h.mu.mem_read(job+80,8))
+        assert magic==0x434c5554 and h.poll(ticket)=='waiting'
+        h.key(menu)
+        assert h.word(0)==0 and h.forwarded[-1]==menu
+        for name in ('C00.BIN','L00.JSON'):
+            del h.internal_fs['/setting/clut/looks/'+name]
+        h.rpc_log.clear()
+        h.callback(job,2)
+        rc=h.poll(ticket)
+        assert rc<0
+        if old:
+            assert len(h.registered_jobs)==count and h.rpc_log==[cp.OP_OFF]
+        else:
+            assert len(h.registered_jobs)==count+1 and not h.rpc_log
+            restore=h.registered_jobs[-1][1]
+            addr=h.peer.SCRATCH+0x4000
+            active=lambda: h.peer.call(h.peer.syms['a9clut_cp_read_selection'],addr)
+            assert restore!=job and active()
+            h.callback(job,1)  # late old destructor cannot cancel the new job
+            h.callback(restore,2)
+            assert h.rpc_log==[cp.OP_OFF] and not active() and h.poll(ticket)==rc
+        print('MENU + failed save:', 'inline Off' if old else 'separate restore callback; save error retained')
+        return
     if in_flight:
         m, r = h.mu, ap.A64
         vt, = struct.unpack('<Q', m.mem_read(job, 8))
@@ -51,5 +77,9 @@ def run(folder, in_flight):
 
 
 if __name__ == '__main__':
-    for running in (True, False):
-        run(Path(sys.argv[1]), running)
+    if '--old-failure' in sys.argv:
+        run(Path(sys.argv[1]),False,failed=True,old=True)
+    else:
+        for running in (True, False):
+            run(Path(sys.argv[1]), running)
+        run(Path(sys.argv[1]),False,failed=True)

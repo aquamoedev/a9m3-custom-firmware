@@ -655,6 +655,8 @@ typedef struct {
  * individual edits. An obsolete callback can never claim a newer job. */
 static uint32_t owner, executing, running_ticket, detached, initializing;
 static uint32_t completed_ticket, storage_ticket, metadata_ticket;
+static uint32_t last_save_ticket;
+static int32_t last_save_result;
 enum recovery_mode { REC_STORAGE, REC_SELECTION, REC_METADATA };
 static enum recovery_mode last_recovery;
 static uint32_t revert_if_save_fails;  /* pending save ticket, set only by explicit MENU */
@@ -689,6 +691,9 @@ static int32_t run_request(a9clut_worker_req req);
 
 static void record_result(const a9clut_worker_req *req, int32_t rc) {
     completed_ticket = req->gen; completed_result = rc;
+    if (req->kind == A9CLUT_REQ_COMMIT || req->kind == A9CLUT_REQ_OFF) {
+        last_save_ticket = req->gen; last_save_result = rc;
+    }
     if (is_storage(req->kind)) { storage_ticket = req->gen; storage_result = rc; }
     if (req->kind == A9CLUT_REQ_METADATA) { metadata_ticket = req->gen; metadata_result = rc; }
     g_a9clut_ap.last_error = rc;
@@ -736,6 +741,11 @@ static void clut_job_delete(a9clut_seq_job *j) {
     clut_job_destroy(j); clut_native_sized_delete(j, sizeof(*j));
 }
 static void schedule(uint32_t id);
+/* Call with the AP state lock held. Zero is never a work ticket. */
+static uint32_t new_ticket(void) {
+    uint32_t id = ++g_a9clut_ap.req_gen_counter;
+    return id ? id : ++g_a9clut_ap.req_gen_counter;
+}
 static void clut_job_execute(a9clut_seq_job *j) {
     if (!j || j->magic != A9CLUT_JOB_MAGIC) return;
     uint32_t id = j->owner;
@@ -755,17 +765,21 @@ static void clut_job_execute(a9clut_seq_job *j) {
         g_a9clut_ap.selected_card = req.card_index;
         ap_unlock();
         int32_t rc = run_request(req);
+        uint64_t finished = rc < 0 ? now_seconds() : 0;
         ap_lock();
         if (req.gen == revert_if_save_fails) {
             revert_on_failure = 1;
             revert_if_save_fails = 0;
         }
-        if (rc < 0 && revert_on_failure && !detached && !g_a9clut_ap.req_pending &&
+        if (rc < 0 && finished && revert_on_failure && !detached && !g_a9clut_ap.req_pending &&
             req.session == power_session()) {
-            ap_unlock();
-            a9clut_worker_req cancel = { .kind = A9CLUT_REQ_REVERT, .session = req.session };
-            (void)run_request(cancel);
-            ap_lock();
+            /* MENU already left. Recovery can read files and talk to CP:
+             * queue it behind existing playback work rather than running a
+             * second transaction inside this failed save's native callback. */
+            g_a9clut_ap.pending_req = (a9clut_worker_req){ .kind = A9CLUT_REQ_REVERT,
+                .session = req.session, .gen = new_ticket(), .slot = P4L_OFF_SLOT };
+            queued_at = finished;
+            g_a9clut_ap.req_pending = 1;
         }
         record_result(&req, rc);
         if (!g_a9clut_ap.req_pending) { release_job(); ap_unlock(); return; }
@@ -1006,8 +1020,7 @@ uint32_t a9clut_worker_submit(uint32_t kind, uint32_t slot, uint32_t cand_or_mas
         (g_a9clut_ap.req_pending && g_a9clut_ap.pending_req.kind != A9CLUT_REQ_PREVIEW)) {
         ap_unlock(); return 0;
     }
-    uint32_t gen = ++g_a9clut_ap.req_gen_counter;
-    if (!gen) gen = ++g_a9clut_ap.req_gen_counter;
+    uint32_t gen = new_ticket();
     uint32_t must_schedule = !owner;
     if (must_schedule) owner = gen;
     if (must_schedule || executing || is_storage(kind)) queued_at = now;
@@ -1087,7 +1100,8 @@ int32_t a9clut_library_poll(uint32_t ticket, int32_t *result) {
         if (now && (now < queued_at || now - queued_at < 15u)) { ap_unlock(); return 1; }
         *result = P4L_CANCELED; record_result(&g_a9clut_ap.pending_req, *result);
         g_a9clut_ap.req_pending = 0; if (!executing) release_job();
-    } else if (ticket == storage_ticket) *result = storage_result;
+    } else if (ticket == last_save_ticket) *result = last_save_result;
+    else if (ticket == storage_ticket) *result = storage_result;
     else if (ticket == metadata_ticket) *result = metadata_result;
     else if (ticket == completed_ticket) *result = completed_result;
     else *result = P4L_CANCELED;
