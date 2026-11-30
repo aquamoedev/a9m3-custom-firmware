@@ -11,7 +11,7 @@
 
 static a9clut_ap_state g_a9clut_ap;
 enum { AP_REPLY_UNCERTAIN = -900, AP_PEER_INCOMPATIBLE = -901, AP_MAILBOX_BUSY = -902,
-       AP_PREVIEW_REPLACED = -903, AP_SELECT_NO_ACK = -904 };
+       AP_PREVIEW_REPLACED = -903, AP_SELECT_NO_ACK = -904, AP_TABLE_MISS = -905 };
 static p4l_snapshot    g_ap_snap_buf; /* off-stack (5.7 KiB) to protect small UI thread stacks */
 
 a9clut_ap_state *a9clut_ap_get_state(void) {
@@ -446,29 +446,22 @@ static void abort_transfer(a9clut_rpc_reply *rep, uint32_t session) {
     req.seq = next_seq();
     (void)rpc_call(&req,sizeof(req),rep,session);
 }
-static int32_t upload_in_session(const p4_json_result *res, const p6_settings *st,
-                                 uint32_t activate, uint32_t *out_bank,
+static int32_t try_resident(const uint8_t sha[32], uint16_t strength, uint32_t *out_bank,
                                  uint32_t *out_marker, uint64_t *out_gen, uint32_t session,
-                                 const a9clut_library_source *library, uint32_t preview_ticket,
-                                 int explicit_choice) {
-    if (!res || !st || res->envelope_bytes < A9CLUT_P3_BASE_BYTES ||
-        res->envelope_bytes > A9CLUT_P3_FULL_BYTES) {
-        return A9CLUT_ST_BAD_ARG;
-    }
-
+                                 const a9clut_library_source *library, int explicit_choice) {
     /* Native slider values travel in frame snapshots; only content and strength
      * determine the immutable CP tables. Confirm their identity before applying a new edit. */
     /* A new explicit choice can ask an identified peer to revalidate its
      * old table. A hint is never a frame source. LIBRARY_SELECT checks the
      * generation, digest, strength, UUID and revision on the actual CP. */
     int hint_ok = explicit_choice && library && cp_peer.session == session && cp_peer.compatible;
-    if (activate && (hint_ok || __atomic_load_n(&g_a9clut_ap.cp_synced, __ATOMIC_ACQUIRE) ||
-        (library && cp_peer.session == session && cp_peer.compatible && cp_peer.select_retry_used))) {
-        uint32_t bank = find_cp_cache(res->content_sha256, st->strength, session, hint_ok);
+    if (hint_ok || __atomic_load_n(&g_a9clut_ap.cp_synced, __ATOMIC_ACQUIRE) ||
+        (library && cp_peer.session == session && cp_peer.compatible && cp_peer.select_retry_used)) {
+        uint32_t bank = find_cp_cache(sha, strength, session, hint_ok);
         if (bank < A9CLUT_MAX_BANKS) {
             uint64_t gen = resident[bank].generation;
             uint32_t mk = 0;
-            int32_t src = select_in_session(bank, gen, res->content_sha256, st->strength, &mk, session, library);
+            int32_t src = select_in_session(bank, gen, sha, strength, &mk, session, library);
             if (session != power_session()) return A9CLUT_ST_NOT_READY;
             if (src == A9CLUT_ST_OK) {
                 resident[bank].session = session;
@@ -478,6 +471,7 @@ static int32_t upload_in_session(const p4_json_result *res, const p6_settings *s
                 return A9CLUT_ST_OK;
             }
             if (library && src == A9CLUT_ST_BAD_ARG) return AP_PEER_INCOMPATIBLE;
+            if (src == AP_TABLE_MISS) return AP_REPLY_UNCERTAIN; /* local-only decision */
             if (src != A9CLUT_ST_STALE) return src;
             resident[bank].generation = 0;
             /* The peer contradicted our directory. Do not supply old camera
@@ -486,6 +480,15 @@ static int32_t upload_in_session(const p4_json_result *res, const p6_settings *s
         }
     }
 
+    return AP_TABLE_MISS;
+}
+
+static int32_t upload_in_session(const p4_json_result *res, const p6_settings *st,
+                                 uint32_t activate, uint32_t *out_bank, uint32_t *out_marker,
+                                 uint64_t *out_gen, uint32_t session,
+                                 const a9clut_library_source *library, uint32_t preview_ticket) {
+    if (!res || !st || res->envelope_bytes < A9CLUT_P3_BASE_BYTES ||
+        res->envelope_bytes > A9CLUT_P3_FULL_BYTES) return A9CLUT_ST_BAD_ARG;
     /* 1. BEGIN (retry briefly if CP returns BUSY while a burst capture drains) */
     a9clut_rpc_req_hdr breq;
     a9clut_rpc_reply rep;
@@ -573,7 +576,14 @@ static int32_t upload_in_session(const p4_json_result *res, const p6_settings *s
 int32_t a9clut_ap_ipc_upload(const p4_json_result *res, const p6_settings *st,
                              uint32_t activate, uint32_t *out_bank,
                              uint32_t *out_marker, uint64_t *out_gen) {
-    return upload_in_session(res, st, activate, out_bank, out_marker, out_gen, power_session(), NULL, 0, 0);
+    if (!res || !st || res->envelope_bytes < A9CLUT_P3_BASE_BYTES ||
+        res->envelope_bytes > A9CLUT_P3_FULL_BYTES) return A9CLUT_ST_BAD_ARG;
+    uint32_t session = power_session();
+    if (activate) {
+        int32_t rc = try_resident(res->content_sha256,st->strength,out_bank,out_marker,out_gen,session,NULL,0);
+        if (rc != AP_TABLE_MISS) return rc;
+    }
+    return upload_in_session(res, st, activate, out_bank, out_marker, out_gen, session, NULL, 0);
 }
 
 #endif
@@ -856,6 +866,20 @@ static int32_t apply_slot(uint32_t slot, const p6_settings *st, int is_commit, u
 
     p6_settings eff_st = st ? *st : ctx->current.settings[slot];
     p4l_identity identity = ctx->current.slot[slot].id;
+    uint32_t bank = 0, marker = 0;
+    uint64_t gen = 0;
+    _Static_assert(P4L_SLOTS == A9CLUT_LIBRARY_SLOTS, "AP/CP library slots");
+    a9clut_library_source library={slot,identity.revision,{0}};
+    cache_copy(library.uuid,identity.uuid,sizeof(library.uuid));
+    int32_t irc = AP_TABLE_MISS;
+    if (preview_ticket && !is_commit) {
+        /* The verified index already identifies what this row means. A CP
+         * confirmation needs no filesystem data. Confirm/restore still
+         * validate the backing record independently of the running peer. */
+        irc = try_resident(identity.content_sha256,eff_st.strength,&bank,&marker,&gen,session,&library,1);
+        if (irc != AP_TABLE_MISS) goto peer_result;
+        if (preview_superseded(preview_ticket)) return P4L_NOOP;
+    }
     p4_json_result *compiled = (p4_json_result *)clut_malloc(sizeof(*compiled));
     if (!compiled) return P4L_IO;
     rc = p4_library_load(ctx, &identity, compiled);
@@ -879,14 +903,12 @@ static int32_t apply_slot(uint32_t slot, const p6_settings *st, int is_commit, u
         }
     }
 
-    uint32_t bank = 0, marker = 0;
-    uint64_t gen = 0;
-    _Static_assert(P4L_SLOTS == A9CLUT_LIBRARY_SLOTS, "AP/CP library slots");
-    a9clut_library_source library={slot,compiled->revision,{0}};
-    cache_copy(library.uuid,compiled->uuid,sizeof(library.uuid));
-    int32_t irc = upload_in_session(compiled, &eff_st, 1u, &bank, &marker, &gen, session, &library,
-                                    preview_ticket, is_commit || preview_ticket != 0);
+    if (!preview_ticket || is_commit)
+        irc = try_resident(compiled->content_sha256,eff_st.strength,&bank,&marker,&gen,session,&library,is_commit);
+    if (irc == AP_TABLE_MISS)
+        irc = upload_in_session(compiled,&eff_st,1u,&bank,&marker,&gen,session,&library,preview_ticket);
     clut_free(compiled);
+peer_result:
     if (irc == AP_PREVIEW_REPLACED) return P4L_NOOP;
     if (irc != A9CLUT_ST_OK) {
         if (irc == AP_REPLY_UNCERTAIN || irc == AP_PEER_INCOMPATIBLE || irc == AP_SELECT_NO_ACK)
