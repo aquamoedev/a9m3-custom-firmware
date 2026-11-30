@@ -60,7 +60,8 @@ def task_handoff(tmp,p,sender,resolve,tagged,ids):
     from audit_photo_source_flow import attach_tasks, SourceFlow, TaskHandoff, CapturePoolReplay
     from test_photo_task_binding import FactoryWork, check_gamma_work
     import json, struct
-    attach_tasks(p,tmp)
+    from photo_task_color_outputs import PhotoOutputs
+    attach_tasks(p,tmp,color_consumers=True)
     model=TaskHandoff(); flow=SourceFlow(model,sender.native,p)
     base=0x12345000; pool=CapturePoolReplay(p,p.SCRATCH+0x10000,base)
     pool.activate(base,4)
@@ -77,16 +78,23 @@ def task_handoff(tmp,p,sender,resolve,tagged,ids):
     assert len({t for t,_ in (first,inherited,second)})==3 and all(k for _,k in (first,inherited,second))
     # Off for a new task must not revoke the older tasks' frozen tables.
     assert stage(tagged[0][0]);model.mode_copy(0,0)
-    task,ticket=flow.capture(pool);assert not ticket;pool.release_native(task,registered=False)
-    out=pool.book+0x1100; work=FactoryWork()
+    task,ticket=flow.capture(pool);assert not ticket
+    colors=PhotoOutputs(pool);colors.check(ticket,task,None,None);pool.release_native(task,registered=False)
+    colors.check(first[1],second[0],None,None)  # both live, but ticket belongs to another task
+    checked={};out=pool.book+0x1100; work=FactoryWork()
     for (task,ticket),idx in ((second,1),(inherited,0),(first,0)):
         assert pool.call('read_selection',ticket,task,out) and bytes(p.mu.mem_read(out,72))==ids[idx]
         assert pool.call('pqd_sources',ticket,task+0x20,out)
         ptrs=struct.unpack('<7I',p.mu.mem_read(out,28))
         name=('acros','velvia')[idx]
         recipe=json.loads((ap.ROOT/'build/a7m4-public-looks'/f'filters_fuji_{name}.json').read_bytes())
-        check_gamma_work(work,p,ptrs,ap.m1.look_v2.compile_native(recipe))
+        look=ap.m1.look_v2.compile_native(recipe);check_gamma_work(work,p,ptrs,look)
+        actual=colors.check(ticket,task,recipe,look)
+        assert checked.setdefault(idx,actual)==actual
         pool.release_native(task,registered=True)
+        colors.check(ticket,task,None,None)  # stale owner must not write
+    assert all(x!=y for x,y in zip(checked[0],checked[1],strict=True))
+    print('PASS reverse owner color outputs: 24 CC1 coefficients, 16 matrix groups, 405 grid words and 7 Gamma columns per task; Off and released owners do not write.')
     damaged=bytearray(tagged[1][1]);damaged[-1]^=1
     assert stage(tagged[0][1]) and flow.current==ids[0]
     assert not stage(damaged) and flow.current is None

@@ -155,17 +155,21 @@ class SourceFlow:
         return task,ticket
 
 
-def attach_tasks(p,tmp,delivery=False):
+def attach_tasks(p,tmp,delivery=False,*,color_consumers=False):
     entries=['a9photo_'+s for s in ('ordinary_creation_begin','ordinary_source_observed',
         'ordinary_snapshot_observed','ordinary_image_acquired','bind_st','read_selection','before_final_return',
         'pqd_sources','ordinary_snapshot_invalidated','source_begin','source_end','source_sample',
         'source_unchanged','copy_begin','copy_end')]+['a9photo_cp_resolve_job']
     delivery_entries=['a9photo_'+s for s in ('lane_init','lane_retire','lane_reopen','rx_piece','rx_start','rx_finish','rx_cancel','rx_receipt')]
     if delivery: entries+=delivery_entries
+    imports=['g_a9clut_cp','a9clut_cp_bank_endpoint']
+    if color_consumers:
+        entries+=['a9photo_'+s for s in ('write_cc1','write_matrix','grid_source')]
+        imports+=['a9clut_cp_expand_cc1','a9clut_expand_matrix']
     layout=tmp/'tasks.ld'
     addr=0x04300000
     layout.write_text('EXTERN('+' '.join(entries)+')\n'+
-        '\n'.join(f'{s} = {p.syms[s]:#x};' for s in ('g_a9clut_cp','a9clut_cp_bank_endpoint'))+
+        '\n'.join(f'{s} = {p.syms[s]:#x};' for s in imports)+
         f'\nSECTIONS {{ .text {addr:#x} : {{ *(.text*) *(.rodata*) }} '+
         '/DISCARD/ : { *(.ARM.exidx*) *(.ARM.extab*) } }',encoding='ascii')
     objects=[]
