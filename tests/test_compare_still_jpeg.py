@@ -25,6 +25,15 @@ class MainJpegTest(unittest.TestCase):
                                  {"coefficients", "matrices", "gamma", "grid"})
             import look_v2
             a, b = [look_v2.parse((folder / f).read_bytes()) for f in pair.values()]
+            comparison = report["recipes"]["A-100"]["live_vs_photo_matrix"]
+            self.assertEqual(comparison["different_terms"], 204)
+            w = comparison["witness"]
+            for branch in ("live", "photo"):
+                family = a["parameters"][branch]["matrices"]["values"]
+                self.assertEqual(w[branch], family[w["endpoint"]][w["group"]][w["term"]])
+            self.assertEqual(abs(w["live"] - w["photo"]), 2)
+            self.assertEqual(report["recipes"]["B-100"]["live_vs_photo_matrix"],
+                             {"different_terms": 0, "witness": None})
             for branch in ("photo", "live"):
                 # Still two valid and differently named recipes; one branch is identical.
                 changed = look_v2.seal(b)

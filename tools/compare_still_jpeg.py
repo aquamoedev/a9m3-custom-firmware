@@ -4,6 +4,7 @@ import hashlib
 from itertools import combinations, product
 import json
 from pathlib import Path
+import struct
 import sys
 
 import numpy as np
@@ -37,6 +38,17 @@ def recipe_control(folder, groups, pair):
             data = native[branch][:-16] if branch == "photo" else native[branch]
             branches[branch] = {"coefficients": data[:48], "matrices": data[48:624],
                                 "gamma": data[624:], "grid": native["grids"][branch]}
+        # Comparing two looks cannot detect a swapped live/photo matrix
+        # when each look uses the same matrix on both branches. Give one
+        # discriminating authored term, in reference compiler order.
+        live, photo = (struct.unpack("<288h", branches[b]["matrices"]) for b in ("live", "photo"))
+        indices = [i for i in range(288) if live[i] != photo[i]]
+        witness = None
+        if indices:
+            i = max(indices, key=lambda k: abs(live[k] - photo[k]))
+            witness = {"endpoint": i // 96, "group": i // 6 % 16, "term": i % 6,
+                       "live": live[i], "photo": photo[i]}
+        records[name]["live_vs_photo_matrix"] = {"different_terms": len(indices), "witness": witness}
         tables.append(branches)
     if defaults[0] != defaults[1]:
         raise ValueError("recipe_pair: eight native defaults must match")
