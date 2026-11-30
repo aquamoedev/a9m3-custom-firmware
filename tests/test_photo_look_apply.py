@@ -296,13 +296,16 @@ def exercise_all_slots(ap_elf, cp_elf):
     assert host.poll(ticket) == -1410 and host.internal_fs == saved_files
     host.call('a9clut_hook_power_resume')
     assert not host.rpc_log and len(host.registered_jobs) == count
-    select(1)
-    assert cp.OP_COMMIT in host.rpc_log
+    assert select(1) == identities[1]
+    assert host.rpc_log == [11,cp.OP_SELECT]
     print('[PASS] Standby closes selector without transmissions from a delayed preview or restore')
 
     # Interrupt a transfer after BEGIN has reached the CP (and separately
     # after COMMIT). A power event cannot undo a command already delivered.
     for pause_op in (cp.OP_BEGIN, cp.OP_COMMIT):
+        # Force a real upload: AP standby by itself may now leave a valid
+        # table on the CP, in which case the transport would only SELECT.
+        peer.call(peer.syms['a9clut_cp_boot_init'])
         saved_files = dict(host.internal_fs)
         host.rpc_log.clear()
         ticket = host.call('a9clut_worker_submit', ap.REQ_COMMIT, 3, 0, 0, settings)

@@ -403,15 +403,18 @@ static struct {
     uint16_t strength;
 } resident[A9CLUT_MAX_BANKS];
 
-static void invalidate_cp_cache(void) { ap_zero(resident, sizeof(resident)); }
-
-static uint32_t find_cp_cache(const uint8_t sha[32], uint16_t strength, uint32_t session) {
+static uint32_t find_cp_cache(const uint8_t sha[32], uint16_t strength, uint32_t session,
+                              int allow_prior_hint) {
+    uint32_t hint = A9CLUT_MAX_BANKS;
     for (uint32_t i = 0; i < A9CLUT_MAX_BANKS; i++) {
-        if (resident[i].generation && resident[i].session == session &&
+        if (resident[i].generation &&
             cache_equal(resident[i].content_sha256, sha, 32u) &&
-            resident[i].strength == strength) return i;
+            resident[i].strength == strength) {
+            if (resident[i].session == session) return i;
+            if (allow_prior_hint && hint == A9CLUT_MAX_BANKS) hint = i;
+        }
     }
-    return A9CLUT_MAX_BANKS;
+    return hint;
 }
 
 static int preview_superseded(uint32_t ticket);
@@ -446,7 +449,8 @@ static void abort_transfer(a9clut_rpc_reply *rep, uint32_t session) {
 static int32_t upload_in_session(const p4_json_result *res, const p6_settings *st,
                                  uint32_t activate, uint32_t *out_bank,
                                  uint32_t *out_marker, uint64_t *out_gen, uint32_t session,
-                                 const a9clut_library_source *library, uint32_t preview_ticket) {
+                                 const a9clut_library_source *library, uint32_t preview_ticket,
+                                 int explicit_choice) {
     if (!res || !st || res->envelope_bytes < A9CLUT_P3_BASE_BYTES ||
         res->envelope_bytes > A9CLUT_P3_FULL_BYTES) {
         return A9CLUT_ST_BAD_ARG;
@@ -454,15 +458,20 @@ static int32_t upload_in_session(const p4_json_result *res, const p6_settings *s
 
     /* Native slider values travel in frame snapshots; only content and strength
      * determine the immutable CP tables. Confirm their identity before applying a new edit. */
-    if (activate && (__atomic_load_n(&g_a9clut_ap.cp_synced, __ATOMIC_ACQUIRE) ||
+    /* A new explicit choice can ask an identified peer to revalidate its
+     * old table. A hint is never a frame source. LIBRARY_SELECT checks the
+     * generation, digest, strength, UUID and revision on the actual CP. */
+    int hint_ok = explicit_choice && library && cp_peer.session == session && cp_peer.compatible;
+    if (activate && (hint_ok || __atomic_load_n(&g_a9clut_ap.cp_synced, __ATOMIC_ACQUIRE) ||
         (library && cp_peer.session == session && cp_peer.compatible && cp_peer.select_retry_used))) {
-        uint32_t bank = find_cp_cache(res->content_sha256, st->strength, session);
+        uint32_t bank = find_cp_cache(res->content_sha256, st->strength, session, hint_ok);
         if (bank < A9CLUT_MAX_BANKS) {
             uint64_t gen = resident[bank].generation;
             uint32_t mk = 0;
             int32_t src = select_in_session(bank, gen, res->content_sha256, st->strength, &mk, session, library);
             if (session != power_session()) return A9CLUT_ST_NOT_READY;
             if (src == A9CLUT_ST_OK) {
+                resident[bank].session = session;
                 if (out_bank)   *out_bank   = bank;
                 if (out_marker) *out_marker = mk;
                 if (out_gen)    *out_gen    = gen;
@@ -564,7 +573,7 @@ static int32_t upload_in_session(const p4_json_result *res, const p6_settings *s
 int32_t a9clut_ap_ipc_upload(const p4_json_result *res, const p6_settings *st,
                              uint32_t activate, uint32_t *out_bank,
                              uint32_t *out_marker, uint64_t *out_gen) {
-    return upload_in_session(res, st, activate, out_bank, out_marker, out_gen, power_session(), NULL, 0);
+    return upload_in_session(res, st, activate, out_bank, out_marker, out_gen, power_session(), NULL, 0, 0);
 }
 
 #endif
@@ -876,7 +885,7 @@ static int32_t apply_slot(uint32_t slot, const p6_settings *st, int is_commit, u
     a9clut_library_source library={slot,compiled->revision,{0}};
     cache_copy(library.uuid,compiled->uuid,sizeof(library.uuid));
     int32_t irc = upload_in_session(compiled, &eff_st, 1u, &bank, &marker, &gen, session, &library,
-                                    preview_ticket);
+                                    preview_ticket, is_commit || preview_ticket != 0);
     clut_free(compiled);
     if (irc == AP_PREVIEW_REPLACED) return P4L_NOOP;
     if (irc != A9CLUT_ST_OK) {
@@ -1167,9 +1176,6 @@ static int32_t run_request(a9clut_worker_req req) {
 
     case A9CLUT_REQ_QUIESCE:
         a9clut_hook_power_quiesce();
-#ifndef A9CLUT_NATIVE_SCALARS
-        invalidate_cp_cache();
-#endif
         rc = P4L_OK;
         break;
 
