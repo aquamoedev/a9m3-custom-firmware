@@ -17,7 +17,7 @@ def replay(pair, *, mismatch=False):
     h.lose_reply_op=None
     assert h.request(ap.REQ_PREVIEW,1)==2
     h.seconds+=6
-    h.request(ap.REQ_OFF)
+    h.request(9)  # MENU reverts to saved Off; never claim a user retry
     assert h.rpc_log==[cp.OP_SELECT]
     if mismatch: h.bad_identity_op=11
     rc=h.request(ap.REQ_PREVIEW,1)
@@ -38,7 +38,35 @@ def replay(pair, *, mismatch=False):
     assert not h.call('a9clut_ap_frame_selection',h.scratch+0x4800,0)
 
 
+def explicit_off(pair, request, mismatch=False):
+    s=Scenario(*pair)
+    h=s.ap
+    for i in (0,1): s.select(i)
+    h.lose_reply_op=cp.OP_SELECT
+    assert h.request(ap.REQ_PREVIEW,0)==2
+    h.lose_reply_op=None
+    def marker():
+        status,_,value,*_=s.cp.send_rpc(cp.OP_STATUS,701)
+        assert status==0
+        return value
+    before=marker()
+    assert before>=0xc0
+    h.rpc_log.clear()
+    assert h.request(ap.REQ_PREVIEW,16)==2 and not h.rpc_log
+    h.seconds+=6
+    if mismatch: h.bad_identity_op=11
+    rc=h.request(request,16)
+    after=marker()
+    print('explicit Off:',request,'mismatch:',mismatch,'rc:',rc,'ops:',h.rpc_log,'marker:',before,'->',after)
+    if mismatch:
+        assert rc==2 and h.rpc_log==[11] and after==before
+    else:
+        assert rc==0 and h.rpc_log==[11,cp.OP_OFF] and after==0
+
+
 if __name__=='__main__':
     modules=component_modules(Path(sys.argv[1]))
+    for req in (ap.REQ_PREVIEW,ap.REQ_OFF): explicit_off(modules,req)
+    explicit_off(modules,ap.REQ_OFF,mismatch=True)
     replay(modules)
     replay(modules,mismatch=True)

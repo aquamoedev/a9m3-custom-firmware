@@ -282,7 +282,8 @@ static int peer_can_apply(uint32_t session, int user_selection) {
         /* A concurrent diagnostic may own the mailbox. No probe was sent. */
         if (rc == AP_MAILBOX_BUSY) return 0;
         /* One late identity check per session after an uncertain startup.
-         * Never retry here in a loop or on capture, Off or restore. */
+         * Never retry here in a loop, on capture or on automatic restore.
+         * Explicit Off cannot use the uncertain-startup retry. */
         cp_peer.retry_after_ms = 0;
         if (!cp_peer.probed && (rc == A9CLUT_ST_NOT_READY || rc == AP_REPLY_UNCERTAIN)) {
             uint64_t now = rpc_millis();
@@ -988,12 +989,17 @@ uint32_t a9clut_worker_submit(uint32_t kind, uint32_t slot, uint32_t cand_or_mas
 
 /* Runtime selection and saved selection change at different points. Only
  * publish OFF locally after the peer confirms, even if a later disk write fails. */
-static int32_t stop_runtime(uint32_t session, uint32_t preview_ticket) {
+static int32_t stop_runtime(uint32_t session, uint32_t preview_ticket, int explicit_off) {
     if (preview_superseded(preview_ticket)) return P4L_NOOP;
 #ifdef A9CLUT_NATIVE_SCALARS
+    (void)explicit_off;
     return session == power_session() ? P4L_OK : P4L_CANCELED;
 #else
-    int use_peer = peer_can_apply(session, 0);
+    /* A lost resident SELECT reply can leave the CP applying that look.
+     * An explicit Off gets the same one-shot identity check as another
+     * selection, but only after that loss, never after an uncertain boot. */
+    int use_peer = peer_can_apply(session, explicit_off && cp_peer.session == session &&
+                                  cp_peer.select_retry_used);
     if (session != power_session()) return P4L_UNCERTAIN;
     if (preview_superseded(preview_ticket)) return P4L_NOOP;
     if (!use_peer) return A9CLUT_NATIVE_ONLY;
@@ -1020,7 +1026,7 @@ static int32_t commit_off(p4l_context *ctx, uint32_t session) {
     if (session != power_session()) return P4L_CANCELED;
     int32_t rc = p6_library_commit(ctx, P4L_OFF_SLOT, NULL, NULL);
     if (rc != P4L_OK) return rc;
-    return stop_runtime(session, 0);
+    return stop_runtime(session, 0, 1);
 }
 
 /* A running write retains ownership if the UI times out. No retry or
@@ -1086,7 +1092,7 @@ static int32_t run_request(a9clut_worker_req req) {
         rc = p4_library_set_preview(ctx, NULL);
         if (rc != P4L_OK) break;
         if (native_slot == P4L_OFF_SLOT) {
-            rc = stop_runtime(req.session, 0);
+            rc = stop_runtime(req.session, 0, 0);
         } else {
             rc = apply_slot(native_slot, NULL, 0, req.session, 0, values);
         }
@@ -1095,7 +1101,7 @@ static int32_t run_request(a9clut_worker_req req) {
     case A9CLUT_REQ_PREVIEW: {
         native_slot = req.slot;
         if (native_slot == P4L_OFF_SLOT) {
-            rc = stop_runtime(req.session, req.gen);
+            rc = stop_runtime(req.session, req.gen, 1);
         } else {
             rc = apply_slot(native_slot, req.use_saved_settings ? NULL : &req.settings,
                             0, req.session, req.gen, values);
@@ -1135,7 +1141,7 @@ static int32_t run_request(a9clut_worker_req req) {
         if (req.delete_mask & ~((1u << P4L_SLOTS) - 1u)) { rc = P4L_ARGUMENT; break; }
         uint32_t active = g_a9clut_ap.active_slot;
         if (active < P4L_SLOTS && (req.delete_mask & (1u << active)))
-            rc = stop_runtime(req.session, 0);
+            rc = stop_runtime(req.session, 0, 0);
         unsigned flags = rc == A9CLUT_NATIVE_ONLY ? NATIVE_PARTIAL : 0;
         if (rc == P4L_OK || rc == A9CLUT_NATIVE_ONLY)
             rc = p6_library_delete_inactive(ctx, req.delete_mask);
