@@ -349,10 +349,19 @@ def main(cp_elf=None):
     docs.append(json.loads(originals['z-disabled.json']))
     with tempfile.TemporaryDirectory() as td:
         tmp = Path(td)
-        peer = cp.CpUnicornHarness(*cp.inspect_elf(cp_elf or cp.build_cp_elf(tmp, photo_tasks=True)),
+        research_elf = cp_elf or cp.build_cp_elf(tmp, photo_tasks=True)
+        peer = cp.CpUnicornHarness(*cp.inspect_elf(research_elf),
                                    synthetic_gamma=True)
         host = APWithCP(*ap.parse_ap_elf(ap.build_ap_m3_elf(tmp)), 0x10000000, originals)
         host.peer = peer
+        # Raw research links have not gone through the release pair stamper.
+        # Supply a matching identifier while exercising the actual RPC probe.
+        id_at = peer.syms['a9clut_cp_build_id']
+        build_id = bytes(peer.mu.mem_read(id_at,16))
+        if not any(build_id):
+            build_id = hashlib.sha256(research_elf.read_bytes()).digest()[:16]
+            peer.mu.mem_write(id_at,build_id)
+        host.mu.mem_write(host.bias + host.syms['a9clut_expected_cp_id'],build_id)
         peer.call(peer.syms['a9clut_cp_boot_init'])
         assert host.request(ap.REQ_SCAN) == 0
         for i in range(3):
@@ -411,13 +420,13 @@ def main(cp_elf=None):
             assert ok and bytes(peer.mu.mem_read(out-2, 52)) == sentinel[:2] + expected + b'ZZ'
         def select(slot):
             assert host.request(ap.REQ_PREVIEW, slot) == 0
-        def snapshot_look(slot, sequence=0xAA, *, doc=None):
+        def snapshot_look(slot, sequence=0xAA, *, doc=None, strength=100):
             # Fixture only: capture the publication when constructing this
             # snapshot, never when the Image is delivered.
             status, bank, marker, generation = peer.send_rpc(cp.OP_STATUS, 0x8100 + slot)
             assert status == 0 and marker == 0xC0 + bank and generation
             doc = docs[slot] if doc is None else doc
-            look = SnapshotLook(generation, sequence, CP_CAPTURE_ST, bank, 100,
+            look = SnapshotLook(generation, sequence, CP_CAPTURE_ST, bank, strength,
                                 bytes.fromhex(doc['payload_sha256']),slot,doc['revision'],
                                 uuid.UUID(doc['id']).bytes)
             at = book+0x1a00
@@ -754,6 +763,35 @@ def main(cp_elf=None):
         pool.release_native(second,registered=True)
         task_selection(two,second,None)
         assert bank_refs(early) == 1
+        # Slot 0 now holds Velvia. Freeze two strengths of the same JSON,
+        # then retire them in reverse after Off. Only grids are already scaled.
+        pool.activate(base,6,(first,second))
+        held = []
+        for strength in (30, 80):
+            settings = host.scratch+0x2100
+            host.mu.mem_write(settings,struct.pack('<8hHH',*([0]*8),strength,0))
+            assert host.request(ap.REQ_PREVIEW,0,settings=settings) == 0
+            choice = snapshot_look(0,doc=docs[1],strength=strength)
+            task = pool.take_native()
+            ref = pool.register(task,pool.image(task),choice)
+            assert ref and call('bind_st',ref,task)
+            held.append((choice,task,ref))
+        assert host.request(ap.REQ_OFF) == 0
+        for choice,task,ref in reversed(held):
+            task_selection(ref,task,choice)
+            assert not lookup(ref,task)
+            pqd(ref,task+0x20,False)
+            cc1(None,task,None)
+            matrix(None,task,None,[1536]*3,0)
+            ep = peer.call(peer.syms['a9clut_cp_bank_endpoint'],choice.bank)
+            assert ep
+            grid = grid_source(None,task,ep + ap.m1.BankPayload.photo_grid.offset)
+            raw = struct.unpack('1215b',looks[1]['grids']['photo'])
+            scaled = bytes((((abs(x)*choice.strength+50)//100)*(1 if x>=0 else -1)) & 255 for x in raw)
+            assert bytes(peer.mu.mem_read(grid,len(scaled))) == scaled
+            pool.release_native(task,registered=True)
+            task_selection(ref,task,None)
+            grid_source(None,task)
         select(0)
         check_tone_handoff(pool, snapshot_look(0,doc=docs[1]), base, host)
     print('[PASS] Same-bank ACROS owners read slots 15 and 0 in reverse after replacement and Off; '

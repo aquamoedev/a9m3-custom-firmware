@@ -112,7 +112,7 @@ static int pin_published_look(const a9photo_snapshot_look *look, p6c_lease *leas
         look->source.slot >= A9CLUT_LIBRARY_SLOTS || !look->source.revision) return 0;
     if (p6c_acquire(&g_a9clut_cp.cache, look->bank, look->generation, lease) != P6C_OK)
         return 0;
-    const a9clut_bank_payload *bp = g_a9clut_cp.bank_pool[look->bank];
+    const a9clut_bank_payload *bp = a9clut_cp_bank_endpoint(look->bank);
     int matched = bp && bp->strength == look->strength &&
         look->source.revision == g_a9clut_cp.recipe[look->bank].revision &&
         cache_equal(look->source.uuid, g_a9clut_cp.recipe[look->bank].uuid, 16u) &&
@@ -187,13 +187,20 @@ int a9photo_bind_st(a9photo_book *b, uint32_t t, uint32_t task) {
                                        __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE) && eligible;
 }
 
-static const a9clut_bank_payload *payload(const a9photo_book *b, uint32_t t) {
+/* The Image owns the selected endpoint at every strength. Its actual
+ * strength is distinct from whether every table is ready for the ISP. */
+static const a9clut_bank_payload *endpoint(const a9photo_book *b, uint32_t t) {
     uint32_t w = __atomic_load_n(&b->cell[t & INDEX_MASK], __ATOMIC_ACQUIRE);
     uint32_t marker = w & 255u;
     if ((w >> 8) != (t >> 9) || !a9clut_is_custom_marker(marker)) return 0;
     /* Published payloads (also their embedded grids) are immutable until CP
      * reset. Their release publication happens-before binding this ticket. */
-    return g_a9clut_cp.bank_pool[a9clut_marker_to_bank(marker)];
+    return a9clut_cp_bank_endpoint(a9clut_marker_to_bank(marker));
+}
+
+static const a9clut_bank_payload *payload(const a9photo_book *b, uint32_t t) {
+    const a9clut_bank_payload *bp = endpoint(b, t);
+    return bp && !bp->deferred_strength ? bp : 0;
 }
 
 const a9clut_bank_payload *a9photo_lookup(const a9photo_book *b, uint32_t t, uint32_t d) {
@@ -201,7 +208,7 @@ const a9clut_bank_payload *a9photo_lookup(const a9photo_book *b, uint32_t t, uin
 }
 
 int a9photo_read_tone(const a9photo_book *b, uint32_t t, uint32_t task, a9photo_tone *out) {
-    if (!out || !matches(b, t, task, 0) || !payload(b, t)) return 0;
+    if (!out || !matches(b, t, task, 0) || !endpoint(b, t)) return 0;
     a9photo_tone tone = b->tone[t & INDEX_MASK];
     if (tone.fade == 0xff) return 0;
     *out = tone;
@@ -215,9 +222,11 @@ int a9photo_read_selection(const a9photo_book *b, uint32_t t, uint32_t task,
     uint32_t w = __atomic_load_n(&b->cell[i], __ATOMIC_ACQUIRE);
     if ((w >> 8) != (t >> 9) || !a9clut_is_custom_marker(w & 255u)) return 0;
     uint32_t bank = a9clut_marker_to_bank(w & 255u);
+    const a9clut_bank_payload *bp = a9clut_cp_bank_endpoint(bank);
+    if (!bp) return 0;
     out->generation = g_a9clut_cp.cache.bank[bank].generation;
     out->bank = bank;
-    out->strength = g_a9clut_cp.bank_pool[bank]->strength;
+    out->strength = bp->strength;
     cache_copy(out->content_sha256, g_a9clut_cp.published_sha[bank], 32u);
     out->source.slot = b->library_slot[i];
     out->source.revision = g_a9clut_cp.recipe[bank].revision;
@@ -280,8 +289,9 @@ int a9photo_write_matrix(const a9photo_book *b, uint32_t t, const uint32_t *a,
 
 int a9photo_grid_source(const a9photo_book *b, uint32_t t, const uint32_t *a,
                         const int8_t **source) {
-    if (!a || !source) return 0;
-    const a9clut_bank_payload *bp = a9photo_lookup(b, t, a[1]);
+    if (!a || !source || !matches(b, t, a[1], DESCRIPTOR)) return 0;
+    /* Both grid arrays are scaled on publication, including deferred banks. */
+    const a9clut_bank_payload *bp = endpoint(b, t);
     if (!bp) return 0;
     *source = bp->has_grid ? bp->photo_grid : 0;
     return 1;
