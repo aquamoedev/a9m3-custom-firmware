@@ -493,7 +493,9 @@ int32_t a9clut_hook_c6_dispatch(void *ctrl, const void *msg, uint32_t event) {
         (void)clut_orig_c6_dispatch(ctrl, msg, event);
         ui->transition = A9CLUT_UI_IDLE;
         if (ui->mode != A9CLUT_UIM_CL_LIST) return 1;
-        slot = row_to_slot(ui->native_row < A9CLUT_OPT_COUNT ? ui->native_row : touch_row);
+        /* The validated list event names the touched row. A model setter
+         * inside native dispatch may only be echoing the saved option. */
+        slot = row_to_slot(touch_row);
         if (slot != prev_slot) {
             ui->focused_slot = slot;
             ui_load_slot_settings(ui, slot);
