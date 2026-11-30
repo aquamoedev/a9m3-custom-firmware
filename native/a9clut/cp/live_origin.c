@@ -1,5 +1,8 @@
 #include "live_origin.h"
 #include "a9clut_abi.h"
+#include "cp_engine.h"
+#include "live_style_tag.h"
+#include "cache_common.h"
 
 /* One atomic word: epoch | eligible | in-flight native writers. Invalidated
  * before any guarded writer runs. An overlapping writer or OFF vetoes the
@@ -45,12 +48,28 @@ void a9clut_cp_live_invalidate(void) {
     }
 }
 
-__attribute__((retain)) int a9clut_cp_live_direct_st(void) {
+uint32_t a9clut_cp_live_ticket(void) {
     uint32_t state = __atomic_load_n(&live_state, __ATOMIC_ACQUIRE);
     if ((state & 0xffu) != ELIGIBLE) return 0;
     const volatile uint32_t *raw =
         (const volatile uint32_t *)(uintptr_t)(A9CLUT_CP_PROP_STATE_BASE + 0xAECu);
-    return *raw == 0u && state == __atomic_load_n(&live_state, __ATOMIC_ACQUIRE);
+    return *raw == 0u && state == __atomic_load_n(&live_state, __ATOMIC_ACQUIRE) ? state : 0u;
+}
+
+__attribute__((retain)) int a9clut_cp_live_direct_st(void) {
+    return a9clut_cp_live_ticket()!=0;
+}
+
+/* The real-time record named this library slot and immutable bank. Copy
+ * only across a stable native application. A future exposure caller must
+ * still establish which original Image owns its copy. */
+__attribute__((retain)) uint32_t a9clut_cp_read_applied_look(a9clut_cp_selection *out) {
+    uint32_t ticket = a9clut_cp_live_ticket();
+    a9clut_cp_selection sample;
+    if (!ticket || !out || !a9clut_cp_read_selection(&sample) ||
+        a9clut_cp_live_ticket()!=ticket) return 0;
+    cache_copy(out,&sample,sizeof(sample));
+    return ticket;
 }
 
 extern uint32_t a9clut_cp_stock_live_style(const void *msg);
@@ -65,9 +84,11 @@ static int has_direct_origin(const void *msg, uintptr_t lr) {
     if (prefix[-3] != A9CLUT_IPC_AP_SRC_ID || prefix[-2] != A9CLUT_LIVE_ORIGIN_SIZE)
         return 0;
     const uint8_t *p = (const uint8_t *)msg;
-    return p[0] == 5u && p[2] == 0x2fu && p[3] == 0x40u && p[8] == 0u &&
-           p[9] == A9CLUT_LIVE_ORIGIN_TAG0 && p[10] == A9CLUT_LIVE_ORIGIN_TAG1 &&
-           p[11] == A9CLUT_LIVE_ORIGIN_TAG2;
+    if (p[0]!=5u || p[2]!=0x2fu || p[3]!=0x40u || p[8]!=0u ||
+        p[9]!=LIVE_TAG_MAGIC || p[10]<LIVE_TAG_BANK || p[11]<LIVE_TAG_SLOT) return 0;
+    uint32_t bank=p[10]-LIVE_TAG_BANK, slot=p[11]-LIVE_TAG_SLOT;
+    return bank<P6C_BANKS && slot<A9CLUT_LIBRARY_SLOTS &&
+        __atomic_load_n(&g_a9clut_cp.active_library,__ATOMIC_ACQUIRE)==(((slot+1u)<<8)|bank);
 }
 
 uint32_t a9clut_cp_live_style(const void *msg, uintptr_t lr) {

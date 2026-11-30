@@ -6,6 +6,7 @@
 #include <stddef.h>
 #include "ap_clut.h"
 #include "photo_look_packet.h"
+#include "live_style_tag.h"
 
 typedef struct { uint32_t seq,slot,base; } live_words;
 static struct {
@@ -146,7 +147,7 @@ extern uintptr_t clut_orig_live_send(const uint32_t *,uint32_t *);
  * same sender is used elsewhere for synthetic ST and for native custom slots. */
 static struct {
     unsigned busy;
-    uint32_t seq, session;
+    uint32_t seq, session, bank, slot;
     uint64_t construction, dispatch;
     uintptr_t entry_sp;
 } tag_scope;
@@ -161,7 +162,9 @@ void a9clut_tag_native_style(uint32_t queue,uint8_t *raw,size_t size,uint32_t ap
         tag_scope.construction!=serial(&constructions) || tag_scope.dispatch!=serial(&dispatches) ||
         __atomic_load_n(&inflight,__ATOMIC_ACQUIRE)!=1u ||
         tag_scope.session!=__atomic_load_n(&a9clut_ap_get_state()->cp_session,__ATOMIC_ACQUIRE)) return;
-    raw[9]=0x53;raw[10]=0x54;raw[11]=1;
+    raw[9]=LIVE_TAG_MAGIC;
+    raw[10]=(uint8_t)(LIVE_TAG_BANK|tag_scope.bank);
+    raw[11]=(uint8_t)(LIVE_TAG_SLOT|tag_scope.slot);
 }
 uintptr_t a9clut_live_send(const uint32_t *req,uint32_t *status,const void *obj) {
     /* Any competing sender invalidates even if it cannot claim the lock.
@@ -186,9 +189,13 @@ uintptr_t a9clut_live_send(const uint32_t *req,uint32_t *status,const void *obj)
     uintptr_t result;
     unsigned free=0;
     a9clut_frame_look look;
-    if (matched && a9clut_source_is_direct_st(req[1],req[2]) && a9clut_ap_frame_look(&look) &&
+    a9clut_library_source library;
+    if (matched && a9clut_source_is_direct_st(req[1],req[2]) &&
+        a9clut_ap_frame_selection(&look,&library) && look.bank<A9CLUT_MAX_BANKS &&
+        library.slot<A9CLUT_LIBRARY_SLOTS &&
         __atomic_compare_exchange_n(&tag_scope.busy,&free,1,0,__ATOMIC_ACQUIRE,__ATOMIC_RELAXED)) {
         tag_scope.seq=req[0]; tag_scope.session=look.session;
+        tag_scope.bank=look.bank; tag_scope.slot=library.slot;
         tag_scope.construction=g; tag_scope.dispatch=d;
         result=a9clut_tagged_native_call(req,status,&tag_scope.entry_sp);
         __atomic_store_n(&tag_scope.busy,0,__ATOMIC_RELEASE);

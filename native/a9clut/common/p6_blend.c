@@ -190,7 +190,13 @@ static uint32_t mix_gamma_knot(uint32_t lo, uint32_t hi, uint32_t dx, uint32_t s
     return n/100u + (((n%100u)+50u)*span + rem*(100u-s))/(100u*span);
 }
 
-static void mix_gamma_grids(const uint8_t *src, const uint32_t *ys, const uint8_t *base_div,
+/* A fixed baseline holds typed Y words; an observed record holds LE bytes. */
+static uint32_t base_gamma_y(const uint32_t *words, const uint8_t *rec, unsigned i) {
+    return words ? words[i] : look_gamma_word(rec + 4u*i);
+}
+
+static void mix_gamma_grids(const uint8_t *src, const uint32_t *ys, const uint8_t *base_rec,
+                            const uint8_t *base_div,
                             uint32_t strength, uint8_t *dst) {
     unsigned bi = 0, i = 0;
     uint32_t start = 0;
@@ -205,12 +211,51 @@ static void mix_gamma_grids(const uint8_t *src, const uint32_t *ys, const uint8_
             uint32_t span = bs;
             if (start + (j+1u)*bs == 65536u) --span;
             ++i;
-            wr_u32(dst + 4*i, mix_gamma_knot(ys[bi+j], ys[bi+j+1u], rel-j*bs, span,
+            wr_u32(dst + 4*i, mix_gamma_knot(base_gamma_y(ys, base_rec, bi+j),
+                                              base_gamma_y(ys, base_rec, bi+j+1u), rel-j*bs, span,
                                               look_gamma_word(src+4*i), strength));
         }
         start += width;
         bi += 1u << base_div[seg];
     }
+}
+
+static void blend_gamma_y(const uint8_t *src, const uint32_t *base_y, const uint8_t *base_rec,
+                          const uint8_t *base_div, uint32_t strength, uint8_t *dst) {
+    if (cache_equal(base_div, src + 516, 12u)) {
+        for (unsigned i = 0; i < 129; ++i) {
+            uint32_t y = (base_gamma_y(base_y, base_rec, i) * (100u-strength) +
+                          look_gamma_word(src+4*i) * strength + 50u) / 100u;
+            wr_u32(dst + 4*i, y);
+        }
+    } else {
+        mix_gamma_grids(src, base_y, base_rec, base_div, strength, dst);
+    }
+    cache_copy(dst + 0x220, dst + 512, 4);
+}
+
+int a9clut_mix_live_gamma_record(uint8_t out[A9CLUT_CP_GAMMA_REC_BYTES],
+                                 const uint8_t factory[A9CLUT_CP_GAMMA_REC_BYTES],
+                                 const uint8_t authored[A9CLUT_CP_GAMMA_REC_BYTES],
+                                 uint16_t strength) {
+    if (!out || !authored || !p6_strength_valid(strength) ||
+        look_gamma_word(authored + 0x23c) != A9CLUT_CP_GAMMA_TAIL_VALUE ||
+        !look_gamma_valid(authored, 6, 1)) return 0;
+    if (strength != 100u) {
+        if (!factory || !look_gamma_grid_valid(factory + 516) ||
+            look_gamma_word(factory + 0x23c) != A9CLUT_CP_GAMMA_TAIL_VALUE ||
+            look_gamma_word(factory + 0x224) != look_gamma_word(authored + 0x224)) return 0;
+        uint32_t prev = 0;
+        for (unsigned i = 0; i < 129; ++i) {
+            uint32_t y = look_gamma_word(factory + 4*i);
+            if (y < prev || y > 0x3ffffu || (!i && y)) return 0;
+            prev = y;
+        }
+        if (!prev || prev != look_gamma_word(factory + 0x220)) return 0;
+    }
+    cache_copy(out, authored, A9CLUT_CP_GAMMA_REC_BYTES);
+    if (strength != 100u) blend_gamma_y(authored, NULL, factory, factory + 516, strength, out);
+    return 1;
 }
 
 static void materialize_gamma_rec(const uint8_t src572[572],
@@ -219,17 +264,8 @@ static void materialize_gamma_rec(const uint8_t src572[572],
                                   uint32_t strength,
                                   uint8_t dst576[576]) {
     cache_copy(dst576, src572, 572u);
-    if (strength < 100u && base_y != NULL) {
-        if (cache_equal(base_div, src572 + 516, 12u)) {
-            for (unsigned i = 0; i < 129; ++i) {
-                uint32_t y = (base_y[i] * (100u-strength) + look_gamma_word(src572+4*i) * strength + 50u) / 100u;
-                wr_u32(dst576 + 4*i, y);
-            }
-        } else {
-            mix_gamma_grids(src572, base_y, base_div, strength, dst576);
-        }
-        cache_copy(dst576 + 0x220, dst576 + 512, 4);
-    }
+    if (strength < 100u && base_y != NULL)
+        blend_gamma_y(src572, base_y, NULL, base_div, strength, dst576);
     /* Mandatory A9M3 adaptation: 0x483A0A actively reads [gamma_rec + 0x23C] (stock = 2) */
     wr_u32(dst576 + 0x23Cu, A9CLUT_CP_GAMMA_TAIL_VALUE);
 }
@@ -322,6 +358,6 @@ int32_t a9clut_materialize_bank(const uint8_t *env, uint32_t env_bytes,
     }
 
     out->strength = strength;
-    out->pad = 0u;
+    out->deferred_strength = 0u;
     return A9CLUT_ST_OK;
 }

@@ -86,25 +86,30 @@ int a9evf_begin(uint32_t eligible, a9evf_job *out) {
         return A9EVF_NATIVE;
     uint32_t owner = ORIGINAL;
     const uint8_t *recipe = 0;
+    uint8_t deferred = 0;
     /* The native comparator has latched Gamma cfg+6 for this refresh.
      * Use its owner for both rebuild and reuse; OFF must miss a recipe slot. */
     if (eligible && setting_effect_on()) {
         uint32_t m = __atomic_load_n(&g_a9clut_cp.active_marker,__ATOMIC_ACQUIRE);
         if (a9clut_is_custom_marker(m)) {
-            const a9clut_bank_payload *bp = g_a9clut_cp.bank_pool[a9clut_marker_to_bank(m)];
-            if (bp) { owner = m; recipe = bp->live_gamma; }
+            const a9clut_bank_payload *bp = a9clut_cp_bank_endpoint(a9clut_marker_to_bank(m));
+            if (bp) {
+                owner = m;
+                recipe = bp->live_gamma;
+                deferred = bp->deferred_strength;
+            }
         }
     }
     a9evf_history *h = &g_a9clut_cp.evf;
     uint32_t epoch = claim(h), action = A9EVF_REBUILD;
     if (!local) {
         if (!epoch) return A9EVF_NATIVE;
-        *out=(a9evf_job){epoch,active^1u,0,A9EVF_PRIME,0,0,0};
+        *out=(a9evf_job){epoch,active^1u,0,A9EVF_PRIME,0,0,0,0};
         return A9EVF_PRIME;
     }
-    if (epoch && native_dirty != 1u && h->slot[active].owner == owner &&
+    if (epoch && !deferred && native_dirty != 1u && h->slot[active].owner == owner &&
         same_pair(&h->slot[active],slot(active))) action = A9EVF_REUSE;
-    *out = (a9evf_job){epoch,active^1u,owner,action,0,recipe,0};
+    *out = (a9evf_job){epoch,active^1u,owner,action,0,recipe,0,0};
     return (int)action;
 }
 
@@ -150,6 +155,31 @@ void a9evf_observe(a9evf_job *j, const void *work, uint32_t event,
     j->seen=event;
 }
 
+/* Keep the per-refresh record off the factory and fully materialized paths'
+ * stack. Only the validated inactive-bank projection uses this buffer. */
+static __attribute__((noinline)) int deferred_candidate(a9evf_direct_pair *out,
+        const a9evf_direct_pair *factory, const a9evf_job *j,
+        const a9clut_bank_payload *bank, uint32_t work, a9evf_runtime_authorize authorize) {
+    uint8_t mixed[A9CLUT_CP_GAMMA_REC_BYTES];
+    return a9clut_mix_live_gamma_record(mixed, j->original, bank->live_gamma, bank->strength) &&
+           authorize(j->owner, j->ticket) && setting_effect_on() &&
+           __atomic_load_n(&g_a9clut_cp.evf.epoch,__ATOMIC_ACQUIRE)==j->epoch &&
+           native_byte(ACTIVE)==(j->dst^1u) &&
+           a9evf_direct_candidate(out, factory, j->original, mixed,
+               A9EVF_DIRECT_RECORD_BYTES, work, A9EVF_DIRECT_REQUIRED);
+}
+
+static int recipe_candidate(a9evf_direct_pair *out, const a9evf_direct_pair *factory,
+                            const a9evf_job *j, uint32_t work, a9evf_runtime_authorize authorize) {
+    if (!a9clut_is_custom_marker(j->owner)) return 0;
+    const a9clut_bank_payload *bank = a9clut_cp_bank_endpoint(a9clut_marker_to_bank(j->owner));
+    if (!bank || j->recipe != bank->live_gamma) return 0;
+    if (bank->deferred_strength && bank->strength != 100u)
+        return authorize && deferred_candidate(out, factory, j, bank, work, authorize);
+    return a9evf_direct_candidate(out, factory, j->original, j->recipe,
+               A9EVF_DIRECT_RECORD_BYTES, work, A9EVF_DIRECT_REQUIRED);
+}
+
 int a9evf_after_rebuild_checked(a9evf_job *j, a9evf_runtime_authorize authorize) {
     if (!j || !j->epoch || j->dst>1u || j->decision!=A9EVF_REBUILD ||
         j->seen==REBUILD_COMPLETE || j->seen==REBUILD_REJECTED) return 0;
@@ -167,14 +197,13 @@ int a9evf_after_rebuild_checked(a9evf_job *j, a9evf_runtime_authorize authorize)
     if (j->recipe) {
         if (seen!=A9EVF_MAIN_METADATA || !setting_effect_on() ||
             !ordinary_direct_source(&h->factory,j->original) ||
-            (authorize && !authorize(j->owner)) ||
-            !a9evf_direct_candidate(&s->pair,&h->factory,j->original,j->recipe,
-                A9EVF_DIRECT_RECORD_BYTES,(uint32_t)(uintptr_t)(w+WORK),A9EVF_DIRECT_REQUIRED)) {
+            (authorize && !authorize(j->owner, j->ticket)) ||
+            !recipe_candidate(&s->pair,&h->factory,j,(uint32_t)(uintptr_t)(w+WORK),authorize)) {
             if (authorize && __atomic_load_n(&h->epoch,__ATOMIC_ACQUIRE)==j->epoch)
                 cache_copy(&s->pair,&h->factory,sizeof(s->pair));
             return 0;
         }
-        if ((authorize && !authorize(j->owner)) ||
+        if ((authorize && !authorize(j->owner, j->ticket)) ||
             __atomic_load_n(&h->epoch,__ATOMIC_ACQUIRE)!=j->epoch ||
             native_byte(ACTIVE)!=(j->dst^1u) || !points_to(active,active) ||
             !pair_equal(&h->factory,w) || !setting_effect_on()) {
@@ -220,7 +249,7 @@ static int finish(const a9evf_job *j, uint32_t completed, int ready_required,
     } else {
         ok=ok && j->decision==A9EVF_REBUILD && j->seen==REBUILD_COMPLETE && pair_equal(&s->pair,w);
     }
-    if (j->recipe && (!ok || (authorize && !authorize(j->owner)) ||
+    if (j->recipe && (!ok || (authorize && !authorize(j->owner, j->ticket)) ||
         !setting_effect_on() || native_byte(ACTIVE)!=(j->dst^1u) || !points_to(w,w))) {
         /* Only roll back the pair this same invocation actually installed.
          * Keep a foreign writer's bytes and never write through a live alias. */

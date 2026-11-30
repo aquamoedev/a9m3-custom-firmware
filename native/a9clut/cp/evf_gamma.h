@@ -23,6 +23,7 @@ typedef struct {
 typedef struct {
     uint32_t epoch, dst, owner, decision, seen;
     const uint8_t *recipe, *original;
+    uint32_t ticket; /* Ordinary runtime source epoch; zero for the research adapter. */
 } a9evf_job;
 
 /* Call at the ordinary decision after its native comparator. Read the real

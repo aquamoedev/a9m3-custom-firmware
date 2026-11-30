@@ -24,7 +24,10 @@ typedef struct {
     int8_t   live_grid[A9CLUT_P3_GRID_BRANCH_BYTES];    /* 1215 B */
     uint16_t strength;                      /* 10..100 */
     uint8_t  has_grid;                      /* 0 or 1 */
-    uint8_t  pad;
+    /* Nonzero: CC1, Block13 and Gamma store the authored endpoint. Both grids
+     * are already at strength, which records the actual requested value.
+     * Reuses the prior pad byte to keep the host/CP layout unchanged. */
+    uint8_t  deferred_strength;
     /* [photo/live][row][lo/hi] of the rounded, materialized matrix family. */
     uint16_t matrix_domain[2][3][2];
 } a9clut_bank_payload;
@@ -66,6 +69,15 @@ int32_t a9clut_materialize_bank(const uint8_t *env, uint32_t env_bytes,
                                 const a9clut_st_baseline *base,
                                 uint16_t strength,
                                 a9clut_bank_payload *out);
+
+/* Derive one live Gamma record using the observed factory record as the weak
+ * endpoint. The output must be disjoint from both inputs. Returns 1 on
+ * success, or 0 without writing output for an unsupported record/strength.
+ * At 100% the factory input is unused and the authored bytes are preserved. */
+int a9clut_mix_live_gamma_record(uint8_t out[A9CLUT_CP_GAMMA_REC_BYTES],
+                                 const uint8_t factory[A9CLUT_CP_GAMMA_REC_BYTES],
+                                 const uint8_t authored[A9CLUT_CP_GAMMA_REC_BYTES],
+                                 uint16_t strength);
 
 /* Expand all three endpoints only if the frame's actual diagonal is valid
  * for this family. A zero result leaves all 27 output halfwords untouched. */

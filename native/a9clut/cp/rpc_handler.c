@@ -48,8 +48,8 @@ static int32_t activate_bank_locked(uint32_t bank, uint64_t gen, const a9clut_rp
     if (rc != P6C_OK)    return A9CLUT_ST_BUSY;
 
     if (want) {
-        const a9clut_bank_payload *bp = g_a9clut_cp.bank_pool[bank];
-        if (!bp || bp->strength != want->hdr.arg1 ||
+        const a9clut_bank_payload *bp = a9clut_cp_bank_endpoint(bank);
+        if (!bp || (bp->deferred_strength && !source) || bp->strength != want->hdr.arg1 ||
             (source && (source->revision != g_a9clut_cp.recipe[bank].revision ||
                 !cache_equal(source->uuid, g_a9clut_cp.recipe[bank].uuid, 16u))) ||
             !cache_equal(g_a9clut_cp.published_sha[bank], want->content_sha256, 32u)) {
@@ -60,6 +60,7 @@ static int32_t activate_bank_locked(uint32_t bank, uint64_t gen, const a9clut_rp
 
     p6c_lease old_lease = g_a9clut_cp.active_lease;
     __atomic_store_n(&g_a9clut_cp.active_library, 0u, __ATOMIC_RELEASE);
+    a9clut_cp_live_invalidate();
     g_a9clut_cp.active_lease  = new_lease;
     __atomic_store_n(&g_a9clut_cp.active_marker, a9clut_bank_to_marker(bank), __ATOMIC_RELEASE);
     if (source) __atomic_store_n(&g_a9clut_cp.active_library,
@@ -92,7 +93,7 @@ __attribute__((retain)) int a9clut_cp_read_selection(a9clut_cp_selection *out) {
     uint32_t bank = tag & 255u;
     out->bank = bank;
     out->generation = g_a9clut_cp.cache.bank[bank].generation;
-    out->strength = g_a9clut_cp.bank_pool[bank]->strength;
+    out->strength = g_a9clut_cp.endpoint_pool[bank]->strength;
     cache_copy(out->content_sha256, g_a9clut_cp.published_sha[bank], 32u);
     out->source.slot = (tag >> 8) - 1u;
     out->source.revision = g_a9clut_cp.recipe[bank].revision;
@@ -109,6 +110,13 @@ static void abort_upload_locked(void) {
         g_a9clut_cp.upload_total    = 0u;
         g_a9clut_cp.upload_received = 0u;
     }
+}
+
+/* The known grid ST endpoint is zero for both branches. The other
+ * tables need the actual per-invocation stock endpoint before blending. */
+static int8_t scale_grid(int8_t sample, uint16_t strength) {
+    int32_t n = (int32_t)sample * strength;
+    return (int8_t)((n + (n >= 0 ? 50 : -50)) / 100);
 }
 
 static int valid_request_size(const a9clut_rpc_req_hdr *req, uint32_t size) {
@@ -261,7 +269,8 @@ int32_t a9clut_cp_rpc_dispatch(const void *msg, uint32_t msg_src) {
         /* Only the linked target profile can supply fixed factory ST. Never
          * learn it from current user adjustments or an earlier upload. */
         const a9clut_st_baseline *base = creq->strength == 100u ? NULL : a9clut_cp_fixed_st;
-        if (!p6_strength_valid(creq->strength) || (creq->strength != 100u && !base)) {
+        int deferred = source && creq->strength < 100u && !base;
+        if (!p6_strength_valid(creq->strength) || (creq->strength != 100u && !base && !deferred)) {
             int32_t why = p6_strength_valid(creq->strength)
                         ? A9CLUT_ST_NOT_READY : A9CLUT_ST_BAD_ARG;
             abort_upload_locked();
@@ -269,7 +278,7 @@ int32_t a9clut_cp_rpc_dispatch(const void *msg, uint32_t msg_src) {
             break;
         }
         uint32_t bank = g_a9clut_cp.upload_lease.slot;
-        a9clut_bank_payload *bp = g_a9clut_cp.bank_pool[bank];
+        a9clut_bank_payload *bp = g_a9clut_cp.endpoint_pool[bank];
         if (!bp) {
             bp = (a9clut_bank_payload *)a9clut_cp_malloc((uint32_t)sizeof(a9clut_bank_payload));
             if (!bp) {
@@ -277,23 +286,33 @@ int32_t a9clut_cp_rpc_dispatch(const void *msg, uint32_t msg_src) {
                 init_reply(&rep, req, A9CLUT_ST_NO_MEM);
                 break;
             }
-            g_a9clut_cp.bank_pool[bank] = bp;
+            g_a9clut_cp.endpoint_pool[bank] = bp;
         }
 
         int32_t mrc = a9clut_materialize_bank(g_a9clut_cp.stage_buf, g_a9clut_cp.upload_total,
-                                              base, creq->strength, bp);
+                                              base, deferred ? 100u : creq->strength, bp);
         if (mrc != A9CLUT_ST_OK) {
             abort_upload_locked();
             init_reply(&rep, req, mrc);
             break;
         }
 
-        /* Wire 178-row Gamma pointer table rows [52 + 2*bank] (photo 0..6) & [52 + 2*bank + 1] (live) */
+        bp->deferred_strength = (uint8_t)deferred;
+        bp->strength = creq->strength;
+        if (deferred && bp->has_grid) {
+            for (unsigned i = 0; i < A9CLUT_P3_GRID_BRANCH_BYTES; ++i) {
+                bp->photo_grid[i] = scale_grid(bp->photo_grid[i], bp->strength);
+                bp->live_grid[i] = scale_grid(bp->live_grid[i], bp->strength);
+            }
+        }
+        /* Neither legacy marker consumers (including isolated photo binding)
+         * nor the extended global Gamma reader can see the author endpoint. */
+        g_a9clut_cp.bank_pool[bank] = deferred ? NULL : bp;
         uint32_t row_photo = A9CLUT_CP_GAMMA_STOCK_ROWS + bank * 2u;
         uint32_t row_live  = row_photo + 1u;
         for (uint32_t c = 0; c < A9CLUT_CP_GAMMA_COLS; c++) {
-            a9clut_gamma_table[row_photo][c] = (uint32_t)(uintptr_t)&bp->photo_gamma[c][0];
-            a9clut_gamma_table[row_live][c]  = (uint32_t)(uintptr_t)&bp->live_gamma[0];
+            a9clut_gamma_table[row_photo][c] = deferred ? 0u : (uint32_t)(uintptr_t)bp->photo_gamma[c];
+            a9clut_gamma_table[row_live][c] = deferred ? 0u : (uint32_t)(uintptr_t)bp->live_gamma;
         }
         cache_copy(g_a9clut_cp.published_sha[bank],
                    g_a9clut_cp.stage_buf + offsetof(a9clut_p3_header, content_sha256), 32u);
@@ -312,6 +331,9 @@ int32_t a9clut_cp_rpc_dispatch(const void *msg, uint32_t msg_src) {
         rpc_zero(&g_a9clut_cp.upload_lease, (uint32_t)sizeof(g_a9clut_cp.upload_lease));
 
         if (p6c_publish(&g_a9clut_cp.cache, &pub) != P6C_OK) {
+            g_a9clut_cp.bank_pool[bank] = NULL;
+            rpc_zero(a9clut_gamma_table[row_photo], 2u * sizeof(a9clut_gamma_table[0]));
+            (void)p6c_abort(&g_a9clut_cp.cache, &pub);
             init_reply(&rep, req, A9CLUT_ST_STALE);
             break;
         }

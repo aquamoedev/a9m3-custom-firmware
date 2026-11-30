@@ -18,6 +18,7 @@ typedef struct {
     uint32_t           active_marker; /* 0 = off/stock, 0xC0..0xFE = active bank */
     p6c_lease          active_lease;
     p6c_cache          cache;
+    /* Only fully materialized banks are visible to legacy color consumers. */
     a9clut_bank_payload *bank_pool[P6C_BANKS];
 
     /* Serialized upload staging state */
@@ -30,6 +31,7 @@ typedef struct {
     a9evf_history      evf;
     struct { uint32_t revision; uint8_t uuid[16]; } recipe[P6C_BANKS];
     uint32_t           active_library; /* 0 unknown; otherwise (slot+1)<<8 | bank */
+    a9clut_bank_payload *endpoint_pool[P6C_BANKS]; /* includes deferred banks */
 
 } a9clut_cp_state;
 
@@ -44,6 +46,10 @@ _Static_assert(sizeof(a9clut_cp_selection)==72 && offsetof(a9clut_cp_selection,s
                "CP library selection");
 /* CP-local observation only. No exposure or direct-ST qualification implied. */
 int a9clut_cp_read_selection(a9clut_cp_selection *out);
+uint32_t a9clut_cp_read_applied_look(a9clut_cp_selection *out);
+/* Published endpoints only. The caller must qualify the bank for its
+ * invocation and handle deferred_strength before using any non-grid table. */
+const a9clut_bank_payload *a9clut_cp_bank_endpoint(uint32_t bank);
 /* Read-only link input. NULL until both ILCE-9M3 default branches are known. */
 extern const a9clut_st_baseline *const a9clut_cp_fixed_st;
 

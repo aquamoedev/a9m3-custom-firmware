@@ -16,7 +16,7 @@ BATCH_DISPATCH = 0x38E210
 TABLE, ENTRY = 0x13A94B4, 0x13A9824
 SETTINGS_STYLE, TRACE_FLAGS = 0x16B86B4, 0x1B0307A
 BATCH_SENDER = 0x190A844
-AP_SRC, TAG = 0x80020002, b"\x53\x54\x01"
+AP_SRC = 0x80020002
 GATES = (
     (0x38749C, "a9clut_gate_live_style"),
     (0x384B58, "a9clut_gate_live_init"),
@@ -25,9 +25,8 @@ GATES = (
 )
 
 
-def native_style(seq, raw=0, *, tagged=False):
-    return struct.pack("<BBHIB", 5, 0, 0x402F, seq, raw) + (
-        TAG if tagged else b"\0" * 3)
+def native_style(seq, raw=0, *, tag=bytes(3)):
+    return struct.pack("<BBHIB", 5, 0, 0x402F, seq, raw) + tag
 
 
 def _branch_target(image, site):
@@ -91,8 +90,10 @@ class LiveOriginReceiver:
         return self.direct()
 
 
-def check_live_origin(peer, image, *, turn_off=None):
-    """Use a fresh CP peer; optionally call a real OFF operation with turn_off."""
+def check_live_origin(peer, image, selected_record, *, turn_off=None):
+    """Use the selected AP record that corresponds to this peer's active recipe."""
+    tag = bytes(selected_record[9:12])
+    assert len(tag)==3 and tag[0]==0x53
     rx = LiveOriginReceiver(peer, image)
     assert not rx.direct()
     assert not rx.receive(native_style(1))  # Plain ST, zero original padding.
@@ -100,16 +101,16 @@ def check_live_origin(peer, image, *, turn_off=None):
     for veto, kwargs in (
         (native_style(2), {}),   # Same seq, untagged direct/custom-ST alias.
         (native_style(5, 0x14), {}),  # FL3.
-        (native_style(7, 0x14, tagged=True), {}),  # Tag cannot override raw style.
-        (native_style(9, tagged=True), {"source": 0x80020003}),
-        (native_style(11, tagged=True), {"size": 11}),
-        (native_style(13, tagged=True), {"batch": True}),
+        (native_style(7, 0x14, tag=tag), {}),  # Tag cannot override raw style.
+        (native_style(9, tag=tag), {"source": 0x80020003}),
+        (native_style(11, tag=tag), {"size": 11}),
+        (native_style(13, tag=tag), {"batch": True}),
     ):
-        assert rx.receive(native_style(seq, tagged=True))
+        assert rx.receive(native_style(seq, tag=tag))
         assert not rx.receive(veto, **kwargs)
         seq += 2
     if turn_off is not None:
-        assert rx.receive(native_style(14, tagged=True))
+        assert rx.receive(native_style(14, tag=tag))
         turn_off()
         assert not rx.direct()
     assert not rx.receive(native_style(15))

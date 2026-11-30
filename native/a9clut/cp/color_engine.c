@@ -37,6 +37,11 @@ void a9clut_cp_boot_init(void) {
     g_a9clut_cp.initialized = 1u;
 }
 
+__attribute__((retain)) const a9clut_bank_payload *a9clut_cp_bank_endpoint(uint32_t bank) {
+    if (!p6c_refs(&g_a9clut_cp.cache, bank)) return NULL;
+    return g_a9clut_cp.endpoint_pool[bank];
+}
+
 /* Three endpoints for the 48-byte main output. Never call for the 32-byte aux output. */
 void a9clut_cp_expand_cc1(int16_t out24[24], const int16_t src[24], void *ctx) {
     int16_t dyn_delta[8] = { 0, 0, 0, 0, 0, 0, 0, 0 };
@@ -64,9 +69,10 @@ int32_t a9clut_cp_cc1_gate(int16_t out24[24], uint32_t color_id, void *ctx, uint
     if (p6c_acquire_current(&g_a9clut_cp.cache, bank_idx, &lease) != P6C_OK)
         return 0;
     const a9clut_bank_payload *bp = g_a9clut_cp.bank_pool[bank_idx];
-    if (bp) a9clut_cp_expand_cc1(out24, is_live ? bp->live_cc1 : bp->photo_cc1, ctx);
+    int usable = bp && !bp->deferred_strength;
+    if (usable) a9clut_cp_expand_cc1(out24, is_live ? bp->live_cc1 : bp->photo_cc1, ctx);
     (void)p6c_release(&g_a9clut_cp.cache, &lease);
-    return bp != NULL;
+    return usable;
 }
 
 /* ---------- Consumer Gate 2: Block13 3x16x6 Matrix Expansion (0x7AB662) ---------- */
@@ -85,7 +91,7 @@ int32_t a9clut_cp_blk13_gate(int16_t *out, uint32_t group, void *ctx, uint32_t c
         return 0;
 
     const a9clut_bank_payload *bp = g_a9clut_cp.bank_pool[bank_idx];
-    if (!bp) {
+    if (!bp || bp->deferred_strength) {
         (void)p6c_release(&g_a9clut_cp.cache, &lease);
         return 0;
     }
@@ -115,7 +121,7 @@ void a9clut_cp_set_custom_grid(void *fp, uint8_t *desc, uint32_t color_id) {
     if (g_a9clut_cp.initialized &&
         p6c_acquire_current(&g_a9clut_cp.cache, bank_idx, &lease) == P6C_OK) {
         const a9clut_bank_payload *bp = g_a9clut_cp.bank_pool[bank_idx];
-        if (bp && bp->has_grid) {
+        if (bp && !bp->deferred_strength && bp->has_grid) {
             const uint8_t *hdr = fp ? *(const uint8_t *const *)fp : NULL;
             grid = hdr && hdr[1] == 0 ? bp->live_grid : bp->photo_grid;
         }

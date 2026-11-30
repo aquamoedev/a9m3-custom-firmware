@@ -1,6 +1,7 @@
 #include "evf_runtime.h"
 #include "cp_engine.h"
 #include "cache_common.h"
+#include "live_origin.h"
 
 enum {
     PARAMS = 0x020592b0, REFLECT = 0x36, ACTIVE = 0x0205bfac, SLOT0 = 0x02059ff0,
@@ -30,10 +31,10 @@ static int stock_direct_callback(void) {
     return *(const volatile uint32_t *)(uintptr_t)FACTORY_CB == DIRECT_CB;
 }
 
-static int current_owner(uint32_t owner) {
-    return a9clut_is_custom_marker(owner) &&
+static int current_owner(uint32_t owner, uint32_t ticket) {
+    return ticket && a9clut_is_custom_marker(owner) &&
            __atomic_load_n(&g_a9clut_cp.active_marker, __ATOMIC_ACQUIRE) == owner &&
-           a9clut_cp_live_direct_st() == 1 && stock_direct_callback() &&
+           stock_direct_callback() && a9clut_cp_live_ticket() == ticket &&
            __atomic_load_n(&g_a9clut_cp.active_marker, __ATOMIC_ACQUIRE) == owner;
 }
 
@@ -60,17 +61,20 @@ int a9evf_runtime_refresh(uint32_t context, const uint8_t *params, uint8_t *dst)
 
     uint32_t marker = __atomic_load_n(&g_a9clut_cp.active_marker, __ATOMIC_ACQUIRE);
     int prior = a9evf_has_authored();
-    int eligible = ((const volatile uint8_t *)params)[REFLECT] == 1u && current_owner(marker);
+    uint32_t ticket = ((const volatile uint8_t *)params)[REFLECT] == 1u &&
+                      a9clut_is_custom_marker(marker) ? a9clut_cp_live_ticket() : 0u;
+    int eligible = current_owner(marker, ticket);
     if (!prior && !eligible) return 0;
 
     a9evf_job job;
     int action = a9evf_begin((uint32_t)eligible, &job);
     if (action == A9EVF_NATIVE) return 0;
+    job.ticket = ticket;
     if (!job.epoch || job.dst != (active ^ 1u) || active_index() != active) {
         a9evf_finish_before_ready(&job, 0, current_owner);
         return !job.epoch && active_index() == active && action == A9EVF_REBUILD ? 2 : 0;
     }
-    if (job.recipe && (job.owner != marker || !current_owner(marker))) {
+    if (job.recipe && (job.owner != marker || !current_owner(marker, job.ticket))) {
         job.recipe = 0;
         job.owner = 0; /* Rebuild without attributing this result to either marker. */
         job.decision = (uint32_t)(action = A9EVF_REBUILD);
