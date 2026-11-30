@@ -72,6 +72,11 @@ int a9photo_ordinary_snapshot_observed(a9photo_creation *creation,
  * a look attributed only to the earlier snapshot. */
 int a9photo_ordinary_source_observed(a9photo_creation *creation,
                                      uint32_t sp, uint32_t task, uint32_t refresh);
+/* An observer of the source snapshot reported a write during the native
+ * read interval. Withdraw only this frame's attribution. Never turn a
+ * successful native Image allocation into a simulated allocation failure. */
+int a9photo_ordinary_snapshot_invalidated(a9photo_creation *creation,
+                                         uint32_t outer_sp, uint32_t task);
 /* At the ordinary initializer BL (0xBA57F0), before running its callee.
  * Freeze the three values absent from its 512-byte destination. Only a
  * single observation of the matching frame and operands is accepted. */

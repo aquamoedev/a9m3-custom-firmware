@@ -89,6 +89,13 @@ int a9photo_ordinary_source_observed(a9photo_creation *c, uint32_t sp,
     return 1;
 }
 
+int a9photo_ordinary_snapshot_invalidated(a9photo_creation *c, uint32_t sp, uint32_t task) {
+    if (!c || !c->phase || c->outer_sp != sp || c->task != task) return 0;
+    c->look.snapshot_kind = 0;
+    c->phase = 0;
+    return 1;
+}
+
 int a9photo_ordinary_tone_observed(a9photo_creation *c, uint32_t sp,
                                    uint32_t destination, uint32_t source) {
     if (!c || c->phase != CREATION_SOURCE_OBSERVED || !sp ||
