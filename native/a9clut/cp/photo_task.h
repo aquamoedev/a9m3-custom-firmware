@@ -137,6 +137,16 @@ int a9photo_develop_observed_cc1(const a9photo_book *book, const uint32_t *a,
     const uint32_t *table_b, const a9photo_cc1_input *in, int16_t out[24]);
 int a9photo_develop_matrix(const a9photo_book *book, const uint32_t *a,
                            uint32_t group, int16_t out[27]);
+/* Synchronous ordinary photo caller, after full native output was written.
+ * factory is the selected three-endpoint family for this call, observed its
+ * expanded result for group. Supply the resolved family (not the mode ID)
+ * and number of accessible halfwords. Compact families have no group axis. */
+typedef struct {
+    const int16_t *factory, *observed;
+    uint32_t family, terms;
+} a9photo_matrix_input;
+int a9photo_develop_observed_matrix(const a9photo_book *book, const uint32_t *a,
+    uint32_t group, const a9photo_matrix_input *in, int16_t out[27]);
 int a9photo_develop_grid(const a9photo_book *book, const uint32_t *a,
                          const int8_t **source);
 /* P is the task's PQD request before it splits into per-output handles.

@@ -85,6 +85,13 @@ static int matrix_pair_valid(int32_t p, int32_t q) {
            p+q >= MIN_PAIR_SUM && p+q <= MAX_PAIR_SUM;
 }
 
+/* The only out-of-range rounded convex sum is a one-unit tie. */
+static inline int32_t rounded_matrix_q(int32_t p, int32_t q) {
+    if (p+q > MAX_PAIR_SUM) return q-1;
+    if (p+q < MIN_PAIR_SUM) return q+1;
+    return q;
+}
+
 static int32_t matrix_inputs(const uint8_t *src, const int16_t *base) {
     for (unsigned i = 0; i < 288; i += 2) {
         if (!matrix_pair_valid(rd_i16(src+2*i), rd_i16(src+2*i+2)))
@@ -109,8 +116,7 @@ static void materialize_matrix(const uint8_t *src, const int16_t *base, uint16_t
             /* The exact convex sum is in range. Crossing an integer boundary
              * by one is only possible when both terms round a half away from
              * zero at the limit. Resolve the second tie the other way. */
-            if (p+q > MAX_PAIR_SUM) --q;
-            else if (p+q < MIN_PAIR_SUM) ++q;
+            q = rounded_matrix_q(p,q);
         }
         dest[i] = (int16_t)p;
         dest[i+1] = (int16_t)q;
@@ -120,6 +126,42 @@ static void materialize_matrix(const uint8_t *src, const int16_t *base, uint16_t
         if (hi < domain[c][1]) domain[c][1] = (uint16_t)hi;
     }
 }
+
+#ifdef A9CLUT_PHOTO_TASKS
+int a9clut_mix_photo_matrix(const int16_t *factory, unsigned terms, const int16_t author[288],
+                            const uint16_t d[3], unsigned group, uint16_t strength,
+                            const int16_t observed[27], int16_t out[27]) {
+    if (!factory || (terms!=288 && terms!=18) || !author || !d || !observed || !out || group>=16 ||
+        strength<10 || strength>100 || strength%10) return 0;
+    int16_t result[27];
+    for (unsigned endpoint=0; endpoint<3; ++endpoint) {
+        for (unsigned g=0; g<16; ++g) {
+            for (unsigned row=0; row<3; ++row) {
+                unsigned i=(16*endpoint+g)*6+2*row;
+                unsigned fi=terms==288 ? i : endpoint*6+2*row;
+                int32_t p=factory[fi], q=factory[fi+1];
+                if (!matrix_pair_valid(p,q)) return 0;
+                /* Each row has two off-diagonals, in ascending column order. */
+                unsigned j=endpoint*9+row*3;
+                unsigned c1=(row==0), c2=1+(row!=2);
+                if (g==group && (observed[j+c1]!=-p || observed[j+c2]!=-q ||
+                    observed[j+row]!=(int32_t)d[row]+p+q)) return 0;
+                p=blend_i16((int16_t)p,author[i],strength);
+                q=rounded_matrix_q(p,blend_i16((int16_t)q,author[i+1],strength));
+                int32_t diag=(int32_t)d[row]+p+q;
+                /* The same diagonal must represent the entire mixed family. */
+                if (diag<INT16_MIN || diag>INT16_MAX) return 0;
+                if (g==group) {
+                    result[j+c1]=(int16_t)-p; result[j+c2]=(int16_t)-q;
+                    result[j+row]=(int16_t)diag;
+                }
+            }
+        }
+    }
+    cache_copy(out,result,sizeof(result));
+    return 1;
+}
+#endif
 
 int a9clut_expand_matrix(const a9clut_bank_payload *bp, uint32_t live, uint32_t group,
                          const uint16_t d[3], int16_t out[27]) {

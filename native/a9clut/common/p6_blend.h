@@ -85,6 +85,10 @@ int a9clut_mix_photo_gamma_record(uint8_t *out, const uint8_t *factory,
 #ifdef A9CLUT_PHOTO_TASKS
 int a9clut_mix_photo_cc1(int16_t out[24], const int16_t factory[24],
                          const int16_t authored[24], uint16_t strength);
+/* author is the validated, immutable endpoint of a published bank. */
+int a9clut_mix_photo_matrix(const int16_t *factory, unsigned terms, const int16_t author[288],
+                            const uint16_t d[3], unsigned group, uint16_t strength,
+                            const int16_t observed[27], int16_t out[27]);
 #endif
 
 /* Expand all three endpoints only if the frame's actual diagonal is valid

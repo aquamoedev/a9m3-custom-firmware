@@ -360,6 +360,17 @@ int a9photo_develop_observed_cc1(const a9photo_book *b, const uint32_t *a,
     return 1;
 }
 
+int a9photo_develop_observed_matrix(const a9photo_book *b, const uint32_t *a,
+        uint32_t group, const a9photo_matrix_input *in, int16_t out[27]) {
+    uint32_t t=held_develop_ticket(b,a);
+    if (!t || !in || in->family>255u || in->terms!=(in->family<0x20u ? 288u : 18u)) return 0;
+    const a9clut_bank_payload *bp=endpoint(b,t);
+    if (!bp || (!bp->deferred_strength && bp->strength!=100u)) return 0;
+    const uint16_t *diagonal=(const uint16_t *)(uintptr_t)(a[1]+0x1a0u);
+    return a9clut_mix_photo_matrix(in->factory,in->terms,bp->photo_blk13,diagonal,group,
+                                    bp->strength,in->observed,out);
+}
+
 int a9photo_develop_grid(const a9photo_book *b, const uint32_t *a,
                          const int8_t **source) {
     uint32_t t = held_develop_ticket(b,a);

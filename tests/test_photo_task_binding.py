@@ -778,10 +778,12 @@ def main(cp_elf=None):
             assert ref and call('bind_st',ref,task)
             held.append((choice,task,ref))
         assert host.request(ap.REQ_OFF) == 0
-        observation = stock_cc1_observation()
+        observation, matrix_observations = stock_color_observations()
         for choice,task,ref in reversed(held):
             task_selection(ref,task,choice)
             check_observed_cc1(peer,book,task,looks[1]['photo'][:48],choice.strength,observation)
+            for matrix_observation in matrix_observations:
+                check_observed_matrix(peer,book,task,looks[1]['photo'][48:624],choice.strength,matrix_observation)
             if choice.strength not in (30,80):
                 pool.release_native(task,registered=True)
                 continue
@@ -815,7 +817,7 @@ def main(cp_elf=None):
           'Off, missing, non-ST and mismatched identities never use the active look')
 
 
-def stock_cc1_observation():
+def stock_color_observations():
     import factory_still_color_base as factory
     template = factory.TEMPLATE.read_bytes()
     assert hashlib.sha256(template).hexdigest() == factory.CN2_SHA256
@@ -831,7 +833,67 @@ def stock_cc1_observation():
     assert all((row+2*i,2) in stock.reads for i in range(24))
     raw = bytes(stock.vm.mem_read(row,48))
     expanded = bytes(stock.vm.mem_read(addr,48))
-    return raw,expanded
+    diagonal=(1024,1536,2048)
+    stock.write(stock.word(stock.a+4)+0x1a0,struct.pack('<3H',*diagonal))
+    return (raw,expanded),[observe_matrix(stock,factory,diagonal,mode) for mode in (0,0x23)]
+
+
+def observe_matrix(stock, factory, diagonal, mode):
+    matrices=[]
+    for group in range(16):
+        stock.matrix_entry(group)
+        addr=stock.reg('r0')
+        stock.regs(lr=factory.STOP|1,r3=mode)
+        stock.run(0x7ab662,0x7ab6cc)
+        actual,resolved,*d=struct.unpack('<5I',stock.vm.mem_read(stock.reg('sp'),20))
+        assert actual==group and tuple(d)==diagonal
+        stock.reads.clear()
+        stock.run(0x7ab6cc,factory.STOP)
+        reads={a for a,n in stock.reads if n==2}
+        if group==0:
+            family=min(reads)
+            family_id=resolved
+            assert (resolved,family)=={0:(0,0x01832a30),0x23:(0x23,0x01838ac0)}[mode]
+        assert family_id==resolved
+        groups=16 if resolved<32 else 1
+        assert reads=={family+2*((e*groups+group%groups)*6+i) for e in range(3) for i in range(6)}
+        matrices.append(bytes(stock.vm.mem_read(addr,54)))
+    return bytes(stock.vm.mem_read(family,groups*36)),matrices,diagonal,family_id
+
+
+def check_observed_matrix(peer, book, task, authored, strength, observation):
+    family, observed, diagonal, family_id = observation
+    terms=len(family)//2
+    src=struct.unpack(f'<{terms}h',family)
+    if terms==18:
+        src=tuple(v for k in range(3) for group in range(16) for v in src[k*6:k*6+6])
+    authored = struct.unpack('<288h',authored)
+    nums = [p*(100-strength)+q*strength for p,q in zip(src,authored,strict=True)]
+    mixed = [(1 if n>=0 else -1)*((abs(n)+50)//100) for n in nums]
+    a,e,arg,out=(book+n for n in (0x5400,0x5700,0x5750,0x5780))
+    m=peer.mu
+    f=peer.SCRATCH+0x20000-len(family)  # an overread would cross the mapped region
+    m.mem_write(a,struct.pack('<II',0,task+DESC))
+    m.mem_write(task+DESC+0x1a0,struct.pack('<3H',*diagonal))
+    m.mem_write(f,family)
+    m.mem_write(arg,struct.pack('<4I',f,e,family_id,terms))
+    def apply(group):
+        return peer.call(peer.syms['a9photo_develop_observed_matrix'],book,a,group,arg,stack_words=(out,))
+    guard=b'\xa5'*58
+    for group in range(16):
+        m.mem_write(e,observed[group])
+        m.mem_write(out-2,guard)
+        assert apply(group)
+        rows=[mixed[(16*k+group)*6:(16*k+group+1)*6] for k in range(3)]
+        wanted=sum((list(ap.m1.native_codec.expand_matrix(row,diagonal)) for row in rows),[])
+        assert bytes(m.mem_read(out-2,58))==guard[:2]+struct.pack('<27h',*wanted)+guard[-2:]
+    m.mem_write(out-2,guard)
+    m.mem_write(e+52,bytes([observed[-1][52]^1]))
+    assert not apply(15) and bytes(m.mem_read(out-2,58))==guard
+    m.mem_write(e,observed[-1])
+    m.mem_write(arg+12,struct.pack('<I',18 if terms==288 else 288))
+    assert not apply(15) and bytes(m.mem_read(out-2,58))==guard
+    print(f'[PASS] Held photo {strength}%: native family {family_id} ({terms} terms), 432 matrix values match')
 
 
 def check_observed_cc1(peer, book, task, author, strength, observation):
