@@ -50,3 +50,28 @@ const a9evf_endpoint_group *a9evf_matrix_take(a9evf_matrix_family *f, uintptr_t 
     f->ticket=0;
     return same_inputs(f,b) && a9clut_cp_live_ticket()==t ? f->groups : 0;
 }
+
+int a9evf_matrix_pass_begin(a9evf_matrix_pass *p, uintptr_t b) {
+    if (!p || p->state || !a9evf_matrix_prepare(&p->family,b) ||
+        !a9evf_matrix_take(&p->family,b)) return 0;
+    p->state=1;
+    p->next_group=0;
+    return 1;
+}
+
+const int16_t *a9evf_matrix_pass_read(a9evf_matrix_pass *p, uintptr_t b, unsigned g) {
+    if (!p || p->state!=1) return 0;
+    if (g>=16 || g!=p->next_group || !same_inputs(&p->family,b)) {
+        p->state=2;
+        return 0;
+    }
+    p->next_group++;
+    return p->family.groups[g];
+}
+
+int a9evf_matrix_pass_finish(a9evf_matrix_pass *p, uintptr_t b) {
+    if (!p || !p->state) return 0;
+    int ok=p->state==1 && p->next_group==16 && same_inputs(&p->family,b);
+    p->state=0;
+    return ok;
+}

@@ -22,4 +22,15 @@ typedef struct {
  * The caller keeps native weighting, corrections, overrides and slot flip. */
 int a9evf_matrix_prepare(a9evf_matrix_family *f, uintptr_t block);
 const a9evf_endpoint_group *a9evf_matrix_take(a9evf_matrix_family *f, uintptr_t block);
+
+/* Zero-initialize one pass per private output slot. The native builder
+ * writes only to unpublished storage. The owner must discard that output
+ * on failed finish; finish alone does not publish a hardware slot. */
+typedef struct {
+    a9evf_matrix_family family;
+    uint32_t state, next_group;
+} a9evf_matrix_pass;
+int a9evf_matrix_pass_begin(a9evf_matrix_pass *p, uintptr_t block);
+const int16_t *a9evf_matrix_pass_read(a9evf_matrix_pass *p, uintptr_t block, unsigned group);
+int a9evf_matrix_pass_finish(a9evf_matrix_pass *p, uintptr_t block);
 #endif

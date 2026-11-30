@@ -26,7 +26,7 @@ def attach_probe(peer, tmp):
     layout.write_text('ENTRY(a9evf_matrix_prepare)\n' +
         '\n'.join(f'{name} = {peer.syms[name]:#x};' for name in refs) +
         f'\nSECTIONS {{ .text {code:#x} : {{ KEEP(*(.text.a9evf_matrix_prepare)) KEEP(*(.text.a9evf_matrix_take)) '
-        '*(.text*) *(.rodata*) } /DISCARD/ : { *(.ARM.exidx*) *(.ARM.extab*) } }', encoding='ascii')
+        'KEEP(*(.text.a9evf_matrix_pass_*)) *(.text*) *(.rodata*) } /DISCARD/ : { *(.ARM.exidx*) *(.ARM.extab*) } }', encoding='ascii')
     objects = []
     for src in (cp.CP_DIR/'evf_matrix_family.c', cp.COMMON/'p6_blend.c'):
         obj = tmp/(src.stem+'.o')
@@ -47,10 +47,10 @@ def attach_probe(peer, tmp):
     return syms
 
 
-def main(folder):
+def main(folder, slot_output=False):
     cc, aa = component_modules(folder)
     files = {str(i)+'.json': (ROOT/'build/a7m4-public-looks'/f'filters_fuji_{n}.json').read_bytes()
-             for i,n in enumerate(('reala-ace','velvia'))}
+             for i,n in enumerate(('acros' if slot_output else 'reala-ace','velvia'))}
     recipes = [look_v2.parse(raw)['parameters']['live']['matrices']['values'] for raw in files.values()]
     peer = cp.CpUnicornHarness(*cc,synthetic_gamma=False)
     host = APWithCP(*aa,0x10000000,files)
@@ -70,7 +70,7 @@ def main(folder):
     frame, other = 0x4310000, 0x4311000
     for addr,size in ((index,1),(block,0x200),(frame,0x2000)):
         map_range(mu,addr,size)
-    diag = (1024,1536,2048)
+    diag = (1024,1024,1024) if slot_output else (1024,1536,2048)
     mu.mem_write(index,b'\0')
     mu.mem_write(block+0x25,b'\0')
     mu.mem_write(block+0x1a0,pack('<3H',*diag))
@@ -103,6 +103,61 @@ def main(folder):
             return peer.call(syms['a9evf_matrix_prepare'],f,block)
         def take(f):
             return peer.call(syms['a9evf_matrix_take'],f,block)
+        if slot_output:
+            from audit_evf_matrix_slot import Slot
+            from factory_evf_matrix_codec import Matrix, STOCK, oracle
+            slot_vm, corr=Slot(),Matrix(STOCK)
+            stock=slot_vm.build_slot()
+            def reference(groups):
+                out=bytearray()
+                for g in range(16):
+                    ends=[unpack_from('<9h',groups,g*54+18*e) for e in range(3)]
+                    m=oracle(ends,(103,64,75,117,154))
+                    out.extend(pack('<9h',*corr.row_correction(m,True)))
+                return bytes(out)
+            def begin(f): return peer.call(syms['a9evf_matrix_pass_begin'],f,block)
+            def read(f,g): return peer.call(syms['a9evf_matrix_pass_read'],f,block,g)
+            def finish(f): return peer.call(syms['a9evf_matrix_pass_finish'],f,block)
+            def group(f,g):
+                ptr=read(f,g)
+                assert ptr
+                return bytes(mu.mem_read(ptr,54))
+            for strength in range(10,101,10):
+                select(0,strength)
+                assert begin(frame) and not begin(frame)
+                actual=slot_vm.build_slot(lambda g:group(frame,g))
+                assert finish(frame)
+                assert actual==reference(expected(0,strength)) and actual!=stock,strength
+            def during(g):
+                if g==8:
+                    select(1,100)
+                    assert begin(other)
+                return group(frame,g)
+            assert begin(frame) and slot_vm.build_slot(during)==actual and finish(frame)
+            def turn_off(g):
+                if g==8:
+                    assert host.request(ap.REQ_OFF)==0 and not rx.receive(tx.send_style())
+                return group(other,g)
+            newer=slot_vm.build_slot(turn_off)
+            assert finish(other) and newer==reference(expected(1,100)) and newer!=actual
+            assert not begin(frame) and slot_vm.build_slot()==stock
+            select(1,100)
+            unit=pack('<9h',1024,0,0,0,1024,0,0,0,1024)*16
+            for flag in ('first_override','last_override'):
+                assert begin(frame)
+                assert slot_vm.build_slot(lambda g:group(frame,g),**{flag:True})==unit and finish(frame)
+            assert begin(frame) and read(frame,0) and not read(frame,2) and not finish(frame)
+            assert begin(frame) and read(frame,0)
+            mu.mem_write(block+0x1a0,pack('<H',1025))
+            assert not read(frame,1)
+            mu.mem_write(block+0x1a0,pack('<H',1024))
+            assert not read(frame,1) and not finish(frame)
+            assert begin(frame) and not finish(frame)
+            assert begin(frame) and slot_vm.build_slot(lambda g:group(frame,g))==newer
+            mu.mem_write(index,b'\1')
+            assert not finish(frame) and not finish(frame)
+            print('Native 16-group slot: ACROS at all ten strengths, Velvia, interleaved selection and Off; both factory identity overrides/metadata preserved.')
+            return
         for strength in range(10,101,10):
             select(0,strength)
             assert prepare(frame)
@@ -137,4 +192,4 @@ def main(folder):
 
 
 if __name__=='__main__':
-    main(Path(sys.argv[1]))
+    main(Path(sys.argv[1]),'--slot' in sys.argv[2:])
