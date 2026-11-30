@@ -20,6 +20,22 @@ int a9photo_lane_init(a9photo_lane *s,uint32_t epoch) {
     s->state=PHOTO_IDLE;
     return 1;
 }
+void a9photo_lane_retire(a9photo_lane *s) {
+    if (!s || !s->held.id.epoch) return;
+    switch (s->state) {
+    case PHOTO_RUNNING: s->state=PHOTO_DRAIN_RUNNING; break;
+    case PHOTO_FALLBACK: s->state=PHOTO_DRAIN_FALLBACK; break;
+    case PHOTO_DRAIN_RUNNING: case PHOTO_DRAIN_FALLBACK: break;
+    default: s->state=PHOTO_RETIRED; break;
+    }
+}
+int a9photo_lane_reopen(a9photo_lane *s,uint32_t epoch) {
+    if (!s || s->state!=PHOTO_RETIRED || epoch<=s->held.id.epoch) return 0;
+    s->held.id=(a9photo_id){epoch,0};
+    s->parts=0;
+    s->state=PHOTO_IDLE;
+    return 1;
+}
 static const uint16_t scalar[8]={0x1d4,0x1e0,0x1ec,0x6e4,0x6f0,0x6fc,0x708,0x714};
 const a9photo_delivery *a9photo_tx_stage(a9photo_lane *s,const a9photo_settings_job *j,
                                          const uint8_t *native,size_t size) {
@@ -61,7 +77,7 @@ size_t a9photo_tx_piece(const a9photo_lane *s,uint32_t i,a9photo_piece *p) {
     return offsetof(a9photo_piece,payload)+n;
 }
 int a9photo_rx_piece(a9photo_lane *s,const a9photo_piece *p,size_t size) {
-    if (!s || !p || ((uintptr_t)p&3u) || size<offsetof(a9photo_piece,payload)) return 0;
+    if (!s || s->state>=PHOTO_RETIRED || !p || ((uintptr_t)p&3u) || size<offsetof(a9photo_piece,payload)) return 0;
     uint32_t n=part_len(p->index);
     if (!n || size!=offsetof(a9photo_piece,payload)+n || p->crc!=piece_crc(p,n)) return 0;
     if (!exact(s,p->id.epoch,p->id.serial)) {
@@ -97,6 +113,7 @@ const a9photo_settings_job *a9photo_rx_start(a9photo_lane *s,uint32_t e,uint32_t
     return &s->held.job;
 }
 int a9photo_rx_cancel(a9photo_lane *s,uint32_t e,uint32_t i) {
+    if (!s || s->state>=PHOTO_RETIRED) return 0;
     if (!exact(s,e,i)) {
         if (!next(s,e,i)) return 0;
         s->held.id.serial=i;
@@ -106,7 +123,9 @@ int a9photo_rx_cancel(a9photo_lane *s,uint32_t e,uint32_t i) {
     return 1;
 }
 int a9photo_rx_finish(a9photo_lane *s,uint32_t e,uint32_t i,int success) {
-    if (!exact(s,e,i) || s->state!=PHOTO_RUNNING) return 0;
+    if (!exact(s,e,i)) return 0;
+    if (s->state==PHOTO_DRAIN_RUNNING) { s->state=PHOTO_RETIRED; return 1; }
+    if (s->state!=PHOTO_RUNNING) return 0;
     s->state=success ? PHOTO_DONE : PHOTO_UNKNOWN;
     return 1;
 }
@@ -135,7 +154,9 @@ int a9photo_tx_receipt(a9photo_lane *s,const a9photo_receipt *r,uint8_t *fallbac
     }
 }
 int a9photo_tx_finish_fallback(a9photo_lane *s,uint32_t e,uint32_t i,int success) {
-    if (!exact(s,e,i) || s->state!=PHOTO_FALLBACK) return 0;
+    if (!exact(s,e,i)) return 0;
+    if (s->state==PHOTO_DRAIN_FALLBACK) { s->state=PHOTO_RETIRED; return 1; }
+    if (s->state!=PHOTO_FALLBACK) return 0;
     s->state=success ? PHOTO_IDLE : PHOTO_UNKNOWN;
     return 1;
 }

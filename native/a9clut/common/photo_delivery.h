@@ -19,7 +19,8 @@ _Static_assert(sizeof(a9photo_delivery)==2744 && offsetof(a9photo_delivery,crc)=
                "photo delivery layout");
 
 enum a9photo_state { PHOTO_IDLE, PHOTO_PENDING, PHOTO_READY, PHOTO_RUNNING,
-    PHOTO_DONE, PHOTO_CANCELED, PHOTO_UNKNOWN, PHOTO_FALLBACK, PHOTO_COLLECTING };
+    PHOTO_DONE, PHOTO_CANCELED, PHOTO_UNKNOWN, PHOTO_FALLBACK, PHOTO_COLLECTING,
+    PHOTO_RETIRED, PHOTO_DRAIN_RUNNING, PHOTO_DRAIN_FALLBACK };
 enum a9photo_action { PHOTO_NO_ACTION, PHOTO_COMPLETE, PHOTO_RUN_FALLBACK, PHOTO_STOP };
 typedef struct { a9photo_delivery held; uint32_t state, parts; uint8_t original[8]; } a9photo_lane;
 
@@ -37,6 +38,12 @@ _Static_assert(sizeof(a9photo_piece)<=1024 &&
     "fixed photo piece budget");
 
 int a9photo_lane_init(a9photo_lane *lane, uint32_t epoch);
+/* Local disconnect is never a cancellation receipt. Borrowers must return
+ * before storage can be recycled. Reopening needs a paired, externally
+ * fresh epoch; a monotonic check on surviving RAM cannot prove freshness
+ * after a cold restart. No protocol messages are sent by these calls. */
+void a9photo_lane_retire(a9photo_lane *lane);
+int a9photo_lane_reopen(a9photo_lane *lane,uint32_t epoch);
 const a9photo_delivery *a9photo_tx_stage(a9photo_lane *tx, const a9photo_settings_job *job,
                                          const uint8_t *native,size_t size);
 size_t a9photo_tx_piece(const a9photo_lane *tx,uint32_t index,a9photo_piece *out);

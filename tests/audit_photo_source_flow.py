@@ -119,7 +119,7 @@ def attach_tasks(p,tmp,delivery=False):
     entries=['a9photo_'+s for s in ('ordinary_creation_begin','ordinary_source_observed',
         'ordinary_snapshot_observed','ordinary_image_acquired','bind_st','read_selection','before_final_return',
         'pqd_sources','ordinary_snapshot_invalidated')]+['a9photo_cp_resolve_job']
-    delivery_entries=['a9photo_'+s for s in ('lane_init','rx_piece','rx_start','rx_finish','rx_cancel','rx_receipt')]
+    delivery_entries=['a9photo_'+s for s in ('lane_init','lane_retire','lane_reopen','rx_piece','rx_start','rx_finish','rx_cancel','rx_receipt')]
     if delivery: entries+=delivery_entries
     layout=tmp/'tasks.ld'
     addr=0x04300000
@@ -149,7 +149,7 @@ def attach_ap_job(host,tmp,delivery=False):
     name='a9photo_ap_project_job'
     addr=host.bias+0x09600000
     layout=tmp/'apjob.ld'
-    exports=['a9photo_'+s for s in ('lane_init','tx_stage','tx_piece','tx_receipt','tx_finish_fallback')] if delivery else []
+    exports=['a9photo_'+s for s in ('lane_init','lane_retire','lane_reopen','tx_stage','tx_piece','tx_receipt','tx_finish_fallback')] if delivery else []
     layout.write_text(f'ENTRY({name})\nEXTERN({name} '+ ' '.join(exports)+')\na9clut_apply_still_send = '+
         f'{host.bias+host.syms["a9clut_apply_still_send"]:#x};\n'+
         f'SECTIONS {{ .text {addr:#x} : {{ KEEP(*(.text*)) *(.rodata*) }} }}',encoding='ascii')

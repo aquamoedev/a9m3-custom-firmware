@@ -8,7 +8,7 @@ import zlib
 def check(h,p,trace,a,b,off,native):
     epoch=0x31a59e
     h.mu.mem_map(0x48000000,0x4000)
-    p.mu.mem_map(0x48000000,0x4000)
+    p.mu.mem_map(0x48000000,0x5000)
     # The two addresses name independent RAM in different processors.
     tx=rx=0x48000000
     src=wire=tx+0x1000
@@ -123,3 +123,55 @@ def check(h,p,trace,a,b,off,native):
         None,trace.resolve(a)[1],trace.resolve(a)[1],trace.resolve(b)[1],None,None]
     print('6 native settings executions for 6 calls: dropped/corrupt replies, two canceled '
           'deliveries, identical intentional repeats, uncertain completion and old session distinguished.')
+    # Leave the ambiguous session without granting a fallback. Keep live
+    # borrowed bytes until their owner returns, even across two disconnects.
+    for endpoint,lane in ((ap,tx),(cp,rx)):
+        endpoint('lane_retire',lane)
+        assert not endpoint('lane_reopen',lane,epoch)
+        assert endpoint('lane_reopen',lane,epoch+1)
+    old=stage(off)
+    assert all(offer(piece) for piece in old)
+    ptr=cp('rx_start',rx,epoch+1,1)
+    assert ptr
+    for _ in range(2):
+        cp('lane_retire',rx)
+        assert not cp('lane_reopen',rx,epoch+2)
+        assert not offer(old[0]) and not cp('rx_cancel',rx,epoch+1,1)
+        assert not cp('rx_receipt',rx,ack)
+    ap('lane_retire',tx)
+    assert not ap('tx_piece',tx,0,ack)
+    assert bytes(p.mu.mem_read(ptr,len(off)))==off
+    assert not cp('rx_finish',rx,epoch+2,1,1)
+    assert cp('rx_finish',rx,epoch+1,1,1) and not cp('rx_receipt',rx,ack)
+    for endpoint,lane in ((ap,tx),(cp,rx)):
+        assert endpoint('lane_reopen',lane,epoch+2)
+    new=stage(a)
+    assert offer(new[1]) and not offer(old[0])
+    assert not cp('rx_finish',rx,epoch+1,1,1)
+    assert cp('rx_cancel',rx,epoch+2,1)
+    withdrawn=receipt()
+    assert response(withdrawn)==2
+    for _ in range(2):
+        ap('lane_retire',tx)
+        assert not ap('lane_reopen',tx,epoch+3) and not response(withdrawn)
+    assert not ap('tx_finish_fallback',tx,epoch+1,1,0)
+    assert ap('tx_finish_fallback',tx,epoch+2,1,0)
+    assert ap('lane_reopen',tx,epoch+3) and not response(withdrawn)
+
+    # Actual CP color boot entry clears its banks. Fresh lane storage is a
+    # fixture assumption, not a claim about the stock OS queue across reset.
+    assert trace.resolve(a)[0]==1
+    p.call(p.syms['a9clut_cp_boot_init'])
+    assert trace.resolve(a)[0]!=1 and trace.resolve(off)==(0,None)
+    rx=0x48004000
+    assert not offer(old[0])  # initially disabled
+    assert cp('lane_init',rx,epoch+1)
+    assert all(offer(piece) for piece in old)
+    ptr=cp('rx_start',rx,epoch+1,1)
+    assert ptr and bytes(p.mu.mem_read(ptr,len(off)))==off
+    assert cp('rx_finish',rx,epoch+1,1,1)
+    cp('lane_retire',rx)
+    assert cp('lane_reopen',rx,epoch+3)
+    assert not any(offer(piece) for piece in old)
+    print('Reset replay: reused epoch admitted the old Off job; fresh epoch rejected it. '
+          'Disconnect granted no fallback or completion; both borrowers drained before reuse.')
