@@ -1,6 +1,7 @@
 """Cross-build the offline codec, then run both halves in separate processor VMs.
-Python supplies a directory and epoch, but never writes any transmitted tag or
-cleanses the CP output. The reference encoder is only an oracle for comparison.
+The fixture supplies directory storage, epoch and scheduling, not the identity
+for each received packet. The reference encoder is only a comparison oracle.
+--tasks follows the restored bytes into an offline task/Gamma replay.
 """
 import argparse
 from tempfile import TemporaryDirectory
@@ -48,7 +49,48 @@ def attach(h,tmp,thumb,*,directory=False):
     return invoke
 
 
-def run(folder,tmp):
+def task_handoff(tmp,p,sender,resolve,tagged,ids):
+    # No 2728-byte side channel and no test-provided per-task identity. Only
+    # the CP directory's output accompanies the restored original batch.
+    from audit_photo_source_flow import attach_tasks, SourceFlow, TaskHandoff, CapturePoolReplay
+    from test_photo_task_binding import FactoryWork, check_gamma_work
+    import json, struct
+    attach_tasks(p,tmp)
+    model=TaskHandoff(); flow=SourceFlow(model,sender.native,p)
+    base=0x12345000; pool=CapturePoolReplay(p,p.SCRATCH+0x10000,base)
+    pool.activate(base,4)
+    def stage(wire):
+        rc,batch,identity=resolve(wire)
+        if rc not in (0,1):
+            # Do not forward an unknown tagged object to the factory receiver.
+            flow.source_call('begin');flow.source_call('end',0);return False
+        flow.stage(identity if rc==1 else None,batch)
+        return True
+    assert stage(tagged[0][1]);model.publish(23); first=flow.capture(pool)
+    assert stage(tagged[1][1]); inherited=flow.capture(pool)
+    model.mode_copy(0,0);second=flow.capture(pool)
+    assert len({t for t,_ in (first,inherited,second)})==3 and all(k for _,k in (first,inherited,second))
+    # Off for a new task must not revoke the older tasks' frozen tables.
+    assert stage(tagged[0][0]);model.mode_copy(0,0)
+    task,ticket=flow.capture(pool);assert not ticket;pool.release_native(task,registered=False)
+    out=pool.book+0x1100; work=FactoryWork()
+    for (task,ticket),idx in ((second,1),(inherited,0),(first,0)):
+        assert pool.call('read_selection',ticket,task,out) and bytes(p.mu.mem_read(out,72))==ids[idx]
+        assert pool.call('pqd_sources',ticket,task+0x20,out)
+        ptrs=struct.unpack('<7I',p.mu.mem_read(out,28))
+        name=('acros','velvia')[idx]
+        recipe=json.loads((ap.ROOT/'build/a7m4-public-looks'/f'filters_fuji_{name}.json').read_bytes())
+        check_gamma_work(work,p,ptrs,ap.m1.look_v2.compile_native(recipe))
+        pool.release_native(task,registered=True)
+    damaged=bytearray(tagged[1][1]);damaged[-1]^=1
+    assert stage(tagged[0][1]) and flow.current==ids[0]
+    assert not stage(damaged) and flow.current is None
+    model.mode_copy(0,0);task,ticket=flow.capture(pool);assert not ticket
+    pool.release_native(task,registered=False)
+    print('PASS restored batches -> snapshot -> 3 tasks: Velvia/ACROS/ACROS in reverse, 7 photo Gamma columns each, native Off and invalid input get no ticket.')
+
+
+def run(folder,tmp,*,tasks=False):
     s=Scenario(*component_modules(folder));h,p=s.ap,s.cp
     encode=attach(h,tmp,False);restore=attach(p,tmp,True,directory=True)
     directory=0x4a00000; staging=directory+0x3000; out=staging+0xb00
@@ -92,6 +134,7 @@ def run(folder,tmp):
         assert encode(w,epoch,ids[i])==(-1,w)
         assert encode(b,0,ids[i])==(-1,b)
         assert encode(b,epoch,None)==restore(b,epoch,None)==(0,b)
+    if tasks: task_handoff(tmp,p,sender,resolve,tagged,ids)
     assert dc('open',directory,epoch)==0 and dc('open',directory,epoch+1)==1
     assert resolve(tagged[0][1])==(0xffffffff,tagged[0][1],b'\xfe'*72)
     # Even a valid wire for the new epoch has no corresponding publication yet.
@@ -102,4 +145,6 @@ def run(folder,tmp):
 
 if __name__=='__main__':
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('folder',type=Path)
-    with TemporaryDirectory() as d:run(parser.parse_args().folder,Path(d))
+    parser.add_argument('--tasks',action='store_true',help='carry restored batch through the snapshot and photo-task Gamma replay')
+    args=parser.parse_args()
+    with TemporaryDirectory() as d:run(args.folder,Path(d),tasks=args.tasks)
