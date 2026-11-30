@@ -1,0 +1,18 @@
+{
+  "target": "ILCE-9M3 4.00",
+  "kind": "paired existing experimental partition images",
+  "reported_failing_pair": "6483264",
+  "observations_on_reported_pair": ["No visible preview change on cursor move", "Cannot save a photo after selecting a look", "Cannot open playback"],
+  "candidate_changes": {"11fda13": "Release the native imaging send lock before waiting for the look reply", "157321c": "Use the final native dial cursor for preview", "eb18106": "Avoid a second look operation on leaving a successful selection save"},
+  "cp_build_id_expected_by_ap": "1497a08ff468cbb82d5620f0b1e1180e",
+  "cpapp_sha256_in_source_manifests": "547519c7897e37b5bb2ca5434970e03dfc34ea4e6634fe2cbcadfc83f1ebb3c3",
+  "images": [
+    {"partition": "nflasha15", "source_commit": "75369fb7f57415403b27eb07a024638860e70515", "file": "nflasha15_photo_look.bin", "bytes": 847249408, "sha256": "e73c0ca8da61d4046f4c0a0739b20e551de3d10d0fc1d88440b4a01619666abd"},
+    {"partition": "nflasha8", "source_commit": "4b8069e7f1934b589df909f0a78e6815cd274e13", "file": "nflasha8_cp_staging.bin", "bytes": 67108864, "sha256": "5d0e64b411cb38bfd6a09bc0e5b7059fd8931ee0ba0732fddf73e70d1cb3caaf", "role": "FAT staging; does not establish the running CP identity"}
+  ],
+  "camera_tested": false,
+  "save_and_playback_recovery_verified": false,
+  "ordinary_evf_full_lut_verified": false,
+  "main_jpeg_full_lut_verified": false,
+  "lens_unlock": false
+}
