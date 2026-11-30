@@ -19,7 +19,18 @@ from native_codec import expand_matrix
 
 class Matrix(Replay):
     ranges = ((0x7AA84C, 0x7AA8C4, None), (0x7AA934,0x7AAA46,None),(0x7ABF10, 0x7ABF36, None),
-              (0x7B83EC, 0x7B84C4, None))
+              (0x7B83EC, 0x7B84C4, None), (0x7AAA94,0x7AAD00,None),
+              (0x7AF568,0x7AF572,None))
+
+    def row_correction(self, m, enabled):
+        """One native correction after endpoint mixing, before final overrides."""
+        sp,e,h,b=STACK-0x400,TASK+0x800,TASK+0x900,TASK+0xa00
+        self.put(e,h,b)
+        self.vm.mem_write(h+0x34,bytes([int(enabled)]))
+        self.vm.mem_write(b+3,b'\1')
+        self.vm.mem_write(sp+0x248,pack('<9h',*m))
+        self.run(0x7AAA94,0x7AAD00,sp=sp,r6=e,r9=0xffff8000,count=4096)
+        return unpack('<9h',self.vm.mem_read(sp+0x248,18))
 
     def mix(self, ends, weights):
         sp = STACK - 0x400
