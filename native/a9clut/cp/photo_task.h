@@ -1,7 +1,13 @@
 #ifndef A9CLUT_PHOTO_TASK_H
 #define A9CLUT_PHOTO_TASK_H
 #include "cp_engine.h"
+#include "photo_settings_job.h"
 #include <stddef.h>
+
+/* Read-only whole-job resolution within a single power session. Result 1
+ * fills out; 0 (native) and -1 (invalid) leave out untouched. The receiver
+ * must discard prior current-settings attribution on either result. */
+int a9photo_cp_resolve_job(const a9photo_settings_job *job, size_t n, a9clut_cp_selection *out);
 
 /* ImageParam_Capture and Share draw from one dynamic pool. A ticket denotes
  * one occupation in this CP session, not an exposure or the task's sequence. */

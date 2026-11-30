@@ -50,7 +50,7 @@ class OrdinarySend:
     def run(self,effective,*,selector=0,base=0,mode=0,flag=0,idx=0,invalid=False,
             apply=True,ordinary=True,other_object=False,damage=None,during=None,locked=False,
             receive=True,sequence=0x57210395,source_gate=0,outer=None,carrier=None,space=0,hlg=1,
-            native_values=None, capture_applied=False):
+            native_values=None, capture_applied=False, job_projector=None):
         h,mu=self.h,self.h.mu
         source,status,batch=h.scratch+0x18000,h.scratch+0x19000,h.scratch+0x1a000
         settings=bytearray(0xd88)
@@ -101,6 +101,19 @@ class OrdinarySend:
         mu.reg_write(SP,caller_sp)
         output=h.scratch+0x6400
         guard=b'\xa5'*88
+        if job_projector:
+            assert not capture_applied
+            wrapper,job_addr,job_size=job_projector
+            mu.mem_write(job_addr-4,b'\xa5'*(job_size+8))
+            used=[]
+            def enter_wrapper(m,*_):
+                if used: return  # the wrapper invokes the original projector once
+                used.append(True)
+                assert m.reg_read(X[7])==0 and m.reg_read(X[6])==body_source
+                m.reg_write(X[7],job_addr)
+                m.reg_write(PC,wrapper)
+            project=h.bias+h.syms['a9clut_apply_still_send']
+            capture=mu.hook_add(ap.uc.UC_HOOK_CODE,enter_wrapper,begin=project,end=project)
         if capture_applied:
             mu.mem_write(output-4,guard)
             project=h.bias+h.syms['a9clut_apply_still_send']
@@ -111,10 +124,14 @@ class OrdinarySend:
                 m.reg_write(X[7],output)
             capture=mu.hook_add(ap.uc.UC_HOOK_CODE,borrow_output,begin=project,end=project)
         h.observe_native_still_send=True
-        try: mu.emu_start(h.bias+SEND,h.bias+SEND+4,count=6000)
+        try: mu.emu_start(h.bias+SEND,h.bias+SEND+4,count=400000 if job_projector else 6000)
         finally:
             h.observe_native_still_send=False
-            if capture_applied: mu.hook_del(capture)
+            if capture_applied or job_projector: mu.hook_del(capture)
+        if job_projector:
+            buf=bytes(mu.mem_read(job_addr-4,job_size+8))
+            assert used and buf[:4]==buf[-4:]==b'\xa5'*4
+            self.job=buf[4:-4]
         if capture_applied:
             buf=bytes(mu.mem_read(output-4,len(guard)))
             assert buf[:4]==guard[:4] and buf[-4:]==guard[-4:]
