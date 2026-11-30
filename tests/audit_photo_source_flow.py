@@ -28,11 +28,12 @@ from test_still_identity import DEFAULTS, SEQ, APWithCP, ap, cp
 class SourceFlow:
     def __init__(self, native, receiver, peer):
         self.native, self.receiver, self.peer = native, receiver, peer
-        self.snapshot = self.copying = None
+        self.copying = False
         self.source=0x47000000
+        self.destination=self.source+0x300
+        self.copy_frame=self.source+0x400
         peer.mu.mem_map(self.source,0x1000)
         self.writes = set()
-        self.epoch = 0
         mu = native.vm
         for addr, fn in ((BEFORE_COPY,self.begin),(AFTER_COPY,self.end)):
             mu.hook_add(uc.UC_HOOK_CODE,fn,begin=addr,end=addr)
@@ -52,14 +53,18 @@ class SourceFlow:
     def source_call(self,name,*args):
         return self.peer.call(self.peer.syms['a9photo_source_'+name],self.source,*args)
 
-    def sample(self):
+    def sample(self,record):
         out=self.source+0x100
-        serial=self.source_call('sample',out)
+        serial=self.peer.call(self.peer.syms['a9photo_source_sample'],record,out)
         return serial,bytes(self.peer.mu.mem_read(out,72)) if serial else None
 
     @property
     def current(self):
-        return self.sample()[1]
+        return self.sample(self.source)[1]
+
+    @property
+    def snapshot(self):
+        return self.sample(self.destination)[1]
 
     def stage(self,raw,batch):
         self.source_call('begin')
@@ -89,21 +94,25 @@ class SourceFlow:
     def begin(self, mu, *args):
         vals = tuple(mu.reg_read(reg) for reg in (arm.UC_ARM_REG_R0,arm.UC_ARM_REG_R1,arm.UC_ARM_REG_R2))
         assert vals == (PAYLOAD,SOURCE,PAYLOAD_BYTES)
-        self.snapshot = None
-        self.copying = self.sample()
+        assert not self.copying
+        self.peer.call(self.peer.syms['a9photo_copy_begin'],self.copy_frame,self.source,self.destination)
+        self.copying=True
         self.writes.clear()
 
     def write(self, mu, access, address, size, value, data):
-        self.epoch += 1
-        self.snapshot = None
-        if self.copying is not None:
+        if (self.copying and access==uc.UC_MEM_WRITE and
+                0x6750c0<=mu.reg_read(arm.UC_ARM_REG_PC)<0x675178):
+            # This one-thread replay runs the known aligned copy. An external
+            # observer must identify the invocation, not infer it from the offset.
             self.writes.update(range(address-PAYLOAD,address-PAYLOAD+size))
+        else:
+            self.peer.call(self.peer.syms['a9photo_source_begin'],self.destination)
+            self.peer.call(self.peer.syms['a9photo_source_end'],self.destination,0)
 
     def end(self, mu, *args):
-        assert self.copying is not None and self.writes == set(range(PAYLOAD_BYTES))
-        serial,raw = self.copying
-        self.snapshot = raw if self.source_call('unchanged',serial) else None
-        self.copying = None
+        assert self.copying and self.writes == set(range(PAYLOAD_BYTES))
+        self.peer.call(self.peer.syms['a9photo_copy_end'],self.copy_frame,1)
+        self.copying=False
 
     def capture(self,pool,*,refresh=0,inside=None):
         task = pool.take_native()
@@ -113,9 +122,9 @@ class SourceFlow:
             sp,dst,src = (mu.reg_read(r) for r in (arm.UC_ARM_REG_SP,arm.UC_ARM_REG_R0,arm.UC_ARM_REG_R1))
             assert src==PAYLOAD and dst==task+0x20
             snap=native.capture()
-            frame.append((sp+0x88,self.epoch))
+            serial,raw=self.sample(self.destination)
+            frame.append((sp+0x88,serial))
             alloc,site = capture_comparison(sp+0x88,task,pool.word(task+0x5d0c),snap.capture_id)
-            raw=self.snapshot
             look=None
             if raw is not None and snap.state==1:
                 gen,bank,strength,digest,slot,rev,uid=struct.unpack('<QII32sII16s',raw)
@@ -135,7 +144,8 @@ class SourceFlow:
                 finally: native.vm.context_restore(regs)
         self.native.copy_colors(capture_id,refresh,task,before_copy=observe)
         assert len(frame)==1
-        if frame[0][1]!=self.epoch:
+        if frame[0][1] and not self.peer.call(self.peer.syms['a9photo_source_unchanged'],
+                                              self.destination,frame[0][1]):
             outer=frame[0][0]
             assert not pool.creation_event('snapshot_invalidated',outer+8,task)
             assert pool.creation_event('snapshot_invalidated',outer,task)
@@ -149,7 +159,7 @@ def attach_tasks(p,tmp,delivery=False):
     entries=['a9photo_'+s for s in ('ordinary_creation_begin','ordinary_source_observed',
         'ordinary_snapshot_observed','ordinary_image_acquired','bind_st','read_selection','before_final_return',
         'pqd_sources','ordinary_snapshot_invalidated','source_begin','source_end','source_sample',
-        'source_unchanged')]+['a9photo_cp_resolve_job']
+        'source_unchanged','copy_begin','copy_end')]+['a9photo_cp_resolve_job']
     delivery_entries=['a9photo_'+s for s in ('lane_init','lane_retire','lane_reopen','rx_piece','rx_start','rx_finish','rx_cancel','rx_receipt')]
     if delivery: entries+=delivery_entries
     layout=tmp/'tasks.ld'
@@ -298,6 +308,29 @@ def run(folder,tmp,delivery=False):
         pool.release_native(task,registered=False)
         model.mode_copy(0,0)
         assert trace.snapshot==trace.resolve(replacements[-1])[1]
+    # Independent writer of the destination: repeating one already copied
+    # word is invisible to byte comparison and to the set of written bytes.
+    assert trace.deliver(a)
+    touched=[]
+    def overwrite(mu,*_):
+        if touched: return
+        touched.append(True)
+        addr=PAYLOAD+0x10
+        same=bytes(mu.mem_read(addr,4))
+        mu.mem_write(addr,same)  # fixture write: Unicorn emits no native store hook
+        trace.write(mu,None,addr,4,int.from_bytes(same,'little'),None)
+    hook=model.vm.hook_add(uc.UC_HOOK_MEM_WRITE,overwrite,begin=PAYLOAD+0x400,end=PAYLOAD+0x403)
+    try: model.mode_copy(0,0)
+    finally: model.vm.hook_del(hook)
+    assert touched and trace.snapshot is None, 'independent destination write attributed to copy'
+    task,ticket=trace.capture(pool)
+    assert not ticket
+    pool.release_native(task,registered=False)
+    model.mode_copy(0,0)
+    task,ticket=trace.capture(pool)
+    assert ticket and pool.call('read_selection',ticket,task,out)
+    assert bytes(pool.mu.mem_read(out,72))==trace.resolve(a)[1]
+    pool.release_native(task,registered=True)
     print('AP-authored jobs: identical native batches, distinct ACROS/Velvia, Off and other native style; '
           'CP rejected corrupt and inconsistent records. Reverse B/A/A identity and seven photo curves matched.')
 

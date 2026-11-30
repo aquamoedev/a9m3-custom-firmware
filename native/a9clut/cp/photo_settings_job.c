@@ -29,6 +29,20 @@ int a9photo_source_unchanged(const a9photo_settings_source *s,uint32_t sample) {
     return sample && s->known && sample==s->serial;
 }
 
+void a9photo_copy_begin(a9photo_settings_copy *c,const a9photo_settings_source *from,
+                        a9photo_settings_source *to) {
+    a9photo_source_begin(to);
+    c->to=to;
+    c->from=from;
+    c->serial=a9photo_source_sample(from,&c->selected);
+}
+void a9photo_copy_end(a9photo_settings_copy *c,int complete) {
+    if (!c->to) return;
+    int stable=complete && a9photo_source_unchanged(c->from,c->serial);
+    a9photo_source_end(c->to,stable ? &c->selected : NULL);
+    c->to=NULL;
+}
+
 /* Only resolves color identity; does not forward or dispatch native commands.
  * Returns -1 for invalid, 0 for native, 1 for a verified resident endpoint.
  * The caller must clear prior attribution on *both* nonpositive results.

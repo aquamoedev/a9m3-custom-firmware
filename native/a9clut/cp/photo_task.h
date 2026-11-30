@@ -22,6 +22,19 @@ void a9photo_source_end(a9photo_settings_source *s,const a9clut_cp_selection *ve
 uint32_t a9photo_source_sample(const a9photo_settings_source *s,a9clut_cp_selection *out);
 int a9photo_source_unchanged(const a9photo_settings_source *s,uint32_t sample);
 
+/* One observation per copy invocation. Source and destination are distinct
+ * provenance records, not pointers into the native settings payloads.
+ * All destination writers, including unqualified ones, must be observed. */
+typedef struct {
+    const a9photo_settings_source *from;
+    a9photo_settings_source *to;
+    uint32_t serial;
+    a9clut_cp_selection selected;
+} a9photo_settings_copy;
+void a9photo_copy_begin(a9photo_settings_copy *copy,const a9photo_settings_source *from,
+                        a9photo_settings_source *to);
+void a9photo_copy_end(a9photo_settings_copy *copy,int complete);
+
 /* ImageParam_Capture and Share draw from one dynamic pool. A ticket denotes
  * one occupation in this CP session, not an exposure or the task's sequence. */
 #define A9PHOTO_MAX_SLOTS 490u
