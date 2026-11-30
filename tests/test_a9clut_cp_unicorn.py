@@ -71,6 +71,7 @@ def build_cp_elf(tmpdir: Path, *, st_source: Path | None = None, photo_tasks=Fal
         CP_DIR / "rpc_handler.c",
         *([CP_DIR/'photo_inline_directory.c', COMMON/'photo_inline_codec.c', COMMON/'p4_json.c'] if inline_research else []),
         *([CP_DIR / "photo_task.c"] if photo_tasks else []),
+        *([CP_DIR / "photo_settings_job.c"] if photo_tasks and inline_research else []),
         st_source if st_source is not None else CP_DIR / "st_reference.c",
         COMMON / "cache_core.c",
         COMMON / "p6_blend.c",
@@ -98,6 +99,9 @@ def build_cp_elf(tmpdir: Path, *, st_source: Path | None = None, photo_tasks=Fal
                             "read_selection", "read_tone", "ordinary_tone_observed", "write_cc1", "write_matrix", "pqd_sources", "grid_source",
                             "develop_cc1", "develop_observed_cc1", "develop_matrix", "develop_observed_matrix",
                             "develop_grid", "direct_gamma"))
+        if inline_research:
+            entries += ' ' + ' '.join('a9photo_'+n for n in ('ordinary_snapshot_invalidated',
+                'source_begin','source_end','source_sample','source_unchanged','copy_begin','copy_end'))
         source = layout.read_text(encoding="utf-8")
         layout = tmpdir / "photo_tasks.ld"
         layout.write_text(f"EXTERN({entries})\n" + source, encoding="utf-8")

@@ -54,14 +54,14 @@ def attach(h,tmp,thumb,*,directory=False,projector=False):
     return invoke
 
 
-def task_handoff(tmp,p,sender,resolve,tagged,ids):
+def task_handoff(tmp,p,sender,resolve,tagged,ids,*,linked_tasks=False):
     # No 2728-byte side channel and no test-provided per-task identity. Only
     # the CP directory's output accompanies the restored original batch.
     from audit_photo_source_flow import attach_tasks, SourceFlow, TaskHandoff, CapturePoolReplay
     from test_photo_task_binding import FactoryWork, check_gamma_work
     import json, struct
     from photo_task_color_outputs import PhotoOutputs
-    attach_tasks(p,tmp,color_consumers=True)
+    if not linked_tasks: attach_tasks(p,tmp,color_consumers=True)
     model=TaskHandoff(); flow=SourceFlow(model,sender.native,p)
     base=0x12345000; pool=CapturePoolReplay(p,p.SCRATCH+0x10000,base)
     pool.activate(base,4)

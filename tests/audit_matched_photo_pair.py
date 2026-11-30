@@ -23,13 +23,23 @@ def run(folder,tmp):
     old_c,old_a=component_modules(folder)
     archived=json.loads((folder/'build-manifest.json').read_text(encoding='utf-8'))
     old=bytes.fromhex(archived['cpapp']['build_id'])
-    path,syms=builder._stamp_linked_cp(cp.build_cp_elf(tmp,inline_research=True))
+    path,syms=builder._stamp_linked_cp(cp.build_cp_elf(tmp,inline_research=True,photo_tasks=True))
     image=tmp/'cpapp-b.bin';meta=builder.patch_cpapp_combined(path,syms,image)
     new=bytes.fromhex(meta['build_id']);assert len(new)==16 and new!=old
     component=bytearray(image.read_bytes());pos=meta['build_id_file_offset']
     assert component[pos:pos+16]==new
     component[pos:pos+16]=bytes(16);assert hashlib.sha256(component).digest()[:16]==new
     c=cp.inspect_elf(path)
+    # Undo normalization in our RAM copy; verify *all* linked code against
+    # the exact full component whose ID is expected by the temporary AP.
+    component[pos:pos+16]=new
+    for name in ('.slack','.text'):
+        va,n,data=c[0][name];off=va-builder.CP_LOAD_BASE
+        assert data==component[off:off+n]
+    text,n,_=c[0]['.text']
+    consumers=('ordinary_creation_begin','ordinary_image_acquired','source_end','copy_begin',
+               'bind_st','write_cc1','write_matrix','grid_source','pqd_sources','before_final_return')
+    assert all(text<=(c[1]['a9photo_'+name]&~1)<text+n for name in consumers)
     # Make an independent test copy of the AP/ELF pair. No changes to machine
     # code, control flow or incoming messages: both on-disk fields are pinned.
     ref=folder/'replay-symbols/a9clut_ap.elf'
@@ -125,7 +135,8 @@ def run(folder,tmp):
         assert resolve(wire)==(0,original,b'\xfe'*72)
         result=sender.native.receive(wire)
         assert result.batch_count==1 and result.writes[0].value==original[0x1c8]
-    task_handoff(tmp,p,sender,resolve,relayed[:2],ids)
+    task_handoff(tmp,p,sender,resolve,relayed[:2],ids,linked_tasks=True)
+    assert not any(lo<=0x4300000<=hi for lo,hi,_ in p.mu.mem_regions()),'unexpected separate task extension'
     # Re-enter CP color initialization without zero-filling RAM in the VM.
     # Re-publishing the same recipe first may reproduce all 72 identity bytes.
     old_wire=tagged[0][1];old_id=ids[0]
