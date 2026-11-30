@@ -22,6 +22,20 @@ class Result:
     args:tuple
     dest:int
 
+# Factory initializer stores the table pointer; the file's uninitialized object
+# is not itself evidence of a binding. Replay only through that first store.
+OBJ,TABLE,FLAG=0x15ebd48,0xe227b8,0x18f3321
+VIRTUAL=((0x844fd4,0x844fe8),(0x8916ce,0x8916d8),(0x891d18,0x891d26))
+INIT=((0x88684e,0x88685c),(0x8916d8,0x8916f0))
+GETTERS=((0xbc8008,0xbc8012),(0xb2f286,0xb2f28a))
+CONTEXT,OPTIONS=0x17dc468,0x4560000
+
+def bind_factory_object(vm):
+    assert bytes(vm.mem_read(TABLE+0x16c,4))==struct.pack('<I',0x891d19)
+    vm.mem_write(OBJ,b'\xa5'*4)
+    vm.emu_start(INIT[0][0]|1,INIT[1][1],count=32)
+    assert vm.reg_read(arm.UC_ARM_REG_PC)==INIT[1][1] and bytes(vm.mem_read(OBJ,4))==struct.pack('<I',TABLE)
+
 def run_leaf(vm,record,ptr):
     writes=[]; state=['limit',0,()]
     def write(m,typ,addr,n,v,user):
@@ -29,6 +43,8 @@ def run_leaf(vm,record,ptr):
     def step(m,pc,size,user):
         if pc==END:
             state[:]=['returned',pc,()];m.emu_stop();return
+        if record.command in (0x4022,0x4023,0x40a2) and any(lo<=pc<hi for lo,hi in GETTERS):return
+        if record.command==0x4103 and any(lo<=pc<hi for lo,hi in VIRTUAL):return
         if not record.handler<=pc<record.handler+0x400 and not (record.command in (0x407e,0x407f,0x4080) and 0x95aa54<=pc<0x95aaea):
             state[:]=['outside',pc,tuple(m.reg_read(r) for r in ARGS)];m.emu_stop()
     hooks=[vm.hook_add(UC_HOOK_MEM_WRITE,write),vm.hook_add(UC_HOOK_CODE,step)]
@@ -58,14 +74,29 @@ def run(verbose=False, patterned=False):
         # Map only tested handler code and stock constant pages on demand by
         # explicit address. Read-only code prevents modification of the image.
         pages={p for rec in records for p in (rec.handler&~4095,(rec.handler+0x400)&~4095)}
+        pages.update(lo&~4095 for lo,_ in (*VIRTUAL,*INIT,*GETTERS));pages.add((TABLE+0x16c)&~4095)
         for p in pages:
             vm.mem_map(p,4096);vm.mem_write(p,rx.stock[p-BASE:p-BASE+4096]);vm.mem_protect(p,4096,5)
-        for p,n in [(STACK,4096),(END,4096),(ptr,4096),(SETTINGS&~4095,8192),(0x1b03000,4096)]:vm.mem_map(p,n)
+        for p,n in [(STACK,4096),(END,4096),(ptr,4096),(SETTINGS&~4095,8192),(0x1b03000,4096),(OBJ&~4095,4096),(FLAG&~4095,4096),(CONTEXT&~4095,4096),(OPTIONS,8192)]:vm.mem_map(p,n)
+        # Fixture dependencies behind the factory context getter. Not a
+        # recovered live object graph. Keep them away from both packet bases.
+        vm.mem_write(CONTEXT+0x34,struct.pack('<I',OPTIONS));vm.mem_write(CONTEXT+12,struct.pack('<I',OPTIONS+4096))
         vm.mem_write(ptr,packet);vm.mem_protect(ptr,4096,1)
         vm.reg_write(arm.UC_ARM_REG_SP,STACK+0xfe0)
         registers=vm.context_save(); results=[]
         for rec in records:
             vm.context_restore(registers);vm.mem_write(STACK,bytes(4096));vm.mem_write(SETTINGS&~4095,bytes(8192));vm.mem_write(0x1b03000,bytes(4096))
+            if rec.command==0x4103:
+                bind_factory_object(vm);vm.context_restore(registers)
+                # Discriminate whether the receiver actually called the virtual
+                # getter: raw 4 maps to 7 exactly when the global flag is set.
+                for flag,value,want in ((0,4,4),(1,4,7),(1,3,3)):
+                    vm.mem_protect(ptr,4096,3);vm.mem_write(ptr+rec.packet_offset+8,bytes([value]));vm.mem_protect(ptr,4096,1)
+                    vm.mem_write(FLAG,bytes([flag]));vm.context_restore(registers)
+                    control=run_leaf(vm,rec,ptr)
+                    assert control.status=='returned' and control.stores==[(SETTINGS+0xd84,4,want)],control
+                vm.mem_protect(ptr,4096,3);vm.mem_write(ptr,packet);vm.mem_protect(ptr,4096,1)
+                vm.mem_write(FLAG,bytes([int(patterned)]));vm.context_restore(registers)
             results.append(run_leaf(vm,rec,ptr))
         rows.append(results)
     totals=Counter(); boundaries=[]; escapes=[]
@@ -82,8 +113,8 @@ def run(verbose=False, patterned=False):
         totals[verdict]+=1
         if verbose: print(hex(rec.command),hex(rec.handler),verdict,hex(l.dest),len(l.stores),offsets)
     assert len({r.handler for r in records})==196
-    assert totals==Counter(same_stores_return=186 if patterned else 187, outside=5 if patterned else 4,
-                           outside_with_packet_reg=4, unmapped_or_unmodeled=1),totals
+    assert totals==Counter(same_stores_return=188 if patterned else 190, outside=7 if patterned else 5,
+                           unmapped_or_unmodeled=1),totals
     print(dict(totals));print('external boundaries with a packet-range register (not proof of argument consumption):',boundaries);print('differential non-stack stores among returned handlers:',escapes)
     return totals
 
