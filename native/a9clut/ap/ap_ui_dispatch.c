@@ -504,6 +504,11 @@ int32_t a9clut_hook_c6_dispatch(void *ctrl, const void *msg, uint32_t event) {
         return 1;
     }
 
+    /* C6 repeat only asks the native event manager to redeliver UP/DOWN.
+     * It can return success even when there is no manager. Let the actual
+     * navigation event own the row and preview, if it arrives. */
+    if (event == A9CLUT_EVT_KEY_UP_REP || event == A9CLUT_EVT_KEY_DOWN_REP)
+        return clut_orig_c6_dispatch(ctrl, msg, event);
     int up = is_evt_up(event) || is_evt_dccw(event);
     if (up || is_evt_down(event) || is_evt_dcw(event)) {
         uint32_t *opt = clut_native_c6_opt_id();
