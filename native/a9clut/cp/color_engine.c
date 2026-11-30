@@ -21,6 +21,9 @@ static void cp_zero(void *dst, uint32_t n) {
 
 /* Boot initialization (called once from ARM boot_mmu_wrapper after mapping CLUT_RW/RX) */
 void a9clut_cp_boot_init(void) {
+#ifdef A9PHOTO_INLINE_RESEARCH
+    a9photo_dir_retire();
+#endif
     cp_zero(&g_a9clut_cp, (uint32_t)sizeof(g_a9clut_cp));
     cp_zero(a9clut_gamma_table, (uint32_t)sizeof(a9clut_gamma_table));
     p6c_init(&g_a9clut_cp.cache);

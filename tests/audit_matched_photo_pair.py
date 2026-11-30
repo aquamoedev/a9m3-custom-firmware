@@ -126,6 +126,22 @@ def run(folder,tmp):
         result=sender.native.receive(wire)
         assert result.batch_count==1 and result.writes[0].value==original[0x1c8]
     task_handoff(tmp,p,sender,resolve,relayed[:2],ids)
+    # Re-enter CP color initialization without zero-filling RAM in the VM.
+    # Re-publishing the same recipe first may reproduce all 72 identity bytes.
+    old_wire=tagged[0][1];old_id=ids[0]
+    h.call('a9clut_hook_power_quiesce');p.call(p.syms['a9clut_cp_boot_init']);h.call('a9clut_hook_power_resume')
+    assert resolve(old_wire)==(0xffffffff,old_wire,b'\xfe'*72)
+    choose(0);assert ids[0]==old_id  # exercise the collision, not just an empty cache
+    rc,body,identity=resolve(old_wire)
+    assert (rc,body,identity)==(0xffffffff,old_wire,b'\xfe'*72),('old wire after reinit and same publication',rc)
+    assert resolve(fl3)==(0,fl3,b'\xfe'*72)
+    for retired in (0,epoch-1,epoch):
+        assert directory('session',retired)==0 and resolve(old_wire)==(0xffffffff,old_wire,b'\xfe'*72)
+    assert directory('session',epoch+1)==1
+    choose(1);choose(0)
+    fresh=sender.run(DEFAULTS,sequence=SEQ,native_values=DEFAULTS,job_projector=projector,inline_epoch=epoch+1,receive=False)
+    assert resolve(sender.inline_wire)==(1,fresh,ids[0]) and resolve(old_wire)==(0xffffffff,old_wire,b'\xfe'*72)
+    print('PASS retained-RAM color reinit: old packet stayed invalid after identical republication; native FL3 passed; new epoch resolved.')
     print('PASS factory sender: 2 tagged + native FL3 and Off; private input poisoned before OSAL send, complete bytes preserved once each.')
     print('PASS: matched normalized research CP ID',new.hex(),'; both mixed pairs withheld tables; directory auto-registered in the same CP VM.')
 

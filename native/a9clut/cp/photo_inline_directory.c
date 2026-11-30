@@ -64,6 +64,11 @@ int a9photo_dir_resolve(const directory *d,uint8_t *batch,uint32_t n,a9clut_cp_s
 /* Owned by this research CP's linker-defined BSS. Caller supplies only an
  * epoch, never memory. Cold-boot uniqueness still requires peer agreement. */
 static directory owned;
+/* Color boot can discard every bank while this independent BSS is retained.
+ * Retire all rows before bank generations can repeat. Keep the high-water
+ * epoch so the retained directory cannot reopen with the old number. A cold
+ * boot with lost RAM still needs an externally unique epoch. */
+void a9photo_dir_retire(void){owned.disabled=1; owned.count=0;}
 int a9photo_dir_session(uint32_t epoch){return a9photo_dir_open(&owned,epoch);}
 int a9photo_dir_receive(uint8_t *b,uint32_t n,a9clut_cp_selection *out){return a9photo_dir_resolve(&owned,b,n,out);}
 void a9photo_dir_activation(void){if(owned.epoch)(void)a9photo_dir_observe(&owned);}

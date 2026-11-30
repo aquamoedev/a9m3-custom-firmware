@@ -67,6 +67,9 @@ extern void  a9clut_cp_cc1_delta_helper(int16_t out8[8], void *ctx);
 
 /* Boot */
 void    a9clut_cp_boot_init(void);
+#ifdef A9PHOTO_INLINE_RESEARCH
+void a9photo_dir_retire(void);
+#endif
 
 /* RPC handler (called from 0x38E2AC hook when api_id == 0x41F0) */
 int32_t a9clut_cp_rpc_dispatch(const void *msg, uint32_t msg_src);
