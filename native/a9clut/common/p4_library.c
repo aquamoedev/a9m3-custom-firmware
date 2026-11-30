@@ -316,10 +316,10 @@ static int32_t commit_index_tx(p4l_context *c, const p4l_snapshot *next) {
     return P4L_OK;
 }
 
-static void gc_unreferenced_records(p4l_context *c) {
-    uint64_t live = snapshot_record_bitmap(&c->current);
+static void gc_records(p4l_context *c, uint64_t discarded) {
+    if (!discarded) return;
     for (uint32_t r = 0; r < P4L_RECORDS; r++) {
-        if (!(live & (1ULL << r))) {
+        if (discarded & (1ULL << r)) {
             char path[64];
             make_record_path(path, r);
             (void)c->io.remove(c->io.opaque, path);
@@ -327,6 +327,10 @@ static void gc_unreferenced_records(p4l_context *c) {
             (void)c->io.remove(c->io.opaque, path);
         }
     }
+}
+
+static void gc_unreferenced_records(p4l_context *c) {
+    gc_records(c, ~snapshot_record_bitmap(&c->current));
 }
 
 /* ---------- Persistent Cache Hooks (called by lut_cache.c) ---------- */
@@ -412,7 +416,7 @@ static int32_t check_no_originals(p4l_context *c) {
     return P4L_OK;
 }
 
-int32_t p4_library_recover(p4l_context *c) {
+static int32_t recover(p4l_context *c, int sweep_orphans) {
     int32_t rc = begin_op(c, P4L_RECOVER);
     if (rc) return rc;
     c->ready = 0u;
@@ -454,10 +458,13 @@ int32_t p4_library_recover(p4l_context *c) {
         c->current.pin_mask &= ~2u;
         l_zero(&c->current.pin[1], sizeof(c->current.pin[1]));
     }
-    if (c->current.generation) gc_unreferenced_records(c);
+    if (sweep_orphans && c->current.generation) gc_unreferenced_records(c);
     c->ready = 1u;
     return end_op(c, P4L_OK);
 }
+
+int32_t p4_library_recover(p4l_context *c) { return recover(c, 1); }
+int32_t p4_library_recover_selection(p4l_context *c) { return recover(c, 0); }
 
 int32_t p4_library_scan(p4l_context *c) {
     int32_t rc = begin_op(c, P4L_SCAN);
@@ -699,8 +706,11 @@ int32_t p6_library_commit(p4l_context *c, uint32_t slot,
         l_zero(&next->pin[1], sizeof(next->pin[1]));
     }
 
+    /* Only formerly referenced records can become garbage in this
+     * selection transaction. Recovery still sweeps unexpected orphans. */
+    uint64_t discarded = snapshot_record_bitmap(&c->current) & ~snapshot_record_bitmap(next);
     rc = commit_index_tx(c, next);
-    if (rc == P4L_OK) gc_unreferenced_records(c);
+    if (rc == P4L_OK) gc_records(c, discarded);
     return end_op(c, rc);
 }
 

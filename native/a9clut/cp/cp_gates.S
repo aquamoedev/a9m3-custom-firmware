@@ -104,6 +104,9 @@ a9clut_gate_cc1_photo:
     pop     {r0-r4, pc}
 2:
     pop     {r0-r4, lr}
+    /* Stock has no CC1 entry for a private bank index. Its caller reads
+     * all 24 halfwords even if the stock selector returns without writing. */
+    movs    r1, #0
 1:
     push    {r4, r5, r6, r7, lr}
     add     r7, sp, #0x0c

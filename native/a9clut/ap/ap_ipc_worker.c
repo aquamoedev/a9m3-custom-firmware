@@ -590,7 +590,8 @@ typedef struct {
  * individual edits. An obsolete callback can never claim a newer job. */
 static uint32_t owner, executing, running_ticket, detached, initializing;
 static uint32_t completed_ticket, storage_ticket, metadata_ticket;
-static uint32_t needs_housekeeping;  /* normal worker recovery follows a read-only bootstrap */
+enum recovery_mode { REC_STORAGE, REC_SELECTION, REC_METADATA };
+static enum recovery_mode last_recovery;
 static uint32_t revert_if_save_fails;  /* pending save ticket, set only by explicit MENU */
 static int32_t completed_result, storage_result, metadata_result;
 static uint64_t queued_at, started_at;
@@ -731,14 +732,15 @@ static void schedule(uint32_t id) {
     clut_native_register(mgr, j, 0x1a6u, 0, 1);
 }
 
-static int32_t recover_library(p4l_context *ctx, int metadata_only) {
-    int32_t rc = metadata_only ? a9clut_ap_recover_metadata(ctx) : p4_library_recover(ctx);
-    if (rc == P4L_OK) needs_housekeeping = metadata_only;
+static int32_t recover_library(p4l_context *ctx, enum recovery_mode mode) {
+    int32_t rc = mode == REC_METADATA ? a9clut_ap_recover_metadata(ctx) :
+                 mode == REC_SELECTION ? p4_library_recover_selection(ctx) : p4_library_recover(ctx);
+    if (rc == P4L_OK) last_recovery = mode;
     else __atomic_store_n(&g_a9clut_ap.metadata_valid, 0u, __ATOMIC_RELEASE);
     return rc;
 }
 
-static int32_t backend_init(int metadata_only) {
+static int32_t backend_init(enum recovery_mode mode) {
     ap_lock();
     if (g_a9clut_ap.initialized) {
         ap_unlock();
@@ -750,7 +752,7 @@ static int32_t backend_init(int metadata_only) {
     p4l_ports ports;
     a9clut_ap_fill_ports(&ports, &g_a9clut_ap.selected_card);
     int32_t rc = ctx ? p4_library_init(ctx, &ports) : P4L_IO;
-    if (rc == P4L_OK) rc = recover_library(ctx, metadata_only);
+    if (rc == P4L_OK) rc = recover_library(ctx, mode);
     if (rc == P4L_OK) rc = sync_meta_from(ctx);
     if (rc != P4L_OK && ctx) clut_free(ctx);
     ap_lock();
@@ -765,7 +767,7 @@ static int32_t backend_init(int metadata_only) {
 }
 
 int32_t a9clut_ap_backend_init(void) {
-    return backend_init(0);
+    return backend_init(REC_STORAGE);
 }
 
 static int32_t native_slot_values(const p4l_context *ctx, uint32_t slot,
@@ -988,8 +990,10 @@ int32_t a9clut_library_poll(uint32_t ticket, int32_t *result) {
 }
 static int32_t run_request(a9clut_worker_req req) {
     int metadata_only = req.kind == A9CLUT_REQ_METADATA;
-    int read_only = metadata_only || req.kind == A9CLUT_REQ_PREVIEW;
-    int32_t init_rc = backend_init(read_only);
+    enum recovery_mode recovery = metadata_only || req.kind == A9CLUT_REQ_PREVIEW ? REC_METADATA :
+        (req.kind == A9CLUT_REQ_COMMIT || req.kind == A9CLUT_REQ_OFF ||
+         req.kind == A9CLUT_REQ_REVERT) ? REC_SELECTION : REC_STORAGE;
+    int32_t init_rc = backend_init(recovery);
     if (init_rc != P4L_OK) return init_rc;
     if (req.session != power_session()) return P4L_CANCELED;
     if (req.kind == A9CLUT_REQ_PREVIEW && preview_superseded(req.gen)) return P4L_NOOP;
@@ -1001,8 +1005,8 @@ static int32_t run_request(a9clut_worker_req req) {
 
     int32_t rc = P4L_OK;
     p4l_context *ctx = g_a9clut_ap.lib_ctx;
-    if (req.kind != A9CLUT_REQ_QUIESCE && (!ctx->ready || (!read_only && needs_housekeeping))) {
-        rc = recover_library(ctx, read_only);
+    if (req.kind != A9CLUT_REQ_QUIESCE && (!ctx->ready || last_recovery > recovery)) {
+        rc = recover_library(ctx, recovery);
         if (rc != P4L_OK) return rc;
         if (req.session != power_session()) return P4L_CANCELED;
         rc = sync_meta_from(ctx);

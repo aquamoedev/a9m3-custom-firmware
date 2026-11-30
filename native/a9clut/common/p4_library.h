@@ -76,6 +76,8 @@ typedef struct {
 uint32_t p4_library_context_bytes(void);
 int32_t p4_library_init(p4l_context *, const p4l_ports *);
 int32_t p4_library_recover(p4l_context *);
+/* Same index and record validation, without removing unrelated files. */
+int32_t p4_library_recover_selection(p4l_context *);
 int32_t p4_library_scan(p4l_context *);
 int32_t p4_library_import(p4l_context *, uint32_t candidate, uint32_t target_slot);
 int32_t p4_library_publish_pending(p4l_context *, uint32_t slot);

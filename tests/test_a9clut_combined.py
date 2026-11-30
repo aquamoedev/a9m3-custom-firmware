@@ -246,7 +246,6 @@ def audit_cpapp(manifest: dict) -> None:
         (0x007AB8B4, "a9clut_gate_cc1_photo", "b.w"),
         (0x007ABC0C, "a9clut_gate_cc1_live",  "b.w"),
         (0x007AB662, "a9clut_gate_blk13",     "b.w"),
-        (0x00245B78, "a9clut_gate_grid405",   "b.w"),
         (0x00259B5C, "a9clut_gate_makernote", "b.w"),
     ]
     for site, sym, mnem in gates:

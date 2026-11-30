@@ -916,7 +916,6 @@ def _render_cpapp_combined(
         (0x007AB8B4, "f0b503af2de9000b", "a9clut_gate_cc1_photo"),
         (0x007ABC0C, "f0b503af2de9000b", "a9clut_gate_cc1_live"),
         (0x007AB662, "f0b503af2de9000f", "a9clut_gate_blk13"),
-        (0x00245B78, "f0b503af2de9000f", "a9clut_gate_grid405"),
         (0x00259B5C, "f0b503af2de9000f", "a9clut_gate_makernote"),
     ]
     for site_va, exp_hex, target_sym in cp_gate_specs:
@@ -984,6 +983,10 @@ def _render_cpapp_combined(
         if stock_cp[off:off+8] != original or out[off:off+8] != original:
             raise ValueError(f"expected the original {label} in input and output")
     mapping = slice(0x482C20-CP_LOAD_BASE, 0x482E54-CP_LOAD_BASE)
+    # Stock owns the grid descriptor, packed slot and disable transitions.
+    grid = slice(0x245B78-CP_LOAD_BASE, 0x246C40-CP_LOAD_BASE)
+    if out[grid] != stock_cp[grid]:
+        raise ValueError("factory grid producer and packer must be preserved")
     if out[mapping] != stock_cp[mapping]:
         raise ValueError("factory Gamma mapping, overrides and both row checks must be preserved")
     sha_in = hashlib.sha256(stock_cp).hexdigest()
