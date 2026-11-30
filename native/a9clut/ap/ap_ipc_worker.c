@@ -10,7 +10,8 @@
  * ============================================================================ */
 
 static a9clut_ap_state g_a9clut_ap;
-enum { AP_REPLY_UNCERTAIN = -900, AP_PEER_INCOMPATIBLE = -901, AP_MAILBOX_BUSY = -902 };
+enum { AP_REPLY_UNCERTAIN = -900, AP_PEER_INCOMPATIBLE = -901, AP_MAILBOX_BUSY = -902,
+       AP_PREVIEW_REPLACED = -903 };
 static p4l_snapshot    g_ap_snap_buf; /* off-stack (5.7 KiB) to protect small UI thread stacks */
 
 a9clut_ap_state *a9clut_ap_get_state(void) {
@@ -372,10 +373,38 @@ static uint32_t find_cp_cache(const uint8_t sha[32], uint16_t strength, uint32_t
     return A9CLUT_MAX_BANKS;
 }
 
+static int preview_superseded(uint32_t ticket);
+static int upload_replaced(uint32_t ticket, uint32_t slot, const p6_settings *settings,
+                           uint32_t session) {
+    if (!ticket) return 0;
+    ap_lock();
+    const a9clut_worker_req *next = &g_a9clut_ap.pending_req;
+    int replaced = ticket != g_a9clut_ap.req_gen_counter;
+    /* Finishing this transfer also serves an immediately following OK on
+     * the same row and settings. No other worker can mutate the library. */
+    if (replaced && g_a9clut_ap.req_pending && next->session == session &&
+        (next->kind == A9CLUT_REQ_COMMIT || next->kind == A9CLUT_REQ_PREVIEW) &&
+        next->slot == slot && slot < P4L_SLOTS) {
+        const p6_settings *s = next->use_saved_settings ?
+            &g_a9clut_ap.lib_ctx->current.settings[slot] : &next->settings;
+        replaced = !cache_equal(settings,s,sizeof(*s));
+    }
+    ap_unlock();
+    return replaced;
+}
+static void abort_transfer(a9clut_rpc_reply *rep, uint32_t session) {
+    a9clut_rpc_req_hdr req = {0};
+    req.msg_type = 5u;
+    req.op = A9CLUT_OP_ABORT;
+    req.api_id = A9CLUT_IPC_API_ID;
+    req.magic = A9CLUT_RPC_MAGIC;
+    req.seq = next_seq();
+    (void)rpc_call(&req,sizeof(req),rep,session);
+}
 static int32_t upload_in_session(const p4_json_result *res, const p6_settings *st,
                                  uint32_t activate, uint32_t *out_bank,
                                  uint32_t *out_marker, uint64_t *out_gen, uint32_t session,
-                                 const a9clut_library_source *library) {
+                                 const a9clut_library_source *library, uint32_t preview_ticket) {
     if (!res || !st || res->envelope_bytes < A9CLUT_P3_BASE_BYTES ||
         res->envelope_bytes > A9CLUT_P3_FULL_BYTES) {
         return A9CLUT_ST_BAD_ARG;
@@ -410,6 +439,7 @@ static int32_t upload_in_session(const p4_json_result *res, const p6_settings *s
     a9clut_rpc_reply rep;
     int32_t rc = A9CLUT_ST_BUSY;
     for (uint32_t attempt = 0; attempt < 4u; attempt++) {
+        if (preview_superseded(preview_ticket)) return AP_PREVIEW_REPLACED;
         ap_zero(&breq, sizeof(breq));
         breq.msg_type = 5u;
         breq.op       = A9CLUT_OP_BEGIN;
@@ -425,7 +455,14 @@ static int32_t upload_in_session(const p4_json_result *res, const p6_settings *s
 
     /* 2. WRITE chunks (up to 1024 B each) */
     a9clut_rpc_write_req wreq;
-    for (uint32_t off = 0; off < res->envelope_bytes; off += A9CLUT_RPC_CHUNK_MAX) {
+    for (uint32_t off = 0;;) {
+        /* This owner alone has an open BEGIN. Stop before the next chunk
+         * or activating COMMIT. Once COMMIT was sent, publish its outcome. */
+        if (preview_ticket && upload_replaced(preview_ticket,library->slot,st,session)) {
+            abort_transfer(&rep,session);
+            return AP_PREVIEW_REPLACED;
+        }
+        if (off == res->envelope_bytes) break;
         uint32_t chunk = res->envelope_bytes - off;
         if (chunk > A9CLUT_RPC_CHUNK_MAX) chunk = A9CLUT_RPC_CHUNK_MAX;
         ap_zero(&wreq.hdr, sizeof(wreq.hdr));
@@ -439,6 +476,7 @@ static int32_t upload_in_session(const p4_json_result *res, const p6_settings *s
         cache_copy(wreq.data, res->envelope + off, chunk);
         rc = rpc_call(&wreq, sizeof(wreq.hdr) + chunk, &rep, session);
         if (rc != A9CLUT_ST_OK) return rc;
+        off += chunk;
     }
 
     /* 3. COMMIT the tables. Keep the reserved wire bytes zero. */
@@ -459,13 +497,7 @@ static int32_t upload_in_session(const p4_json_result *res, const p6_settings *s
                   : rpc_call(&wire, size, &rep, session);
     if (library && rc == A9CLUT_ST_BAD_ARG) {
         /* An explicit opcode rejection does not close the upload. */
-        a9clut_rpc_req_hdr abort = {0};
-        abort.msg_type = 5u;
-        abort.op = A9CLUT_OP_ABORT;
-        abort.api_id = A9CLUT_IPC_API_ID;
-        abort.magic = A9CLUT_RPC_MAGIC;
-        abort.seq = next_seq();
-        (void)rpc_call(&abort, sizeof(abort), &rep, session);
+        abort_transfer(&rep,session);
         return AP_PEER_INCOMPATIBLE;
     }
     if (rc != A9CLUT_ST_OK) return rc;
@@ -489,7 +521,7 @@ static int32_t upload_in_session(const p4_json_result *res, const p6_settings *s
 int32_t a9clut_ap_ipc_upload(const p4_json_result *res, const p6_settings *st,
                              uint32_t activate, uint32_t *out_bank,
                              uint32_t *out_marker, uint64_t *out_gen) {
-    return upload_in_session(res, st, activate, out_bank, out_marker, out_gen, power_session(), NULL);
+    return upload_in_session(res, st, activate, out_bank, out_marker, out_gen, power_session(), NULL, 0);
 }
 
 #endif
@@ -637,6 +669,7 @@ static void clut_job_delete(a9clut_seq_job *j) {
     if (!j) return;
     clut_job_destroy(j); clut_native_sized_delete(j, sizeof(*j));
 }
+static void schedule(uint32_t id);
 static void clut_job_execute(a9clut_seq_job *j) {
     if (!j || j->magic != A9CLUT_JOB_MAGIC) return;
     uint32_t id = j->owner;
@@ -644,7 +677,7 @@ static void clut_job_execute(a9clut_seq_job *j) {
     ap_lock();
     if (owner != id || executing) { ap_unlock(); return; }
     executing = 1;
-    for (;;) {
+    {
         a9clut_worker_req req = g_a9clut_ap.pending_req;
         int revert_on_failure = req.gen == revert_if_save_fails;
         revert_if_save_fails = 0;
@@ -667,10 +700,17 @@ static void clut_job_execute(a9clut_seq_job *j) {
                 (void)run_request(cancel);
             }
         }
-        now = now_seconds();
         ap_lock();
         record_result(&req, rc);
         if (!g_a9clut_ap.req_pending) { release_job(); ap_unlock(); return; }
+        /* Playback and style refreshes share this native worker thread.
+         * Return it between requests. The old object's later destructor
+         * cannot cancel the new owner, even if its callback arrives late. */
+        uint32_t next = g_a9clut_ap.pending_req.gen;
+        owner = next;
+        executing = running_ticket = detached = 0;
+        ap_unlock();
+        schedule(next);
     }
 }
 static void schedule(uint32_t id) {
@@ -794,8 +834,10 @@ static int32_t apply_slot(uint32_t slot, const p6_settings *st, int is_commit, u
     _Static_assert(P4L_SLOTS == A9CLUT_LIBRARY_SLOTS, "AP/CP library slots");
     a9clut_library_source library={slot,compiled->revision,{0}};
     cache_copy(library.uuid,compiled->uuid,sizeof(library.uuid));
-    int32_t irc = upload_in_session(compiled, &eff_st, 1u, &bank, &marker, &gen, session, &library);
+    int32_t irc = upload_in_session(compiled, &eff_st, 1u, &bank, &marker, &gen, session, &library,
+                                    preview_ticket);
     clut_free(compiled);
+    if (irc == AP_PREVIEW_REPLACED) return P4L_NOOP;
     if (irc != A9CLUT_ST_OK) {
         if (irc == AP_REPLY_UNCERTAIN || irc == AP_PEER_INCOMPATIBLE) mute_peer(session);
         return session == power_session() ? A9CLUT_NATIVE_ONLY : P4L_UNCERTAIN;

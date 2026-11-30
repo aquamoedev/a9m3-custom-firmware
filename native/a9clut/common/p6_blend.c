@@ -234,10 +234,19 @@ static void blend_gamma_y(const uint8_t *src, const uint32_t *base_y, const uint
     cache_copy(dst + 0x220, dst + 512, 4);
 }
 
+#ifdef A9CLUT_PHOTO_TASKS
 static int mix_direct_record(uint8_t out[A9CLUT_CP_GAMMA_REC_BYTES],
                                  const uint8_t factory[A9CLUT_CP_GAMMA_REC_BYTES],
                                  const uint8_t authored[A9CLUT_CP_GAMMA_REC_BYTES],
                                  uint16_t strength, unsigned column, int live) {
+#else
+/* Preserve the shipped EVF-only CP when only AP scheduling changes. */
+int a9clut_mix_live_gamma_record(uint8_t out[A9CLUT_CP_GAMMA_REC_BYTES],
+                                 const uint8_t factory[A9CLUT_CP_GAMMA_REC_BYTES],
+                                 const uint8_t authored[A9CLUT_CP_GAMMA_REC_BYTES],
+                                 uint16_t strength) {
+    enum { column = 6, live = 1 };
+#endif
     if (!out || !authored || !p6_strength_valid(strength) ||
         look_gamma_word(authored + 0x23c) != A9CLUT_CP_GAMMA_TAIL_VALUE ||
         !look_gamma_valid(authored, column, live)) return 0;
@@ -258,6 +267,7 @@ static int mix_direct_record(uint8_t out[A9CLUT_CP_GAMMA_REC_BYTES],
     return 1;
 }
 
+#ifdef A9CLUT_PHOTO_TASKS
 int a9clut_mix_live_gamma_record(uint8_t *out, const uint8_t *factory,
                                  const uint8_t *authored, uint16_t strength) {
     return mix_direct_record(out,factory,authored,strength,6,1);
@@ -267,6 +277,7 @@ int a9clut_mix_photo_gamma_record(uint8_t *out, const uint8_t *factory,
                                   const uint8_t *authored, uint16_t strength, unsigned column) {
     return mix_direct_record(out,factory,authored,strength,column,0);
 }
+#endif
 
 static void materialize_gamma_rec(const uint8_t src572[572],
                                   const uint32_t base_y[129],

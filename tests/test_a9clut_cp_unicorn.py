@@ -56,6 +56,7 @@ def build_cp_elf(tmpdir: Path, *, st_source: Path | None = None, photo_tasks=Fal
         "-O2", "-ffreestanding", "-fno-builtin", "-fno-stack-protector",
         "-ffunction-sections", "-fdata-sections",
         "-Wall", "-Wextra", "-Werror", "-std=c11",
+        *(["-DA9CLUT_PHOTO_TASKS=1"] if photo_tasks else []),
         f"-I{COMMON}", f"-I{CP_DIR}", "-c",
     ]
     objs = []

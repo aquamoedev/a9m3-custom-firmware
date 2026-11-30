@@ -10,12 +10,17 @@ from package_ap_library import ROOT, BASE, BASE_SHA, BASE_SO, menu_resources, pa
 def package(commit):
     src=ROOT/'output/research/photo-look-components'/commit[:7]
     dst=ROOT/'output/photo-look-experimental'/commit[:7]
-    previous=dst.parent/'6483264/nflasha8_cp_staging.bin'
     manifest=json.loads((src/'build-manifest.json').read_text())
     if (dst.exists() or manifest['source_commit']!=commit or manifest['target']!='ILCE-9M3 4.00'
         or manifest['lens_unlock'] is not False):
         raise ValueError('incorrect candidate or destination exists')
-    if sha(BASE)!=BASE_SHA or sha(previous)!='3fed0918282617a13d52d1beb6c5637fb63843375538486d6a620be83b532e40':
+    parent,stage_sha,old_sha=('6483264','3fed0918282617a13d52d1beb6c5637fb63843375538486d6a620be83b532e40',
+                              'a38a2cc307f658850eb0e627007cc13a89f45e4077ffccfb921b29043aaffcc7')
+    if commit[:7]!='f8bcb20' and manifest['cpapp']['sha256_out']=='c8eff426cedfe7ea5cbf2cacd4c0ad2a192b72f4db56558e072c3d8b096089c9':
+        parent,stage_sha,old_sha=('f8bcb20','cd0e3b07b60024c667a13da90d1a70088fd5bea5b1225f4f0a2ea4166e80d20f',
+                                  manifest['cpapp']['sha256_out'])
+    previous=dst.parent/parent/'nflasha8_cp_staging.bin'
+    if sha(BASE)!=BASE_SHA or sha(previous)!=stage_sha:
         raise ValueError('partition input changed')
     banks=menu_resources(src/'share/app')
     if {p.name:sha(p) for _,p in banks}!=manifest['uxc_sha256']:
@@ -26,7 +31,7 @@ def package(commit):
         subprocess.run(['mcopy','-i',str(previous),'::/cpapp-b.bin',str(cp)],check=True)
         old_cp=sha(cp)
         component=src/'cp/cpapp-b.bin'
-        if (old_cp!='a38a2cc307f658850eb0e627007cc13a89f45e4077ffccfb921b29043aaffcc7'
+        if (old_cp!=old_sha
             or component.stat().st_size!=cp.stat().st_size
             or sha(component)!=manifest['cpapp']['sha256_out']):
             raise ValueError('CP staging source or component differs from its manifest')
@@ -47,7 +52,7 @@ def package(commit):
         if same_cp and rows[1]['sha256']!=sha(previous):
             raise ValueError('staging partition copy mismatch')
         meta=dict(target=manifest['target'],source_commit=commit,images=rows,ap_base_sha256=BASE_SHA,
-                  cp_staging_identical_to='6483264' if same_cp else None,cp_installation_verified=False,
+                  cp_staging_identical_to=parent if same_cp else None,cp_installation_verified=False,
                   cp_partition_role='FAT staging only; not an image of physical NOR',
                   cp_build_id=manifest['cpapp']['build_id'],cpapp_sha256=manifest['cpapp']['sha256_out'],
                   camera_tested=False,full_evf_lut_verified=False,main_jpeg_lut_verified=False,
