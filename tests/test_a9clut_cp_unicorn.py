@@ -7,7 +7,7 @@
      copy of original rows 0..51 into the 178-row Gamma table. Pass
      --synthetic-gamma to use distinct generated records without reading stock data.
   3. Replays full chunked RPC flow (PING -> BEGIN -> WRITE*N -> COMMIT -> STATUS)
-     over 0x38E2AC -> verifies 0x95AAEA reply frames, SOLID_malloc slab alloc,
+     over 0x38E2AC -> verifies legacy or optional OSAL reply frames, SOLID_malloc slab alloc,
      Gamma table rows 52/53 wired with +0x23C=2, and active marker 0xC0.
   4. Replays ALL CP color consumer gates in Unicorn Thumb-2:
      - CC1 24-halfword custom expansion and stock 16-halfword auxiliary passthrough.
@@ -150,6 +150,7 @@ class CpUnicornHarness:
     HEAP_SIZE = 0x00400000  # 4 MiB simulated SOLID heap
     SCRATCH   = 0x06000000
     RET_SENTINEL = 0x07FFFF00
+    REPLY_BUF = 0x07000000  # separate from request scratch and the SOLID heap
 
     def __init__(self, secs, syms, *, synthetic_gamma=False):
         self.syms = syms
@@ -200,6 +201,9 @@ class CpUnicornHarness:
         # Tracking state for stub traps
         self.mmu_calls = []
         self.replies = []
+        self.reply_events = []  # ordered calls for the current input only
+        self.reply_fault = None  # inject 'alloc' or 'send'; unrelated to fail_alloc
+        self.reply_owned = False  # true only while CP must release or transfer it
         self.heap_ptr = self.HEAP_BASE
         self.stock_fallthroughs = []
         self.makernote_seen_style = None
@@ -229,6 +233,17 @@ class CpUnicornHarness:
             0x00245B80: ("stock_grid405", False),
             0x00259B64: ("stock_makernote", False),
         }
+        # Hook native targets, not the ELF's bridges: a wrong bridge or a
+        # fallback to the old blocking helper must not look like a good send.
+        if 'a9clut_cp_msg_alloc' in syms:
+            self.mu.mem_map(0x005BA000, 0x2000)
+            self.mu.mem_map(self.REPLY_BUF, 0x1000)
+            self.stubs.update({
+                0x005BB39C: ('msg_alloc', False),
+                0x00C86A42: ('msg_set_source', False),
+                0x005BACD0: ('msg_send', False),
+                0x005BB498: ('msg_release', False),
+            })
         for addr, (_name, is_arm) in self.stubs.items():
             self.mu.mem_write(addr, bytes.fromhex("1eff2fe1") if is_arm else bytes.fromhex("7047"))
 
@@ -255,7 +270,10 @@ class CpUnicornHarness:
             mu.reg_write(A.UC_ARM_REG_R0, ptr)
         elif name == "free":
             pass
+        elif name.startswith('msg_'):
+            self._on_reply_op(mu, name)
         elif name == "send_reply":
+            self.reply_events.append('send_reply')
             buf = mu.reg_read(A.UC_ARM_REG_R0)
             ln = mu.reg_read(A.UC_ARM_REG_R1)
             dst = mu.reg_read(A.UC_ARM_REG_R2)
@@ -299,6 +317,34 @@ class CpUnicornHarness:
                 mu.reg_write(A.UC_ARM_REG_SP, sp + 36)
                 mu.reg_write(A.UC_ARM_REG_LR, regs[8])
 
+    def _on_reply_op(self, mu, name):
+        r0, r1, r2, r3 = (mu.reg_read(r) for r in (A.UC_ARM_REG_R0, A.UC_ARM_REG_R1,
+                                                     A.UC_ARM_REG_R2, A.UC_ARM_REG_R3))
+        self.reply_events.append(name)
+        rc = 0
+        if name == 'msg_alloc':
+            assert (r0, r2, r3) == (0x80020002, 32, 0), 'expected 32-byte no-wait reply to AP'
+            assert not self.reply_owned
+            if self.reply_fault == 'alloc':
+                rc = -1  # OSAL does not return a buffer on failure
+            else:
+                self.reply_owned = True
+                self.mu.mem_write(self.REPLY_BUF, b'\xa5' * 32)
+                mu.mem_write(r1, struct.pack('<I', self.REPLY_BUF))
+        elif name == 'msg_set_source':
+            assert self.reply_owned and (r0, r1) == (self.REPLY_BUF, 0x90030001)
+        else:
+            assert self.reply_owned and (r0, r1) == (0x80020002, self.REPLY_BUF)
+            if name == 'msg_send' and self.reply_fault == 'send':
+                rc = -1  # caller still owns this buffer
+            else:
+                if name == 'msg_send':
+                    self.replies.append((r0, bytes(mu.mem_read(r1, 32))))
+                else:
+                    assert name == 'msg_release'
+                self.reply_owned = False  # transferred or released; not CP's to free
+        mu.reg_write(A.UC_ARM_REG_R0, rc & 0xffffffff)
+
     def call(self, addr, r0=0, r1=0, r2=0, r3=0, r4=0, stack_words=(), thumb=True, sp_offset=0):
         sp = self.STACK_TOP - 0x400 - sp_offset
         if stack_words:
@@ -322,7 +368,10 @@ class CpUnicornHarness:
         self.mu.mem_write(msg_addr - 12, struct.pack("<II", source, (len(raw) if osal_size is None else osal_size) & 0xffffffff))
         self.mu.mem_write(msg_addr, raw)
         self.replies.clear()
-        self.call(self.syms["a9clut_gate_ipc"], msg_addr, source, thumb=True)
+        self.reply_events.clear()
+        result = self.call(self.syms["a9clut_gate_ipc"], msg_addr, source, thumb=True)
+        assert not self.reply_owned, 'CP leaked its optional reply buffer'
+        return result
 
     def send_rpc(self, op, seq, arg0=0, arg1=0, arg2=0, arg3=0, payload=b""):
         declared = 32+len(payload) if op in (OP_SELECT,12,13) else 0

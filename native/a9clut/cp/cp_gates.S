@@ -29,14 +29,21 @@ a9clut_cp_free:
     movt    r12, #0x0066
     bx      r12
 
-    .global a9clut_cp_send_reply
-    .type a9clut_cp_send_reply, %function
+/* Native OSAL message operations. The LUT worker uses allocation policy 0,
+ * as the stock optional reply at 0x15677E does for this AP destination. */
+    .macro clut_msg_op name, lo, hi
+    .global \name
+    .type \name, %function
     .thumb_func
-a9clut_cp_send_reply:
-    /* Stock CP->AP reply sender @ 0x0095AAEA (Thumb-2, bit0=1) */
-    movw    r12, #0xAAEB
-    movt    r12, #0x0095
+\name:
+    movw    r12, #\lo
+    movt    r12, #\hi
     bx      r12
+    .endm
+    clut_msg_op a9clut_cp_msg_alloc, 0xb39d, 0x005b
+    clut_msg_op a9clut_cp_msg_set_source, 0x6a43, 0x00c8
+    clut_msg_op a9clut_cp_msg_send, 0xacd1, 0x005b
+    clut_msg_op a9clut_cp_msg_release, 0xb499, 0x005b
 
     .global a9clut_cp_msg_size
     .type a9clut_cp_msg_size, %function

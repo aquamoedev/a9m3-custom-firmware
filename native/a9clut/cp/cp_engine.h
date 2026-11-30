@@ -58,7 +58,10 @@ extern const a9clut_st_baseline *const a9clut_cp_fixed_st;
 /* External stock CP hooks (provided by cp_gates.S or Unicorn harness stubs) */
 extern void *a9clut_cp_malloc(uint32_t size);
 extern void  a9clut_cp_free(void *ptr);
-extern void  a9clut_cp_send_reply(const void *buf, uint32_t len, uint32_t dst_id);
+extern int32_t a9clut_cp_msg_alloc(uint32_t dst, void **payload, uint32_t size, uint32_t wait);
+extern void a9clut_cp_msg_set_source(void *payload, uint32_t src);
+extern int32_t a9clut_cp_msg_send(uint32_t dst, void *payload);
+extern void a9clut_cp_msg_release(uint32_t dst, void *payload);
 extern int32_t a9clut_cp_msg_size(const void *msg);
 extern void  a9clut_cp_cc1_delta_helper(int16_t out8[8], void *ctx);
 

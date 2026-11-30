@@ -48,6 +48,12 @@ class APWithCP(ap.ApUnicornHarness):
             return  # No delivery and no ACK; leave the actual peer running.
         peer = self.peer
         peer.receive_ipc(raw)
+        if self.async_reply and getattr(peer, 'reply_fault', None) in ('alloc', 'send'):
+            # Production CP consumed the request but could not return a frame.
+            # Do not manufacture an AP mailbox receipt for the simulated transport.
+            assert not peer.replies and not peer.reply_owned and not self.have_ack
+            assert rd(regs.UC_ARM64_REG_X4) == rd(regs.UC_ARM64_REG_X5) == 0
+            return
         assert len(peer.replies) == 1
         dst, reply = peer.replies[0]
         assert dst == 0x80020002 and len(reply) == 32

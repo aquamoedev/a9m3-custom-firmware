@@ -37,6 +37,18 @@ static void init_reply(a9clut_rpc_reply *rep, const a9clut_rpc_req_hdr *req, int
     }
 }
 
+/* This dispatcher also services native camera commands. If no reply buffer
+ * is free, let AP's existing deadline expire and return the input message
+ * to its native owner. Do not retry or undo an already applied selection. */
+static void try_reply(const a9clut_rpc_reply *rep, uint32_t dst) {
+    void *payload=NULL;
+    if (a9clut_cp_msg_alloc(dst,&payload,sizeof(*rep),0u)!=0) return;
+    a9clut_cp_msg_set_source(payload,A9CLUT_IPC_MQ_ID);
+    cache_copy(payload,rep,sizeof(*rep));
+    if (a9clut_cp_msg_send(dst,payload)!=0)
+        a9clut_cp_msg_release(dst,payload);
+}
+
 /* Activate a published (bank, gen) as the live active marker, holding a lease
  * throughout and releasing the prior active lease only AFTER the switch. */
 static int32_t activate_bank_locked(uint32_t bank, uint64_t gen, const a9clut_rpc_select_req *want,
@@ -161,7 +173,7 @@ int32_t a9clut_cp_rpc_dispatch(const void *msg, uint32_t msg_src) {
     int size_ok = valid_request_size(req, (uint32_t)msg_size);
     if (!size_ok || !g_a9clut_cp.initialized) {
         init_reply(&rep, req, size_ok ? A9CLUT_ST_NOT_READY : A9CLUT_ST_BAD_ARG);
-        a9clut_cp_send_reply(&rep, (uint32_t)sizeof(rep), msg_src);
+        try_reply(&rep,msg_src);
         return 1;
     }
 
@@ -396,6 +408,6 @@ int32_t a9clut_cp_rpc_dispatch(const void *msg, uint32_t msg_src) {
         break;
     }
 
-    a9clut_cp_send_reply(&rep, (uint32_t)sizeof(rep), msg_src);
+    try_reply(&rep,msg_src);
     return 1;
 }

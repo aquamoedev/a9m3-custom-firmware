@@ -147,7 +147,7 @@ typedef struct {
 _Static_assert(sizeof(a9clut_library_commit_req)==80 && sizeof(a9clut_library_select_req)==88,
                "library activation wire layout");
 
-/* Common 32-byte RPC Reply (sent via CP 0x95AAEA -> 0x504F60 to AP 0x80020002) */
+/* Common 32-byte RPC reply to AP 0x80020002. Optional OSAL allocation. */
 typedef struct __attribute__((packed)) {
     uint8_t  msg_type;      /* +0x00: 1 (standard CP reply class) */
     uint8_t  op;            /* +0x01: echoed opcode */
