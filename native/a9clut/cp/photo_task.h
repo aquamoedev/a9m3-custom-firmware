@@ -10,13 +10,15 @@
 int a9photo_cp_resolve_job(const a9photo_settings_job *job, size_t n, a9clut_cp_selection *out);
 
 /* Research observer of the mutable source of a stock snapshot copy.
- * Zero-init once per CP lifetime. The observer calls must be serialized;
- * every writer must be bracketed, before its first and after its last store.
- * Overlap or an unmatched end cannot certify a source. */
+ * Zero-init once per CP lifetime. Serialize writer notifications with each
+ * other and bracket every native writer. Sampling may overlap a writer;
+ * it never waits or publishes a partial identity. */
 typedef struct {
-    uint32_t serial, writers, known, overlap;
-    a9clut_cp_selection selected;
+    uint32_t serial, writers, published, overlap;
+    uint32_t words[sizeof(a9clut_cp_selection)/sizeof(uint32_t)];
 } a9photo_settings_source;
+_Static_assert(sizeof(((a9photo_settings_source *)0)->words)==sizeof(a9clut_cp_selection),
+               "identity stored in whole atomic words");
 void a9photo_source_begin(a9photo_settings_source *s);
 void a9photo_source_end(a9photo_settings_source *s,const a9clut_cp_selection *verified);
 uint32_t a9photo_source_sample(const a9photo_settings_source *s,a9clut_cp_selection *out);

@@ -2,31 +2,47 @@
 #include "cache_common.h"
 
 void a9photo_source_begin(a9photo_settings_source *s) {
-    s->known=0;
+    __atomic_store_n(&s->published,0u,__ATOMIC_RELAXED);
+    /* A reader that sees any later payload store must also see this
+     * invalidation (or a newer serial) at its second stamp check. */
+    __atomic_thread_fence(__ATOMIC_RELEASE);
     if (s->writers) s->overlap=1;
     if (s->writers!=UINT32_MAX) ++s->writers;
     if (s->serial!=UINT32_MAX) ++s->serial;
 }
 void a9photo_source_end(a9photo_settings_source *s,const a9clut_cp_selection *verified) {
     if (!s->writers || s->writers==UINT32_MAX) {
-        s->known=0;
+        __atomic_store_n(&s->published,0u,__ATOMIC_RELEASE);
         s->serial=UINT32_MAX;
         return;
     }
     if (--s->writers) return;
     if (verified && !s->overlap && s->serial!=UINT32_MAX) {
-        cache_copy(&s->selected,verified,sizeof(s->selected));
-        s->known=1;
+        for (unsigned i=0;i<sizeof(s->words)/sizeof(s->words[0]);i++) {
+            uint32_t word;
+            __builtin_memcpy(&word,(const uint8_t *)verified+i*sizeof(word),sizeof(word));
+            __atomic_store_n(&s->words[i],word,__ATOMIC_RELAXED);
+        }
+        __atomic_store_n(&s->published,s->serial,__ATOMIC_RELEASE);
     }
     s->overlap=0;
 }
 uint32_t a9photo_source_sample(const a9photo_settings_source *s,a9clut_cp_selection *out) {
-    if (!s->known || !out) return 0;
-    cache_copy(out,&s->selected,sizeof(*out));
-    return s->serial;
+    if (!out) return 0;
+    uint32_t stamp=__atomic_load_n(&s->published,__ATOMIC_ACQUIRE);
+    if (!stamp) return 0;
+    a9clut_cp_selection local;
+    for (unsigned i=0;i<sizeof(s->words)/sizeof(s->words[0]);i++) {
+        uint32_t word=__atomic_load_n(&s->words[i],__ATOMIC_RELAXED);
+        __builtin_memcpy((uint8_t *)&local+i*sizeof(word),&word,sizeof(word));
+    }
+    __atomic_thread_fence(__ATOMIC_ACQUIRE);
+    if (__atomic_load_n(&s->published,__ATOMIC_RELAXED)!=stamp) return 0;
+    cache_copy(out,&local,sizeof(local));
+    return stamp;
 }
 int a9photo_source_unchanged(const a9photo_settings_source *s,uint32_t sample) {
-    return sample && s->known && sample==s->serial;
+    return sample && sample==__atomic_load_n(&s->published,__ATOMIC_ACQUIRE);
 }
 
 void a9photo_copy_begin(a9photo_settings_copy *c,const a9photo_settings_source *from,

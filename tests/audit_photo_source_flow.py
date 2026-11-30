@@ -219,7 +219,54 @@ def attach_ap_job(host,tmp,delivery=False):
     return entry,host.scratch+0x16000,2728
 
 
-def run(folder,tmp,delivery=False):
+def interrupt_sample(trace, a, b, *, legacy=False):
+    """Switch a real source after part of its 72-byte identity was loaded."""
+    peer,mu=trace.peer,trace.peer.mu
+    raw_a=trace.resolve(a)[1]
+    raw_b=trace.resolve(b)[1]
+    assert trace.deliver(a)
+    source,out=trace.source,trace.source+0x180
+    mu.mem_write(out,b'\xa5'*72)
+    ready=[]
+    def read(*args):
+        ready.append(True)
+    def pause(vm,*args):
+        if ready: vm.emu_stop()
+    read_hook=mu.hook_add(uc.UC_HOOK_MEM_READ,read,begin=source+16+32,end=source+16+35)
+    step_hook=mu.hook_add(uc.UC_HOOK_CODE,pause)
+    sp=peer.STACK_TOP-0x800
+    for reg,value in ((arm.UC_ARM_REG_SP,sp),(arm.UC_ARM_REG_R0,source),
+                      (arm.UC_ARM_REG_R1,out),(arm.UC_ARM_REG_LR,peer.RET_SENTINEL|1)):
+        mu.reg_write(reg,value)
+    try:
+        mu.emu_start(peer.syms['a9photo_source_sample']|1,peer.RET_SENTINEL,count=8000)
+        assert ready and mu.reg_read(arm.UC_ARM_REG_PC)!=peer.RET_SENTINEL
+    finally:
+        mu.hook_del(read_hook)
+        mu.hook_del(step_hook)
+    ctx=mu.context_save()
+    # Separate stack for the writer (including resolve and command handling).
+    peer.STACK_TOP-=0x4000
+    try:
+        assert trace.deliver(b)
+        fresh,identity=trace.sample(source)
+        assert fresh and identity==raw_b
+    finally:
+        peer.STACK_TOP+=0x4000
+        mu.context_restore(ctx)
+    mu.emu_start(mu.reg_read(arm.UC_ARM_REG_PC)|1,peer.RET_SENTINEL,count=8000)
+    assert mu.reg_read(arm.UC_ARM_REG_PC)==peer.RET_SENTINEL and mu.reg_read(arm.UC_ARM_REG_SP)==sp
+    serial=mu.reg_read(arm.UC_ARM_REG_R0)
+    actual=bytes(mu.mem_read(out,72))
+    if legacy:
+        assert serial==fresh and actual not in (raw_a,raw_b), (serial,fresh,actual.hex())
+        print('Old reader accepted mixed ACROS/Velvia identity with the new serial.')
+    else:
+        assert not serial and actual==b'\xa5'*72 and trace.sample(source)==(fresh,raw_b)
+        print('Interrupted read rejected without output; next read returned all of Velvia.')
+
+
+def run(folder,tmp,delivery=False,sample_only=None):
     c,a=component_modules(folder)
     with (folder/'lib/appFw.so').open('rb') as f:
         f.seek(SEND); gate=f.read(4)
@@ -253,6 +300,9 @@ def run(folder,tmp,delivery=False):
     a=send(during=lambda:choose(1))
     b=send(during=lambda:choose(None))
     assert a[80:-8]==b[80:-8] and a[:80]!=b[:80]
+    if sample_only:
+        interrupt_sample(trace,a,b,legacy=sample_only=='old')
+        return
     # A and B are both inactive now. Native-only and invalid inputs must
     # not be confused with either prior successful lookup.
     off=send(apply=False)
@@ -337,4 +387,5 @@ def run(folder,tmp,delivery=False):
 
 if __name__=='__main__':
     with tempfile.TemporaryDirectory() as tmp:
-        run(Path(sys.argv[1]),Path(tmp),delivery='--delivery' in sys.argv[2:])
+        run(Path(sys.argv[1]),Path(tmp),delivery='--delivery' in sys.argv[2:],
+            sample_only='old' if '--old-sample' in sys.argv else 'new' if '--sample' in sys.argv else None)
