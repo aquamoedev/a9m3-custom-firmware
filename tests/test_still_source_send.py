@@ -27,7 +27,9 @@ def main(directory=None):
             h.mu.mem_write(edit,struct.pack('<8hHH',*edits[index],100,0))
             assert h.request(ap.REQ_PREVIEW,index,0,edit)==0
             look=h.scratch+0x6000
-            assert h.call('a9clut_ap_frame_look',look)==1
+            if 'a9clut_ap_frame_selection' in h.syms:
+                assert h.call('a9clut_ap_frame_selection',look,0)==1
+            else: assert h.call('a9clut_ap_frame_look',look)==1
             assert struct.unpack('<8h',h.mu.mem_read(look+16,16))==actual[index]
         select(0)
         # One immutable source snapshot for the entire native send, even if

@@ -50,7 +50,7 @@ class OrdinarySend:
     def run(self,effective,*,selector=0,base=0,mode=0,flag=0,idx=0,invalid=False,
             apply=True,ordinary=True,other_object=False,damage=None,during=None,locked=False,
             receive=True,sequence=0x57210395,source_gate=0,outer=None,carrier=None,space=0,hlg=1,
-            native_values=None, capture_applied=False, job_projector=None):
+            native_values=None, capture_applied=False, job_projector=None, inline_epoch=None):
         h,mu=self.h,self.h.mu
         source,status,batch=h.scratch+0x18000,h.scratch+0x19000,h.scratch+0x1a000
         settings=bytearray(0xd88)
@@ -105,6 +105,9 @@ class OrdinarySend:
             assert not capture_applied
             wrapper,job_addr,job_size=job_projector
             mu.mem_write(job_addr-4,b'\xa5'*(job_size+8))
+            if inline_epoch is not None:
+                assert job_size==4+len(before)
+                mu.mem_write(job_addr,struct.pack('<I',inline_epoch))
             used=[]
             def enter_wrapper(m,*_):
                 if used: return  # the wrapper invokes the original projector once
@@ -147,7 +150,19 @@ class OrdinarySend:
         if job_projector:
             assert got==before  # the synchronous native buffer was never edited
             self.native_batch=got
-            got=self.job[80:-8]
+            if inline_epoch is None:
+                got=self.job[80:-8]
+            else:
+                assert self.job[:4]==struct.pack('<I',inline_epoch) and not receive
+                self.inline_wire=self.job[4:]
+                # Compare all payload bytes to the projected oracle, allowing
+                # only the 27 known tag positions on an eligible send. The CP
+                # independently validates and strips the tag in the pair test.
+                clean=bytearray(self.inline_wire)
+                if apply:
+                    from factory_still_batch_receive import COLORS
+                    for _,_,o,*_ in COLORS: clean[o+9:o+12]=bytes(3)
+                got=bytes(clean)
         assert got==expected, [(i,a,b) for i,(a,b) in enumerate(zip(got,expected)) if a!=b][:12]
         assert bytes(mu.mem_read(body_source,len(settings)))==settings
         if receive:

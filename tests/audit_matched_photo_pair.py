@@ -49,7 +49,8 @@ def run(folder,tmp):
         s=Scenario(pc,pa);h=s.ap
         assert h.request(ap.REQ_PREVIEW,0)==2 and h.rpc_log==[11]
         assert not h.call('a9clut_ap_frame_selection',h.scratch+0x6100,0)
-    s=Scenario(c,a);h,p=s.ap,s.cp;sender=OrdinarySend(h,gate,entry);encode=attach(h,tmp,False)
+    s=Scenario(c,a);h,p=s.ap,s.cp;sender=OrdinarySend(h,gate,entry);attach(h,tmp,False,projector=True)
+    projector=(h.syms['a9photo_project_inline'],h.scratch+0x16000,2644)
     def directory(name,*args):return p.call(p.syms['a9photo_dir_'+name],*args)&0xffffffff
     epoch=43;assert directory('session',epoch)==1  # pre-negotiated in this fixture only
     ids={};tagged=[]
@@ -61,11 +62,17 @@ def run(folder,tmp):
     addr=h.scratch+0x6100
     assert h.call('a9clut_ap_cached_cp_id',addr)==2 and bytes(h.mu.mem_read(addr,16))==new
     for i in (0,1):
-        b=sender.run(DEFAULTS,sequence=SEQ,native_values=DEFAULTS,capture_applied=True,receive=False,
+        b=sender.run(DEFAULTS,sequence=SEQ,native_values=DEFAULTS,job_projector=projector,inline_epoch=epoch,receive=False,
                      during=(lambda:choose(1)) if i==0 else None)
-        rec=sender.applied[:8]+sender.applied[16:];assert rec==ids[i]
-        rc,w=encode(b,epoch,rec);assert rc==1;tagged.append((b,w))
+        tagged.append((b,sender.inline_wire))
+    for kwargs in ({'selector':0x12,'base':11},{'source_gate':1},{'other_object':True},
+                   {'damage':lambda b:b.__setitem__(0x1c9,0xaa)}):
+        unmodified=sender.run(DEFAULTS,sequence=SEQ,native_values=DEFAULTS,job_projector=projector,
+                              inline_epoch=epoch,receive=False,apply=False,**kwargs)
+        assert sender.inline_wire==sender.native_batch==unmodified
     assert h.request(ap.REQ_OFF)==0 and not p.call(p.syms['a9clut_cp_read_selection'],p.SCRATCH+0x4100)
+    unmodified=sender.run(DEFAULTS,sequence=SEQ,native_values=DEFAULTS,job_projector=projector,inline_epoch=epoch,receive=False,apply=False)
+    assert unmodified==sender.native_batch==sender.inline_wire
     assert tagged[0][0]==tagged[1][0] and tagged[0][1]!=tagged[1][1]
     def resolve(w):
         buf=p.SCRATCH+0x9000;out=buf+0xb00
@@ -74,6 +81,15 @@ def run(folder,tmp):
         return rc,bytes(p.mu.mem_read(buf,len(w))),bytes(p.mu.mem_read(out,72))
     for i in (1,0):
         b,w=tagged[i];assert resolve(w)==(1,b,ids[i])
+    # With a distinguishable original value, verify identity + scalar projection
+    # come from the same call, while caller-owned stock bytes stay unchanged.
+    choose(0)
+    raw_values=(-3,1,-2,2,-1,6,2,4)
+    projected=sender.run(DEFAULTS,sequence=SEQ,native_values=raw_values,job_projector=projector,
+                         inline_epoch=epoch,receive=False)
+    assert sum(x!=y for x,y in zip(projected,sender.native_batch,strict=True))==8
+    assert resolve(sender.inline_wire)==(1,projected,ids[0])
+    assert h.request(ap.REQ_OFF)==0
     task_handoff(tmp,p,sender,resolve,tagged,ids)
     print('PASS: matched normalized research CP ID',new.hex(),'; both mixed pairs withheld tables; directory auto-registered in the same CP VM.')
 
