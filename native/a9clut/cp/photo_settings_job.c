@@ -1,6 +1,34 @@
 #include "photo_task.h"
 #include "cache_common.h"
 
+void a9photo_source_begin(a9photo_settings_source *s) {
+    s->known=0;
+    if (s->writers) s->overlap=1;
+    if (s->writers!=UINT32_MAX) ++s->writers;
+    if (s->serial!=UINT32_MAX) ++s->serial;
+}
+void a9photo_source_end(a9photo_settings_source *s,const a9clut_cp_selection *verified) {
+    if (!s->writers || s->writers==UINT32_MAX) {
+        s->known=0;
+        s->serial=UINT32_MAX;
+        return;
+    }
+    if (--s->writers) return;
+    if (verified && !s->overlap && s->serial!=UINT32_MAX) {
+        cache_copy(&s->selected,verified,sizeof(s->selected));
+        s->known=1;
+    }
+    s->overlap=0;
+}
+uint32_t a9photo_source_sample(const a9photo_settings_source *s,a9clut_cp_selection *out) {
+    if (!s->known || !out) return 0;
+    cache_copy(out,&s->selected,sizeof(*out));
+    return s->serial;
+}
+int a9photo_source_unchanged(const a9photo_settings_source *s,uint32_t sample) {
+    return sample && s->known && sample==s->serial;
+}
+
 /* Only resolves color identity; does not forward or dispatch native commands.
  * Returns -1 for invalid, 0 for native, 1 for a verified resident endpoint.
  * The caller must clear prior attribution on *both* nonpositive results.

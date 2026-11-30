@@ -28,7 +28,9 @@ from test_still_identity import DEFAULTS, SEQ, APWithCP, ap, cp
 class SourceFlow:
     def __init__(self, native, receiver, peer):
         self.native, self.receiver, self.peer = native, receiver, peer
-        self.current = self.snapshot = self.copying = None
+        self.snapshot = self.copying = None
+        self.source=0x47000000
+        peer.mu.mem_map(self.source,0x1000)
         self.writes = set()
         self.epoch = 0
         mu = native.vm
@@ -47,21 +49,48 @@ class SourceFlow:
         if rc!=1: assert raw==b'\xa5'*72
         return rc,raw if rc==1 else None
 
+    def source_call(self,name,*args):
+        return self.peer.call(self.peer.syms['a9photo_source_'+name],self.source,*args)
+
+    def sample(self):
+        out=self.source+0x100
+        serial=self.source_call('sample',out)
+        return serial,bytes(self.peer.mu.mem_read(out,72)) if serial else None
+
+    @property
+    def current(self):
+        return self.sample()[1]
+
+    def stage(self,raw,batch):
+        self.source_call('begin')
+        out=self.source+0x200
+        try:
+            rx=self.receiver.receive(batch)
+            self.native.stage(rx.settings_payload)
+            if raw is not None: self.peer.mu.mem_write(out,raw)
+        except BaseException:
+            self.source_call('end',0)
+            raise
+        self.source_call('end',out if raw is not None else 0)
+        return rx
+
     def deliver(self, job):
         # Only the delivery of the entire immutable object is simulated.
-        rc,self.current=self.resolve(job)
-        if rc not in (0,1): return False
-        rx = self.receiver.receive(job[80:-8])
+        rc,raw=self.resolve(job)
+        if rc not in (0,1):
+            self.source_call('begin')
+            self.source_call('end',0)
+            return False
+        rx = self.stage(raw,job[80:-8])
         fields = {(SOURCE+offset,width) for _,offset,width in COLOR}
         assert {(w.address,len(w.stored)) for w in rx.writes} == fields
-        self.native.stage(rx.settings_payload)
         return True
 
     def begin(self, mu, *args):
         vals = tuple(mu.reg_read(reg) for reg in (arm.UC_ARM_REG_R0,arm.UC_ARM_REG_R1,arm.UC_ARM_REG_R2))
         assert vals == (PAYLOAD,SOURCE,PAYLOAD_BYTES)
         self.snapshot = None
-        self.copying = (self.current,)
+        self.copying = self.sample()
         self.writes.clear()
 
     def write(self, mu, access, address, size, value, data):
@@ -72,7 +101,8 @@ class SourceFlow:
 
     def end(self, mu, *args):
         assert self.copying is not None and self.writes == set(range(PAYLOAD_BYTES))
-        self.snapshot, = self.copying
+        serial,raw = self.copying
+        self.snapshot = raw if self.source_call('unchanged',serial) else None
         self.copying = None
 
     def capture(self,pool,*,refresh=0,inside=None):
@@ -118,7 +148,8 @@ class SourceFlow:
 def attach_tasks(p,tmp,delivery=False):
     entries=['a9photo_'+s for s in ('ordinary_creation_begin','ordinary_source_observed',
         'ordinary_snapshot_observed','ordinary_image_acquired','bind_st','read_selection','before_final_return',
-        'pqd_sources','ordinary_snapshot_invalidated')]+['a9photo_cp_resolve_job']
+        'pqd_sources','ordinary_snapshot_invalidated','source_begin','source_end','source_sample',
+        'source_unchanged')]+['a9photo_cp_resolve_job']
     delivery_entries=['a9photo_'+s for s in ('lane_init','lane_retire','lane_reopen','rx_piece','rx_start','rx_finish','rx_cancel','rx_receipt')]
     if delivery: entries+=delivery_entries
     layout=tmp/'tasks.ld'
@@ -249,6 +280,24 @@ def run(folder,tmp,delivery=False):
         for ptr,curve in zip(pointers,curves,strict=True):
             assert bytes(pool.mu.mem_read(ptr,576))==bytes(curve)+struct.pack('<I',2)
         pool.release_native(task,registered=True)
+    # Replace current settings *during* the native word copy. Both jobs
+    # have identical native bytes, even when the recipe goes A -> B -> A.
+    for replacements in ((b,), (b,a)):
+        assert trace.deliver(a)
+        seen=[]
+        def midway(*args):
+            if not seen:
+                seen.append(True)
+                for job in replacements: assert trace.deliver(job)
+        hook=model.vm.hook_add(uc.UC_HOOK_MEM_WRITE,midway,begin=PAYLOAD+0x400,end=PAYLOAD+0x403)
+        try: model.mode_copy(0,0)
+        finally: model.vm.hook_del(hook)
+        assert seen and trace.snapshot is None, 'source changed while copying identical native bytes'
+        task,ticket=trace.capture(pool)
+        assert not ticket
+        pool.release_native(task,registered=False)
+        model.mode_copy(0,0)
+        assert trace.snapshot==trace.resolve(replacements[-1])[1]
     print('AP-authored jobs: identical native batches, distinct ACROS/Velvia, Off and other native style; '
           'CP rejected corrupt and inconsistent records. Reverse B/A/A identity and seven photo curves matched.')
 

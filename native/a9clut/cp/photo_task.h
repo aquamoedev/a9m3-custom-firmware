@@ -9,6 +9,19 @@
  * must discard prior current-settings attribution on either result. */
 int a9photo_cp_resolve_job(const a9photo_settings_job *job, size_t n, a9clut_cp_selection *out);
 
+/* Research observer of the mutable source of a stock snapshot copy.
+ * Zero-init once per CP lifetime. The observer calls must be serialized;
+ * every writer must be bracketed, before its first and after its last store.
+ * Overlap or an unmatched end cannot certify a source. */
+typedef struct {
+    uint32_t serial, writers, known, overlap;
+    a9clut_cp_selection selected;
+} a9photo_settings_source;
+void a9photo_source_begin(a9photo_settings_source *s);
+void a9photo_source_end(a9photo_settings_source *s,const a9clut_cp_selection *verified);
+uint32_t a9photo_source_sample(const a9photo_settings_source *s,a9clut_cp_selection *out);
+int a9photo_source_unchanged(const a9photo_settings_source *s,uint32_t sample);
+
 /* ImageParam_Capture and Share draw from one dynamic pool. A ticket denotes
  * one occupation in this CP session, not an exposure or the task's sequence. */
 #define A9PHOTO_MAX_SLOTS 490u

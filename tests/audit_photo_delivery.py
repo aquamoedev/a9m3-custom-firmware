@@ -46,12 +46,10 @@ def check(h,p,trace,a,b,off,native):
     def effect(job,native_only=False):
         if native_only:
             # Fallback uses only the preexisting native settings send.
-            trace.current=None
             fallback=bytes(h.mu.mem_read(saved,len(native)))
             assert fallback==native
-            out=trace.receiver.receive(fallback)
+            out=trace.stage(None,fallback)
             assert len(out.writes)==9
-            trace.native.stage(out.settings_payload)
         else:
             assert trace.deliver(job)
         effects.append((fallback if native_only else job[80:-8],trace.current))
