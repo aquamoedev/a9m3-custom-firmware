@@ -101,8 +101,8 @@ class FactoryStillBatchReceive:
         if hashlib.sha256(self.stock).hexdigest() != STOCK_SHA:
             raise ValueError('expected the original A9M3 4.00 CP image')
 
-    def receive(self, packet, *, on_other=None):
-        """Run one batch. on_other(record) observes each skipped native call."""
+    def receive(self, packet, *, on_other=None, on_packet_read=None):
+        """Optional observers: skipped calls; executed CPU reads (PC, relative offset, size)."""
         packet = bytes(packet)
         if (len(packet) != PACKET_SIZE or packet[0] != 5
                 or struct.unpack_from('<H', packet, 2)[0] != OUTER_COMMAND):
@@ -171,6 +171,10 @@ class FactoryStillBatchReceive:
                 raise AssertionError(f'unexpected native settings store at {pc:#x}')
             writes.append(ColorWrite(name, record, pc, addr, value.to_bytes(size, 'little')))
 
+        if on_packet_read is not None:
+            def observe_read(vm, _access, address, size, _value, _user):
+                on_packet_read(reg(arm.UC_ARM_REG_PC), address-PACKET, size)
+            mu.hook_add(uc.UC_HOOK_MEM_READ, observe_read, begin=PACKET, end=PACKET+PACKET_SIZE-1)
         mu.hook_add(uc.UC_HOOK_CODE, trace)
         mu.hook_add(uc.UC_HOOK_MEM_WRITE, observe_store, begin=SETTINGS, end=SETTINGS + 0xFFF)
         mu.reg_write(arm.UC_ARM_REG_R0, PACKET)
