@@ -135,6 +135,10 @@ int32_t a9clut_ap_backend_init(void);
 int32_t a9clut_ap_ipc_ping(uint32_t *out_active_marker);
 /* Fresh diagnostic RPC; independent of the worker's once-per-session probe. */
 int32_t a9clut_ap_read_cp_build_id(uint8_t out[16]);
+/* Last identity check by the look worker during this power session.
+ * Never sends a request or waits for a writer. Only valid IDs fill out. */
+enum { A9CP_ID_UNKNOWN, A9CP_ID_UNAVAILABLE, A9CP_ID_MATCH, A9CP_ID_OTHER };
+unsigned a9clut_ap_cached_cp_id(uint8_t out[16]);
 extern const volatile uint8_t a9clut_expected_cp_id[16];
 int32_t a9clut_ap_ipc_upload(const p4_json_result *res, const p6_settings *st,
                              uint32_t activate, uint32_t *out_bank,

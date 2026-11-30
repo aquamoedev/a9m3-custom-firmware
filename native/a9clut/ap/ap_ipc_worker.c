@@ -255,6 +255,19 @@ static struct {
     uint64_t retry_after_ms;
 } cp_peer;
 
+static struct { uint32_t session, status; uint8_t id[16]; } observed_peer;
+
+unsigned a9clut_ap_cached_cp_id(uint8_t out[16]) {
+    uint32_t expected=0;
+    if (!out || !__atomic_compare_exchange_n(&g_a9clut_ap.lock,&expected,1u,0,
+            __ATOMIC_ACQUIRE,__ATOMIC_RELAXED)) return A9CP_ID_UNKNOWN;
+    unsigned status=observed_peer.session==power_session() ? observed_peer.status : A9CP_ID_UNKNOWN;
+    if (status==A9CP_ID_MATCH || status==A9CP_ID_OTHER)
+        cache_copy(out,observed_peer.id,sizeof(observed_peer.id));
+    ap_unlock();
+    return status;
+}
+
 static int peer_can_apply(uint32_t session, int user_selection) {
     if (session != power_session()) return 0;
     if (cp_peer.session != session) {
@@ -283,6 +296,14 @@ static int peer_can_apply(uint32_t session, int user_selection) {
             /* request_build_id already rejects an all-zero reply. */
             cp_peer.compatible = !mismatch;
         }
+        ap_lock();
+        observed_peer.session=session;
+        observed_peer.status=A9CP_ID_UNAVAILABLE;
+        if (rc==A9CLUT_ST_OK) {
+            cache_copy(observed_peer.id,id,sizeof(id));
+            observed_peer.status=cp_peer.compatible ? A9CP_ID_MATCH : A9CP_ID_OTHER;
+        }
+        ap_unlock();
     }
     return session == power_session() && cp_peer.compatible;
 }

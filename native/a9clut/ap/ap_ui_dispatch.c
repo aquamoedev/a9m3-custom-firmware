@@ -366,6 +366,35 @@ static int is_evt_sub_dial(uint32_t e) {
            e == A9CLUT_EVT_DIAL_SUB_CW_2 || e == A9CLUT_EVT_DIAL_SUB_CCW_2;
 }
 
+/* Show the last received ID, never the ID stamped into the AP. Its first
+ * eight hex digits fit this label; the worker compares all sixteen bytes. */
+static const char *peer_label(char out[129], int saved, int partial, const char *fallback) {
+#if !defined(A9CLUT_NATIVE_SCALARS) && !defined(A9CLUT_LIBRARY_ONLY)
+    uint8_t id[16];
+    unsigned state=a9clut_ap_cached_cp_id(id);
+    if (state==A9CP_ID_UNAVAILABLE && partial)
+        return saved ? "Saved. No CP ID" : "Native only. No CP ID";
+    if (state==A9CP_ID_MATCH && partial)
+        return saved ? "Saved. CP OK; LUT unconfirmed" : "CP OK; LUT unconfirmed";
+    const char *prefix=state==A9CP_ID_OTHER ? (saved ? "Saved. Other CP: " : "Other CP: ") :
+        state==A9CP_ID_MATCH && saved ? "Saved. CP OK: " : NULL;
+    if (prefix) {
+        static const char hex[]="0123456789abcdef";
+        unsigned n=0;
+        while (*prefix) out[n++]=*prefix++;
+        for (unsigned i=0;i<4;i++) {
+            out[n++]=hex[id[i]>>4];
+            out[n++]=hex[id[i]&15];
+        }
+        out[n]=0;
+        return out;
+    }
+#else
+    (void)out; (void)saved; (void)partial;
+#endif
+    return fallback;
+}
+
 /* 0xC6 (scr7036_0029) LIST selector presenter post-update: shows actual LUT name */
 void a9clut_hook_c6_pres_update(void *presenter) {
     a9clut_ui_state *ui = &g_a9clut_ui;
@@ -391,6 +420,8 @@ void a9clut_hook_c6_pres_update(void *presenter) {
                 ui->selector_status == A9CLUT_SEL_SAVED ?
                     (ui->preview_failed == 2u ? "Saved. LUT unconfirmed" : "Saved. MENU: back") :
                     "Save unconfirmed. Reopen.";
+            if (ui->selector_status==A9CLUT_SEL_SAVED && ui->focused_slot<P4L_SLOTS)
+                text=peer_label(label,1,ui->preview_failed==2u,text);
             set_dialog_text(view, 0x108u, text);
             return;
         }
@@ -401,7 +432,7 @@ void a9clut_hook_c6_pres_update(void *presenter) {
     }
     if (ui->preview_failed) {
         set_dialog_text(view, 0x108u, ui->preview_failed == 2u ?
-            "Native only. LUT unconfirmed" : "Preview unavailable");
+            peer_label(label,0,1,"Native only. LUT unconfirmed") : "Preview unavailable");
         return;
     }
     if (ui->focused_slot == P4L_OFF_SLOT) {

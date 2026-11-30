@@ -52,17 +52,21 @@ def verify(folder):
         h.callback(h.registered_jobs[-1][1],2)
         h.paint()
         fallback='a9clut_ap_read_native_preview' in elf[1]
-        assert h.labels[-1]==('Native only. LUT unconfirmed' if fallback else 'Preview unavailable')
+        observed='a9clut_ap_cached_cp_id' in elf[1]
+        assert h.labels[-1]==('Native only. No CP ID' if observed else
+                              'Native only. LUT unconfirmed' if fallback else 'Preview unavailable')
         assert h.rpc_log==['no reply']
         h.key(ok)
         h.callback(h.registered_jobs[-1][1],2)
         h.paint()
-        assert h.labels[-1]==('Saved. LUT unconfirmed' if fallback else 'Save unconfirmed. Reopen.')
+        assert h.labels[-1]==('Saved. No CP ID' if observed else
+                              'Saved. LUT unconfirmed' if fallback else 'Save unconfirmed. Reopen.')
         assert 1<=len(h.rpc_log)<=2 and h.elapsed_sleeps==len(h.rpc_log)
         count=len(h.rpc_log)
         if fallback:
             assert h.refresh_requests
-            assert not h.call('a9clut_ap_frame_look',h.scratch+0x4800)
+            reader='a9clut_ap_frame_selection' if 'a9clut_ap_frame_selection' in elf[1] else 'a9clut_ap_frame_look'
+            assert not h.call(reader,h.scratch+0x4800)
         h.key(menu)
         req=h.scratch+0x2800
         h.mu.mem_write(req+0xf0,struct.pack('<II',0,0))
