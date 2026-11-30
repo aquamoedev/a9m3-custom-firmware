@@ -37,9 +37,13 @@ class Inputs(Replay):
             if key==self.invalid:struct.pack_into('<H',reply,6,0x54)
             m.mem_write(MSG,bytes(reply))
         m.reg_write(arm.UC_ARM_REG_R0,0) # mapped BX LR returns to the actual caller
-    def check(self,input_pair,output_pair,invalid=None):
-        src,dst=0x91000001,0x92000002; self.calls=[]; self.invalid=invalid
-        self.pairs={src:input_pair,dst:output_pair};self.put(TASK+0x5bf4,src);self.put(TASK+0x5c10,dst)
+    def check(self,input_pair,output_pair,invalid=None,*,keep_task_handles=False):
+        if not keep_task_handles:
+            self.put(TASK+0x5bf4,0x91000001);self.put(TASK+0x5c10,0x92000002)
+        src,=self.words(TASK+0x5bf4,1);dst,=self.words(TASK+0x5c10,1)
+        assert src and dst and src!=dst
+        self.calls=[]; self.invalid=invalid
+        self.pairs={src:input_pair,dst:output_pair}
         self.vm.mem_write(STACK-0x400,bytes(0x800))
         self.run(0x4dc32c,FAILURE if invalid else 0x4dc3e2,r4=TASK,sp=STACK,count=7000)
         assert self.calls==([src] if invalid==src else [src,dst])
