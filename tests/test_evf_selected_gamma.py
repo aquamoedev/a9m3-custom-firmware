@@ -55,7 +55,7 @@ def scenario_modules(tmp, directory=None):
 
 
 class Scenario:
-    def __init__(self, c, a, *, ap_type=APWithCP):
+    def __init__(self, c, a, *, ap_type=APWithCP, boot_peer=True):
         files = {}
         for name, digest in native.LOOKS:
             raw = (native.ROOT/'build/a7m4-public-looks'/f'filters_fuji_{name}.json').read_bytes()
@@ -66,7 +66,8 @@ class Scenario:
         self.cp = cp.CpUnicornHarness(*c,synthetic_gamma=False)
         self.ap = ap_type(*a,0x10000000,files)
         self.ap.peer = self.cp
-        self.cp.call(self.cp.syms['a9clut_cp_boot_init'])
+        if boot_peer:
+            self.cp.call(self.cp.syms['a9clut_cp_boot_init'])
         assert self.ap.request(ap.REQ_SCAN)==0
         for i in range(2):
             assert self.ap.request(ap.REQ_IMPORT,i,i)==0

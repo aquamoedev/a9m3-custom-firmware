@@ -252,19 +252,29 @@ __attribute__((retain)) int32_t a9clut_ap_read_cp_build_id(uint8_t out[16]) {
 static struct {
     uint32_t session;
     unsigned probed, compatible;
+    uint64_t retry_after_ms;
 } cp_peer;
 
-static int peer_can_apply(uint32_t session) {
+static int peer_can_apply(uint32_t session, int user_selection) {
     if (session != power_session()) return 0;
     if (cp_peer.session != session) {
         cp_peer.session = session;
         cp_peer.probed = cp_peer.compatible = 0;
+        cp_peer.retry_after_ms = 0;
     }
-    if (!cp_peer.probed) {
+    if (!cp_peer.probed || (user_selection && cp_peer.retry_after_ms &&
+                            rpc_millis() >= cp_peer.retry_after_ms)) {
         uint8_t id[16];
         int32_t rc = request_build_id(session, id);
         /* A concurrent diagnostic may own the mailbox. No probe was sent. */
         if (rc == AP_MAILBOX_BUSY) return 0;
+        /* One late identity check per session after an uncertain startup.
+         * Never retry here in a loop or on capture, Off or restore. */
+        cp_peer.retry_after_ms = 0;
+        if (!cp_peer.probed && (rc == A9CLUT_ST_NOT_READY || rc == AP_REPLY_UNCERTAIN)) {
+            uint64_t now = rpc_millis();
+            if (now) cp_peer.retry_after_ms = now + 5000u;
+        }
         cp_peer.probed = 1;
         if (rc == A9CLUT_ST_OK) {
             unsigned mismatch = 0;
@@ -801,7 +811,7 @@ static int32_t apply_slot(uint32_t slot, const p6_settings *st, int is_commit, u
     if (!is_commit) return P4L_OK;
     return p6_library_commit(ctx, slot, &ctx->current.slot[slot].id, st);
 #else
-    int use_peer = is_commit ? 0 : peer_can_apply(session);
+    int use_peer = is_commit ? 0 : peer_can_apply(session, preview_ticket != 0);
     if (session != power_session()) return P4L_CANCELED;
     if (preview_superseded(preview_ticket)) return P4L_NOOP;
     if (!is_commit && !use_peer) return A9CLUT_NATIVE_ONLY;
@@ -824,7 +834,7 @@ static int32_t apply_slot(uint32_t slot, const p6_settings *st, int is_commit, u
             clut_free(compiled);
             return rc;
         }
-        use_peer = peer_can_apply(session);
+        use_peer = peer_can_apply(session, 1);
         if (!use_peer) {
             clut_free(compiled);
             return session == power_session() ? A9CLUT_NATIVE_ONLY : P4L_UNCERTAIN;
@@ -936,7 +946,7 @@ static int32_t stop_runtime(uint32_t session, uint32_t preview_ticket) {
 #ifdef A9CLUT_NATIVE_SCALARS
     return session == power_session() ? P4L_OK : P4L_CANCELED;
 #else
-    int use_peer = peer_can_apply(session);
+    int use_peer = peer_can_apply(session, 0);
     if (session != power_session()) return P4L_UNCERTAIN;
     if (preview_superseded(preview_ticket)) return P4L_NOOP;
     if (!use_peer) return A9CLUT_NATIVE_ONLY;
