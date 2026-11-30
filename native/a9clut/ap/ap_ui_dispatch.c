@@ -600,17 +600,20 @@ void a9clut_hook_c7_pres_update(void *presenter) {
 static void adjust_detail_cell(a9clut_ui_state *ui, int32_t dir) {
     uint32_t c = ui->detail_cell;
     if (c < 8u) {
-        int32_t v = (int32_t)ui->edit_settings.delta[c] + dir;
+        int16_t before = ui->edit_settings.delta[c];
+        int32_t v = (int32_t)before + dir;
         if (v < -32) v = -32;
         if (v > 32)  v = 32;
         ui->edit_settings.delta[c] = (int16_t)v;
         clamp_ui_settings(&ui->edit_settings, ui->slot_defaults);
+        if (ui->edit_settings.delta[c] == before) return;
     } else if (c == A9CLUT_DETAIL_CELL_STRENGTH) {
         int32_t s = (int32_t)ui->edit_settings.strength + dir * 10;
         if (s < 10)  s = 10;
         if (s > 100) s = 100;
+        if (ui->edit_settings.strength == (uint16_t)s) return;
         ui->edit_settings.strength = (uint16_t)s;
-    }
+    } else return;
     a9clut_ui_queue_preview(ui);
 }
 
