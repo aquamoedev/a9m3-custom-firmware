@@ -60,7 +60,7 @@ __attribute__((retain)) int a9clut_cp_live_direct_st(void) {
     return a9clut_cp_live_ticket()!=0;
 }
 
-/* The real-time record named this library slot and immutable bank. Copy
+/* The real-time record qualified the current library activation. Copy
  * only across a stable native application. A future exposure caller must
  * still establish which original Image owns its copy. */
 __attribute__((retain)) uint32_t a9clut_cp_read_applied_look(a9clut_cp_selection *out) {
@@ -84,11 +84,9 @@ static int has_direct_origin(const void *msg, uintptr_t lr) {
     if (prefix[-3] != A9CLUT_IPC_AP_SRC_ID || prefix[-2] != A9CLUT_LIVE_ORIGIN_SIZE)
         return 0;
     const uint8_t *p = (const uint8_t *)msg;
-    if (p[0]!=5u || p[2]!=0x2fu || p[3]!=0x40u || p[8]!=0u ||
-        p[9]!=LIVE_TAG_MAGIC || p[10]<LIVE_TAG_BANK || p[11]<LIVE_TAG_SLOT) return 0;
-    uint32_t bank=p[10]-LIVE_TAG_BANK, slot=p[11]-LIVE_TAG_SLOT;
-    return bank<P6C_BANKS && slot<A9CLUT_LIBRARY_SLOTS &&
-        __atomic_load_n(&g_a9clut_cp.active_library,__ATOMIC_ACQUIRE)==(((slot+1u)<<8)|bank);
+    if (p[0]!=5u || p[2]!=0x2fu || p[3]!=0x40u || p[8]!=0u) return 0;
+    uint32_t serial=live_tag_read(p+9);
+    return serial && serial==__atomic_load_n(&g_a9clut_cp.active_serial,__ATOMIC_ACQUIRE);
 }
 
 uint32_t a9clut_cp_live_style(const void *msg, uintptr_t lr) {

@@ -456,8 +456,12 @@ class ApUnicornHarness:
                     st_code = -3
             elif op == OP_OFF:
                 self.cp_active_marker = 0
+            marker = self.cp_active_marker
+            if ('a9clut_ap_live_serial' in self.syms and not st_code and
+                    op in (OP_LIBRARY_COMMIT, OP_LIBRARY_SELECT)):
+                marker |= seq << 8
             reply = struct.pack("<BBHIIiIIII", 1, op, A9CLUT_IPC_API_ID, A9CLUT_RPC_MAGIC,
-                                seq, st_code, bank, self.cp_active_marker,
+                                seq, st_code, bank, marker,
                                 gen & 0xFFFFFFFF, gen >> 32)
             mu.mem_write(rep_p, reply)
         elif nm == "orig_leaf_402f":

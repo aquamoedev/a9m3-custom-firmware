@@ -156,7 +156,8 @@ typedef struct __attribute__((packed)) {
     uint32_t seq;           /* +0x08: echoed sequence */
     int32_t  status;        /* +0x0C: enum a9clut_rpc_status */
     uint32_t bank;          /* +0x10: bank index (0..62) or 0xFFFFFFFF */
-    uint32_t style_marker;  /* +0x14: 0xC0..0xFE when active, else 0 */
+    uint32_t style_marker;  /* +0x14: marker in low byte; successful library
+                             * activation alone returns its serial above bit 7 */
     uint32_t gen_lo;        /* +0x18: bank generation low 32 bits */
     uint32_t gen_hi;        /* +0x1C: bank generation high 32 bits */
 } a9clut_rpc_reply;

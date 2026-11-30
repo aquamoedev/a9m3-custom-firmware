@@ -1,6 +1,7 @@
 #include "cp_engine.h"
 #include "cache_common.h"
 #include "live_origin.h"
+#include "live_style_tag.h"
 #include <stddef.h>
 
 /* Written by the host packager in our linked read-only section. Source-only
@@ -39,8 +40,14 @@ static void init_reply(a9clut_rpc_reply *rep, const a9clut_rpc_req_hdr *req, int
 /* Activate a published (bank, gen) as the live active marker, holding a lease
  * throughout and releasing the prior active lease only AFTER the switch. */
 static int32_t activate_bank_locked(uint32_t bank, uint64_t gen, const a9clut_rpc_select_req *want,
-                                    const a9clut_library_source *source) {
+                                    const a9clut_library_source *source, uint32_t seq) {
     if (bank >= P6C_BANKS || !gen) return A9CLUT_ST_BAD_ARG;
+    uint32_t serial=0;
+    if (source) {
+        serial=g_a9clut_cp.last_serial+1u;
+        if (seq>serial) serial=seq;
+        if (serial>LIVE_SERIAL_MAX) return A9CLUT_ST_STATE;
+    }
     p6c_lease new_lease = { 0, 0, 0 };
     int rc = p6c_acquire(&g_a9clut_cp.cache, bank, gen, &new_lease);
     if (rc == P6C_STALE || (want && rc == P6C_BUSY && !p6c_refs(&g_a9clut_cp.cache, bank)))
@@ -59,12 +66,17 @@ static int32_t activate_bank_locked(uint32_t bank, uint64_t gen, const a9clut_rp
     }
 
     p6c_lease old_lease = g_a9clut_cp.active_lease;
+    __atomic_store_n(&g_a9clut_cp.active_serial, 0u, __ATOMIC_RELEASE);
     __atomic_store_n(&g_a9clut_cp.active_library, 0u, __ATOMIC_RELEASE);
     a9clut_cp_live_invalidate();
     g_a9clut_cp.active_lease  = new_lease;
     __atomic_store_n(&g_a9clut_cp.active_marker, a9clut_bank_to_marker(bank), __ATOMIC_RELEASE);
     if (source) __atomic_store_n(&g_a9clut_cp.active_library,
                                  ((source->slot + 1u) << 8) | bank, __ATOMIC_RELEASE);
+    if (serial) {
+        g_a9clut_cp.last_serial=serial;
+        __atomic_store_n(&g_a9clut_cp.active_serial,serial,__ATOMIC_RELEASE);
+    }
     __asm__ volatile("dmb sy" ::: "memory");
 
     if (old_lease.held) {
@@ -74,6 +86,8 @@ static int32_t activate_bank_locked(uint32_t bank, uint64_t gen, const a9clut_rp
 }
 
 static void deactivate_active_locked(void) {
+    __atomic_store_n(&g_a9clut_cp.active_serial,0u,__ATOMIC_RELEASE);
+    a9clut_cp_live_invalidate();
     p6c_lease old_lease = g_a9clut_cp.active_lease;
     __atomic_store_n(&g_a9clut_cp.active_library, 0u, __ATOMIC_RELEASE);
     __atomic_store_n(&g_a9clut_cp.active_marker, 0u, __ATOMIC_RELEASE);
@@ -176,7 +190,6 @@ int32_t a9clut_cp_rpc_dispatch(const void *msg, uint32_t msg_src) {
     }
 
     case A9CLUT_OP_OFF: {
-        a9clut_cp_live_invalidate();
         deactivate_active_locked();
         init_reply(&rep, req, A9CLUT_ST_OK);
         break;
@@ -253,6 +266,11 @@ int32_t a9clut_cp_rpc_dispatch(const void *msg, uint32_t msg_src) {
                 break;
             }
             source = &((const a9clut_library_commit_req *)msg)->source;
+            if (g_a9clut_cp.last_serial==LIVE_SERIAL_MAX || req->seq>LIVE_SERIAL_MAX) {
+                abort_upload_locked();
+                init_reply(&rep, req, A9CLUT_ST_STATE);
+                break;
+            }
             if (source->slot >= A9CLUT_LIBRARY_SLOTS || !source->revision ||
                 source->revision != header->revision || !cache_equal(source->uuid, header->uuid, 16u)) {
                 abort_upload_locked();
@@ -341,10 +359,11 @@ int32_t a9clut_cp_rpc_dispatch(const void *msg, uint32_t msg_src) {
         uint64_t pub_gen = pub.generation;
         int32_t act_rc = A9CLUT_ST_OK;
         if (creq->flags & 1u) {
-            act_rc = activate_bank_locked(bank, pub_gen, NULL, source);
+            act_rc = activate_bank_locked(bank, pub_gen, NULL, source, req->seq);
         }
 
         init_reply(&rep, req, act_rc);
+        if (source && act_rc==A9CLUT_ST_OK) rep.style_marker |= g_a9clut_cp.last_serial<<8;
         rep.bank   = bank;
         rep.gen_lo = (uint32_t)pub_gen;
         rep.gen_hi = (uint32_t)(pub_gen >> 32);
@@ -366,8 +385,9 @@ int32_t a9clut_cp_rpc_dispatch(const void *msg, uint32_t msg_src) {
             break;
         }
         uint64_t gen  = (uint64_t)req->arg2 | ((uint64_t)req->arg3 << 32);
-        int32_t rc = activate_bank_locked(bank, gen, (const a9clut_rpc_select_req *)msg, source);
+        int32_t rc = activate_bank_locked(bank, gen, (const a9clut_rpc_select_req *)msg, source, req->seq);
         init_reply(&rep, req, rc);
+        if (source && rc==A9CLUT_ST_OK) rep.style_marker |= g_a9clut_cp.last_serial<<8;
         break;
     }
 

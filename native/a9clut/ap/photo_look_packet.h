@@ -50,6 +50,7 @@ _Static_assert(offsetof(a9clut_still_source_look, generation) == 0 &&
 int a9clut_saved_still_values(int16_t out[8]);
 int a9clut_ap_frame_look(a9clut_frame_look *out);
 int a9clut_ap_frame_selection(a9clut_frame_look *out, a9clut_library_source *library);
+uint32_t a9clut_ap_live_serial(uint32_t *session);
 /* Research AP only. Copy the registered ordinary settings identity during
  * its synchronous lifetime. A miss leaves out untouched. The caller must
  * supply the settings pointer and native sequence from the same invocation.

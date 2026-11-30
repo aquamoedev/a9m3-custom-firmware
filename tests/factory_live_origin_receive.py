@@ -93,7 +93,7 @@ class LiveOriginReceiver:
 def check_live_origin(peer, image, selected_record, *, turn_off=None):
     """Use the selected AP record that corresponds to this peer's active recipe."""
     tag = bytes(selected_record[9:12])
-    assert len(tag)==3 and tag[0]==0x53
+    assert len(tag)==3 and (tag[0]==0x53 or tag[0]&0x80)
     rx = LiveOriginReceiver(peer, image)
     assert not rx.direct()
     assert not rx.receive(native_style(1))  # Plain ST, zero original padding.

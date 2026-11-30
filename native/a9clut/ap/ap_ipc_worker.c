@@ -3,6 +3,7 @@
 #include "p6_blend.h"
 #include "cache_common.h"
 #include "photo_look_packet.h"
+#include "live_style_tag.h"
 
 /* ============================================================================
  * Sony A9M3 (4.00) AP <-> CP RPC Transport & Generation-Coalesced Owner Worker
@@ -108,19 +109,31 @@ int a9clut_saved_still_values(int16_t out[8]) {
 #else
 /* Protected by the AP state lock, independent of the resident directory.
  * Only the serialized worker publishes the full table + library identity. */
-static uint32_t frame_hidden;
+static uint32_t frame_hidden, active_serial;
 /* Take a consistent copy without waiting or performing I/O. The
  * ordinary still-mode entry may consume it; it is not a per-exposure callback. */
+static int selection_ready_locked(void) {
+    uint64_t native = __atomic_load_n(&native_preview.info, __ATOMIC_ACQUIRE);
+    int native_only = (native & NATIVE_PARTIAL) && (uint32_t)(native >> 32) == power_session();
+    return !native_only && !frame_hidden &&
+        __atomic_load_n(&g_a9clut_ap.cp_synced, __ATOMIC_ACQUIRE) &&
+        g_a9clut_ap.active_session == __atomic_load_n(&g_a9clut_ap.cp_session, __ATOMIC_ACQUIRE) &&
+        a9clut_is_custom_marker(g_a9clut_ap.active_marker) && g_a9clut_ap.active_generation;
+}
+uint32_t a9clut_ap_live_serial(uint32_t *session) {
+    uint32_t expected=0;
+    if (!session || !__atomic_compare_exchange_n(&g_a9clut_ap.lock,&expected,1u,0,
+            __ATOMIC_ACQUIRE,__ATOMIC_RELAXED)) return 0;
+    uint32_t s=selection_ready_locked() ? active_serial : 0;
+    if (s) *session=g_a9clut_ap.active_session;
+    ap_unlock();
+    return s;
+}
 int a9clut_ap_frame_selection(a9clut_frame_look *out, a9clut_library_source *library) {
     uint32_t expected = 0;
     if (!out || !__atomic_compare_exchange_n(&g_a9clut_ap.lock, &expected, 1u, 0,
             __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) return 0;
-    uint64_t native = __atomic_load_n(&native_preview.info, __ATOMIC_ACQUIRE);
-    int native_only = (native & NATIVE_PARTIAL) && (uint32_t)(native >> 32) == power_session();
-    int ready = !native_only && !frame_hidden &&
-        __atomic_load_n(&g_a9clut_ap.cp_synced, __ATOMIC_ACQUIRE) &&
-        g_a9clut_ap.active_session == __atomic_load_n(&g_a9clut_ap.cp_session, __ATOMIC_ACQUIRE) &&
-        a9clut_is_custom_marker(g_a9clut_ap.active_marker) && g_a9clut_ap.active_generation;
+    int ready=selection_ready_locked();
     if (ready) {
         out->generation = g_a9clut_ap.active_generation;
         out->marker = g_a9clut_ap.active_marker;
@@ -345,6 +358,20 @@ int32_t a9clut_ap_ipc_ping(uint32_t *out_active_marker) {
     return rc;
 }
 
+/* Only successful library activations carry a serial above the marker byte. */
+static int activation_marker_ok(uint32_t packed, uint32_t bank, int library, uint32_t seq) {
+    uint32_t serial=packed>>8;
+    if ((packed&255u)!=a9clut_bank_to_marker(bank)) return 0;
+    if (!library) return !serial;
+    if (!serial || serial<seq || serial>LIVE_SERIAL_MAX) return 0;
+    /* If AP restarted while CP stayed up, keep the CP-issued high water
+     * before emitting any live record; a subsequent CP restart can then
+     * use the next AP request as its floor. Diagnostics may advance it. */
+    uint32_t seen=__atomic_load_n(&g_a9clut_ap.rpc_seq,__ATOMIC_RELAXED);
+    while (seen<serial && !__atomic_compare_exchange_n(&g_a9clut_ap.rpc_seq,&seen,serial,0,
+           __ATOMIC_ACQ_REL,__ATOMIC_RELAXED)) {}
+    return 1;
+}
 static int32_t select_in_session(uint32_t bank, uint64_t gen, const uint8_t sha[32],
                                  uint16_t strength, uint32_t *out_marker, uint32_t session,
                                  const a9clut_library_source *library) {
@@ -368,7 +395,7 @@ static int32_t select_in_session(uint32_t bank, uint64_t gen, const uint8_t sha[
     int32_t rc = selection_rpc(&wire.table.hdr, size, &rep, session);
     if (library && rc == AP_REPLY_UNCERTAIN) return AP_SELECT_NO_ACK;
     if (rc == A9CLUT_ST_OK && (bank >= A9CLUT_MAX_BANKS || !gen || rep.bank != bank ||
-        rep.style_marker != a9clut_bank_to_marker(bank) || rep.gen_lo != (uint32_t)gen ||
+        !activation_marker_ok(rep.style_marker,bank,library!=NULL,reqp->hdr.seq) || rep.gen_lo != (uint32_t)gen ||
         rep.gen_hi != (uint32_t)(gen >> 32))) return AP_REPLY_UNCERTAIN;
     if (rc == A9CLUT_ST_OK && out_marker) {
         *out_marker = rep.style_marker;
@@ -566,7 +593,8 @@ static int32_t upload_in_session(const p4_json_result *res, const p6_settings *s
 
     uint64_t gen = (uint64_t)rep.gen_lo | ((uint64_t)rep.gen_hi << 32);
     if (session != power_session()) return A9CLUT_ST_NOT_READY;
-    if (rep.bank >= A9CLUT_MAX_BANKS || !gen || (activate && rep.style_marker != a9clut_bank_to_marker(rep.bank)))
+    if (rep.bank >= A9CLUT_MAX_BANKS || !gen ||
+        (activate && !activation_marker_ok(rep.style_marker,rep.bank,library!=NULL,creq->hdr.seq)))
         return AP_REPLY_UNCERTAIN;
     resident[rep.bank].session = session;
     cache_copy(resident[rep.bank].content_sha256,
@@ -947,7 +975,8 @@ peer_result:
     }
     g_a9clut_ap.active_session = session;
     g_a9clut_ap.active_generation = gen;
-    g_a9clut_ap.active_marker   = marker;
+    g_a9clut_ap.active_marker   = marker & 255u;
+    active_serial = marker >> 8;
     g_a9clut_ap.active_slot     = library.slot;
     g_a9clut_ap.active_revision = library.revision;
     cache_copy(g_a9clut_ap.active_uuid,library.uuid,sizeof(library.uuid));

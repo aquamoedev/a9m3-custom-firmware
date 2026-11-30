@@ -32,6 +32,8 @@ typedef struct {
     struct { uint32_t revision; uint8_t uuid[16]; } recipe[P6C_BANKS];
     uint32_t           active_library; /* 0 unknown; otherwise (slot+1)<<8 | bank */
     a9clut_bank_payload *endpoint_pool[P6C_BANKS]; /* includes deferred banks */
+    uint32_t active_serial; /* zero while changing, Off or legacy activation */
+    uint32_t last_serial;   /* never reuse in this CP lifetime */
 
 } a9clut_cp_state;
 

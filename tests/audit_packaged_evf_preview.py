@@ -236,6 +236,7 @@ def check_stale_style(select, publish, refresh, tx, rx, recipes, image):
     # attributed to receiving the same sequence twice.
     late_a=tx.send_style()
     assert late_a[8]==0
+    held_a=tx.send_style()  # distinct unsent record for A -> B -> A
 
     b_marker=select(1)
     assert b_marker!=a.marker
@@ -253,15 +254,26 @@ def check_stale_style(select, publish, refresh, tx, rx, recipes, image):
     assert rx.receive(fresh_b), ('fresh B did not qualify',fresh_b.hex())
     b=publish(b_marker)
     assert b.y==bytes(recipes[1][:slots.Y_SIZE]) and b.y not in (stock.y,a.y)
+    again=select(0)
+    assert again==a.marker and not rx.direct()
+    wrongly_qualified=rx.receive(held_a)
+    after_return=publish(again)
+    assert not wrongly_qualified and after_return.y==stock.y, (
+        'first A qualified the second A before its own 402F',
+        held_a.hex(),hashlib.sha256(after_return.y).hexdigest())
+    fresh_a=tx.send_style()
+    assert rx.receive(fresh_a) and fresh_a[9:]!=held_a[9:]
+    reapplied=publish(again)
+    assert reapplied.y==a.y
     off=refresh(None)
     assert off==stock
 
     return dict(component_sha256=hashlib.sha256(image).hexdigest(),
                 cases=['Off','ACROS','Velvia before 402F','Velvia after stale ACROS 402F',
-                       'Velvia after fresh 402F','Off'],
-                acknowledged_markers=[r.marker for r in (stock,a,before_style,after_late_a,b,off)],
+                       'Velvia after fresh 402F','second ACROS after first ACROS 402F','second ACROS after fresh 402F','Off'],
+                acknowledged_markers=[r.marker for r in (stock,a,before_style,after_late_a,b,after_return,reapplied,off)],
                 observed_y_sha256=[hashlib.sha256(r.y).hexdigest()
-                                   for r in (stock,a,before_style,after_late_a,b,off)],
+                                   for r in (stock,a,before_style,after_late_a,b,after_return,reapplied,off)],
                 delayed_a_402f=late_a.hex(),fresh_b_402f=fresh_b.hex(),
                 matches_authored=[True,True])
 
