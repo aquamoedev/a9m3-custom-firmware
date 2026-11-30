@@ -193,7 +193,8 @@ static void ui_restore_saved(a9clut_ui_state *ui) {
     if (!untouched_idle && ui_needs_saved_selection(ui, ap)) {
         /* The last OK may be pending, rejected or durably written even if
          * an error was reported. Resolve the saved selection on the worker. */
-        (void)a9clut_worker_submit(A9CLUT_REQ_REVERT, P4L_OFF_SLOT, 0u, 0u, NULL);
+        uint32_t saving = ui->selector_status == A9CLUT_SEL_SAVING ? ui->save_ticket : 0u;
+        (void)a9clut_worker_submit(A9CLUT_REQ_REVERT, P4L_OFF_SLOT, saving, 0u, NULL);
     }
     ui->cancel_count++;
 }

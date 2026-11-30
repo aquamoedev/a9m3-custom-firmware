@@ -700,18 +700,18 @@ static void clut_job_execute(a9clut_seq_job *j) {
         g_a9clut_ap.selected_card = req.card_index;
         ap_unlock();
         int32_t rc = run_request(req);
-        if (rc < 0 && revert_on_failure) {
-            ap_lock();
-            int revert = !detached && !g_a9clut_ap.req_pending && req.session == power_session();
-            ap_unlock();
-            if (revert) {
-                /* MENU arrived before we claimed the save. Retain its result,
-                 * but preview the selection the index actually contains. */
-                a9clut_worker_req cancel = { .kind = A9CLUT_REQ_REVERT, .session = req.session };
-                (void)run_request(cancel);
-            }
-        }
         ap_lock();
+        if (req.gen == revert_if_save_fails) {
+            revert_on_failure = 1;
+            revert_if_save_fails = 0;
+        }
+        if (rc < 0 && revert_on_failure && !detached && !g_a9clut_ap.req_pending &&
+            req.session == power_session()) {
+            ap_unlock();
+            a9clut_worker_req cancel = { .kind = A9CLUT_REQ_REVERT, .session = req.session };
+            (void)run_request(cancel);
+            ap_lock();
+        }
         record_result(&req, rc);
         if (!g_a9clut_ap.req_pending) { release_job(); ap_unlock(); return; }
         /* Playback and style refreshes share this native worker thread.
@@ -902,6 +902,21 @@ uint32_t a9clut_worker_submit(uint32_t kind, uint32_t slot, uint32_t cand_or_mas
         uint32_t ticket = !detached && session == g_a9clut_ap.pending_req.session &&
             g_a9clut_ap.pending_req.kind == kind ? g_a9clut_ap.pending_req.gen : 0;
         ap_unlock(); return ticket;
+    }
+    /* MENU may close the saving page after the worker took the request, or
+     * after it published success but before the UI painted it. Follow only
+     * the exact save the page was waiting for; do not queue a second SELECT. */
+    if (kind == A9CLUT_REQ_REVERT && cand_or_mask && now && !detached &&
+        !g_a9clut_ap.req_pending && cand_or_mask == g_a9clut_ap.req_gen_counter &&
+        g_a9clut_ap.pending_req.session == session && session == power_session() &&
+        (g_a9clut_ap.pending_req.kind == A9CLUT_REQ_COMMIT || g_a9clut_ap.pending_req.kind == A9CLUT_REQ_OFF)) {
+        if (executing && running_ticket == cand_or_mask) {
+            revert_if_save_fails = cand_or_mask;
+            ap_unlock(); return cand_or_mask;
+        }
+        if (!owner && completed_ticket == cand_or_mask && completed_result >= 0) {
+            ap_unlock(); return cand_or_mask;
+        }
     }
     if (kind == A9CLUT_REQ_REVERT && now && !detached && g_a9clut_ap.req_pending &&
         g_a9clut_ap.pending_req.session == session && session == power_session() &&
