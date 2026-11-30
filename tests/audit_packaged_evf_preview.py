@@ -49,7 +49,7 @@ def run(folder, *, ten_step=False, stale_style=False, factory_row=0):
     with ExitStack() as stack:
         return run_pair(folder,stack,ten_step=ten_step,stale_style=stale_style,factory_row=factory_row)
 
-def run_pair(folder,stack,*,ten_step=False,stale_style=False,factory_row=0):
+def run_pair(folder,stack,*,ten_step=False,stale_style=False,factory_row=0,grid_observer=None):
     if ten_step and stale_style:
         raise ValueError('choose either the ten-step or stale-style audit')
     c,a=component_modules(folder)
@@ -137,6 +137,7 @@ def run_pair(folder,stack,*,ten_step=False,stale_style=False,factory_row=0):
         # After the initial stock rebuild the ordinary parameters do not change.
         # Selection and Off must work without a synthetic dirty request.
         mu.mem_write(slots.PARAMS,(b'\0'+params[1:]) if origin and outputs else params)
+        if grid_observer: grid_observer.before(peer, image)
         step(producer.ENTRY,slots.AFTER_READY)
         assert mu.mem_read(slots.ACTIVE,1)==bytes([before])
         assert mu.mem_read(slots.SLOTS[before^1]+slots.READY,1)==bytes([1])
@@ -151,6 +152,7 @@ def run_pair(folder,stack,*,ten_step=False,stale_style=False,factory_row=0):
         x=struct.unpack('<129I',mu.mem_read(work+producer.X,slots.Y_SIZE))
         bounds=struct.unpack('<II',mu.mem_read(work+0x46c,8))
         outputs.append(Readback(marker,y,divisions,x,bounds))
+        if grid_observer: grid_observer.after(peer)
         return outputs[-1]
 
     def refresh(slot, strength=None):
