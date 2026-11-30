@@ -6,7 +6,7 @@
 
 /* ============================================================================
  * Sony A9M3 (4.00) AP <-> CP RPC Transport & Generation-Coalesced Owner Worker
- * Transport: sub_33258D0 (0x90030001, api_id = 0x41F0, synchronous 32 B ACK).
+ * Transport: factory no-reply send, independently observed private 32-byte ACK.
  * ============================================================================ */
 
 static a9clut_ap_state g_a9clut_ap;
@@ -92,17 +92,48 @@ static uint32_t next_seq(void) {
     return s ? s : __atomic_add_fetch(&g_a9clut_ap.rpc_seq, 1u, __ATOMIC_ACQ_REL);
 }
 
+/* Private replies are observed by the existing imaging receiver. Never ask
+ * the factory sender to hold its imaging-wide mutex until a private ACK. */
+#include "ap_reply_mailbox.h"
+static a9clut_mailbox private_reply;
+extern int32_t clut_recv_imaging(uint32_t, void **, uint32_t);
+extern uint32_t clut_received_size(const void *);
+extern uint32_t clut_received_source(const void *);
+__attribute__((retain)) int32_t a9clut_recv_imaging(uint32_t queue, void **out, uint32_t timeout) {
+    int32_t rc=clut_recv_imaging(queue,out,timeout);
+    if (!rc && queue==0x80020002u && out && *out &&
+        __atomic_load_n(&private_reply.state,__ATOMIC_ACQUIRE)==MB_WAIT &&
+        clut_received_source(*out)==A9CLUT_IPC_MQ_ID &&
+        clut_received_size(*out)==sizeof(a9clut_rpc_reply))
+        (void)mb_deliver(&private_reply,*out,sizeof(a9clut_rpc_reply));
+    return rc;  /* original receiver retains ownership, including of private replies */
+}
+
+static uint64_t rpc_millis(void) {
+    long ts[2]={0};
+    register long x8 __asm__("x8")=113;
+    register long x0 __asm__("x0")=1;
+    register long x1 __asm__("x1")=(long)ts;
+    __asm__ volatile("svc #0" : "+r"(x0) : "r"(x8),"r"(x1) : "memory");
+    return x0==0 ? 1u+(uint64_t)ts[0]*1000u+(uint64_t)ts[1]/1000000u : 0;
+}
+
 static int32_t rpc_call(const void *req, size_t req_len, a9clut_rpc_reply *rep, uint32_t session) {
     if (session != power_session()) return A9CLUT_ST_NOT_READY;
     const a9clut_rpc_req_hdr *hdr = (const a9clut_rpc_req_hdr *)req;
     ap_zero(rep, sizeof(*rep));
-    clut_exec_infra_cmd(A9CLUT_IPC_MQ_ID, req, req_len, A9CLUT_IPC_API_ID, rep, sizeof(*rep));
-    if (session != power_session()) return A9CLUT_ST_NOT_READY;
-    if (rep->msg_type != 1u || rep->api_id != A9CLUT_IPC_API_ID ||
-        rep->magic != A9CLUT_RPC_MAGIC || rep->seq != hdr->seq || rep->op != hdr->op) {
-        return AP_REPLY_UNCERTAIN;
+    uint64_t start=rpc_millis();
+    if (!start || !mb_begin(&private_reply,hdr->seq,hdr->op)) return AP_REPLY_UNCERTAIN;
+    clut_exec_infra_cmd(A9CLUT_IPC_MQ_ID, req, req_len, 0, NULL, 0);
+    for (unsigned i=0;i<=200;i++) {
+        uint64_t now=rpc_millis();
+        if (session!=power_session() || now<start || now-start>=1000u) break;
+        if (mb_take(&private_reply,rep))
+            return session==power_session() ? rep->status : A9CLUT_ST_NOT_READY;
+        if (i!=200) (void)clut_usleep(5000u);
     }
-    return rep->status;
+    mb_expire(&private_reply);
+    return AP_REPLY_UNCERTAIN;
 }
 
 /* The peer can change before synchronous RPC returns. Stop admitting NEW

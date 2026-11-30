@@ -33,7 +33,7 @@ def verify(folder, previous):
         def _on_code(self,mu,addr,size,data):
             rpc = self.stubs.get(addr) == 'exec_infra_cmd'
             if rpc:
-                buf = mu.reg_read(ap.A64.UC_ARM64_REG_X4)
+                buf = self.reply_buf if self.async_reply else mu.reg_read(ap.A64.UC_ARM64_REG_X4)
                 req = mu.reg_read(ap.A64.UC_ARM64_REG_X1)
                 op = mu.mem_read(req+1,1)[0]
             super()._on_code(mu,addr,size,data)

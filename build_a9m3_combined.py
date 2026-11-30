@@ -622,6 +622,9 @@ def patch_appfw_combined(
             raise ValueError("unexpected factory still-mode settings call")
         text_hooks.append((0x31C9590, clut_syms["a9clut_enter_still_settings"], True))
         if not native_scalars:
+            if stock[0x3320E58:0x3320E5C] != bytes.fromhex("ea 6d 92 97"):
+                raise ValueError("unexpected ordinary imaging receive call")
+            text_hooks.append((0x3320E58,clut_syms["a9clut_recv_imaging"],True))
             if stock[0x33276D8:0x33276DC]!=bytes.fromhex("7e f8 ff 97"):
                 raise ValueError("unexpected ILCE-9M3 4.00 settings batch sender")
             text_hooks.append((0x33276D8,clut_syms["a9clut_still_batch_send"],True))

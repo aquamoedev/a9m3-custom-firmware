@@ -1,5 +1,6 @@
 """Replay selector feedback after a rejected preview or save, using a packaged AP."""
 import sys
+import struct
 from pathlib import Path
 from test_evf_selected_gamma import component_modules, ap
 
@@ -24,6 +25,44 @@ def verify(folder):
     h.key(menu)
     assert h.word(0) == 0 and h.forwarded[-1] == menu
     print('PASS: refused preview and confirm stay explicit, do not persist, and MENU exits.')
+
+    if 'a9clut_recv_imaging' in elf[1]:
+        target=elf[1]['a9clut_recv_imaging']
+        with (folder/'lib/appFw.so').open('rb') as f:
+            f.seek(0x3320e58)
+            assert f.read(4)==struct.pack('<I',0x94000000|(((target-0x3320e58)//4)&0x3ffffff))
+        class Silent(ap.SelectorHarness):
+            elapsed_sleeps=0
+            def _on_code(self,mu,addr,size,data):
+                if self.stubs.get(addr)=='usleep':
+                    self.elapsed_sleeps+=1
+                    self.seconds+=1  # scheduling delay beyond the actual deadline
+                if self.stubs.get(addr)=='exec_infra_cmd':
+                    x=ap.A64
+                    assert [mu.reg_read(reg) for reg in (x.UC_ARM64_REG_X3,
+                        x.UC_ARM64_REG_X4,x.UC_ARM64_REG_X5)]==[0,0,0]
+                    self.rpc_log.append('no reply')
+                    return
+                super()._on_code(mu,addr,size,data)
+        h=Silent(*elf,0x10000000,files)
+        assert h.request(ap.REQ_SCAN)==h.request(ap.REQ_IMPORT,0)==0
+        assert h.call('a9clut_ui_open_selector')==0
+        h.paint()
+        h.key(0x02010003)
+        h.callback(h.registered_jobs[-1][1],2)
+        h.paint()
+        assert h.labels[-1]=='Preview unavailable' and h.rpc_log==['no reply']
+        h.key(ok)
+        h.callback(h.registered_jobs[-1][1],2)
+        h.paint()
+        assert h.labels[-1]=='Save unconfirmed. Reopen.' and h.rpc_log==['no reply']*2
+        assert h.elapsed_sleeps==2
+        h.key(menu)
+        req=h.scratch+0x2800
+        h.mu.mem_write(req+0xf0,struct.pack('<II',0,0))
+        h.call('a9clut_tramp_capture_cmd',req,0)
+        assert h.capture_seen==1 and h.rpc_log==['no reply']*2
+        print('PASS: silent peer: no stock reply waiter, both workers return, capture forwards.')
 
 if __name__ == '__main__':
     verify(Path(sys.argv[1]))

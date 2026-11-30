@@ -40,7 +40,7 @@ class APWithCP(ap.ApUnicornHarness):
             mu.emu_stop()
             return
         assert rd(regs.UC_ARM64_REG_X0) == 0x90030001
-        assert rd(regs.UC_ARM64_REG_X3) == cp.A9CLUT_IPC_API_ID
+        assert rd(regs.UC_ARM64_REG_X3) == (0 if self.async_reply else cp.A9CLUT_IPC_API_ID)
         raw = bytes(mu.mem_read(rd(regs.UC_ARM64_REG_X1), rd(regs.UC_ARM64_REG_X2)))
         family = ap.operation_family(raw[1])
         self.rpc_log.append(family)
@@ -53,14 +53,19 @@ class APWithCP(ap.ApUnicornHarness):
         peer.call(peer.syms['a9clut_gate_ipc'], msg, 0x80020002)
         assert len(peer.replies) == 1
         dst, reply = peer.replies[0]
-        assert dst == 0x80020002 and len(reply) == rd(regs.UC_ARM64_REG_X5)
+        assert dst == 0x80020002 and len(reply) == 32
+        if self.async_reply:
+            assert rd(regs.UC_ARM64_REG_X4) == rd(regs.UC_ARM64_REG_X5) == 0
+        else:
+            assert len(reply) == rd(regs.UC_ARM64_REG_X5)
         if family == getattr(self, 'lose_reply_op', None):
             return  # the peer processed the request; the AP did not see the reply
         if family == getattr(self, 'bad_identity_op', None):
             reply = bytearray(reply)
             struct.pack_into('<I', reply, 20, 0xff)  # valid ACK framing; wrong look
             reply = bytes(reply)
-        mu.mem_write(rd(regs.UC_ARM64_REG_X4), reply)
+        mu.mem_write(self.reply_buf if self.async_reply else rd(regs.UC_ARM64_REG_X4), reply)
+        self.have_ack = self.async_reply
         if family == getattr(self, 'pause_after_op', None):
             self.pause_after_op = None
             mu.emu_stop()  # reply in AP memory; transport has not returned yet

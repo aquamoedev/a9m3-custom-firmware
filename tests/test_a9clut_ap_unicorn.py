@@ -214,6 +214,12 @@ class ApUnicornHarness:
             bias + 0x03332244: "orig_leaf_402f",
             bias + 0x03325BF0: "orig_capture_cmd",
         }
+        self.async_reply = 'a9clut_recv_imaging' in syms
+        self.reply_buf = self.scratch + 0x3f000
+        self.have_ack = False
+        if self.async_reply:
+            for name in ('clut_recv_imaging','clut_received_size','clut_received_source'):
+                self.stubs[bias+syms[name]] = name
         for va in self.stubs:
             self.mu.mem_write(va, ret_insn)
 
@@ -311,6 +317,17 @@ class ApUnicornHarness:
             p = self.heap_ptr
             self.heap_ptr += sz
             mu.reg_write(A64.UC_ARM64_REG_X0, p)
+        elif nm == "usleep" and self.have_ack:
+            self.have_ack = False
+            out = self.reply_buf + 64
+            mu.mem_write(out, struct.pack('<Q',self.reply_buf))
+            mu.reg_write(A64.UC_ARM64_REG_X0,0x80020002)
+            mu.reg_write(A64.UC_ARM64_REG_X1,out)
+            mu.reg_write(A64.UC_ARM64_REG_X2,0xffffffff)
+            mu.reg_write(A64.UC_ARM64_REG_PC,self.bias+self.syms['a9clut_recv_imaging'])
+        elif nm in ("clut_recv_imaging","clut_received_size","clut_received_source"):
+            mu.reg_write(A64.UC_ARM64_REG_X0,{"clut_recv_imaging":0,
+                "clut_received_size":32,"clut_received_source":0x90030001}[nm])
         elif nm in ("free", "usleep", "empty_cancel", "empty_finish"):
             mu.reg_write(A64.UC_ARM64_REG_X0, 0)
         elif nm == "manager_get":
@@ -385,7 +402,11 @@ class ApUnicornHarness:
             req_len = mu.reg_read(A64.UC_ARM64_REG_X2)
             api = mu.reg_read(A64.UC_ARM64_REG_X3)
             rep_p = mu.reg_read(A64.UC_ARM64_REG_X4)
-            assert mq == 0x90030001 and api == A9CLUT_IPC_API_ID
+            assert mq == 0x90030001 and api == (0 if self.async_reply else A9CLUT_IPC_API_ID)
+            if self.async_reply:
+                assert rep_p == mu.reg_read(A64.UC_ARM64_REG_X5) == 0
+                rep_p=self.reply_buf
+                self.have_ack=True
             raw = bytes(mu.mem_read(req_p, req_len))
             mt, op, rapi, mag, seq, a0, a1, a2, a3, declared = struct.unpack_from("<BBHIIIIIII", raw, 0)
             assert mt == 5 and rapi == A9CLUT_IPC_API_ID and mag == A9CLUT_RPC_MAGIC
