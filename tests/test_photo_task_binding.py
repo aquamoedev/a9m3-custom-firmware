@@ -62,6 +62,7 @@ class CapturePoolReplay:
         self.peer, self.mu, self.book = peer, peer.mu, book
         self.scope, self.site, self.identity = book + 0x1800, book + 0x1900, book + 0x1940
         self.image_cursor = peer.SCRATCH + 0x2000
+        self.acquired_images = {}  # test observation, never used to choose a recipe
         self.mu.mem_map(base, (490 * STRIDE + 0xfff) & ~0xfff)
         self.mu.mem_map(SNAPSHOT_ID & ~0xfff, 0x1000)
 
@@ -120,9 +121,11 @@ class CapturePoolReplay:
     def acquired(self, task, image, *, frame=FRAME, scope=None, image_task=None):
         if image_task is None:
             image_task = self.word(image) if image else 0
-        return self.peer.call(self.peer.syms['a9photo_ordinary_image_acquired'],
-                              self.book, self.scope if scope is None else scope,
-                              frame, task, stack_words=(image, image_task))
+        ticket = self.peer.call(self.peer.syms['a9photo_ordinary_image_acquired'],
+                                self.book, self.scope if scope is None else scope,
+                                frame, task, stack_words=(image, image_task))
+        if ticket: self.acquired_images[task,ticket] = image
+        return ticket
 
     def register(self, task, image, look):
         sequence = look.sequence if look is not None else 17

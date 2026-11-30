@@ -81,6 +81,7 @@ def task_handoff(tmp,p,sender,resolve,tagged,ids):
     task,ticket=flow.capture(pool);assert not ticket
     colors=PhotoOutputs(pool);colors.check(ticket,task,None,None);pool.release_native(task,registered=False)
     colors.check(first[1],second[0],None,None)  # both live, but ticket belongs to another task
+    from photo_task_export_scope import MainExports
     checked={};out=pool.book+0x1100; work=FactoryWork()
     for (task,ticket),idx in ((second,1),(inherited,0),(first,0)):
         assert pool.call('read_selection',ticket,task,out) and bytes(p.mu.mem_read(out,72))==ids[idx]
@@ -91,8 +92,12 @@ def task_handoff(tmp,p,sender,resolve,tagged,ids):
         look=ap.m1.look_v2.compile_native(recipe);check_gamma_work(work,p,ptrs,look)
         actual=colors.check(ticket,task,recipe,look)
         assert checked.setdefault(idx,actual)==actual
+    exports=MainExports(pool,(first,inherited,second))
+    for task,ticket in (second,inherited,first):
+        exports.check(task,ticket)
         pool.release_native(task,registered=True)
         colors.check(ticket,task,None,None)  # stale owner must not write
+    print('PASS same 3 live task/Image pairs, same SeqID: reverse main JPEG descriptors match each supplied main handle and length, not SCN; no pixels rendered.')
     assert all(x!=y for x,y in zip(checked[0],checked[1],strict=True))
     print('PASS reverse owner color outputs: 24 CC1 coefficients, 16 matrix groups, 405 grid words and 7 Gamma columns per task; Off and released owners do not write.')
     damaged=bytearray(tagged[1][1]);damaged[-1]^=1
