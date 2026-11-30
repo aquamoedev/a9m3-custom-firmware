@@ -82,6 +82,10 @@ int a9clut_mix_live_gamma_record(uint8_t out[A9CLUT_CP_GAMMA_REC_BYTES],
 int a9clut_mix_photo_gamma_record(uint8_t *out, const uint8_t *factory,
                                   const uint8_t *authored, uint16_t strength, unsigned column);
 
+#if defined(A9CLUT_PHOTO_TASKS) || defined(A9CLUT_EVF_CC1)
+int a9clut_mix_raw_cc1(int16_t out[24], const int16_t factory[24],
+                         const int16_t authored[24], uint16_t strength);
+#endif
 #ifdef A9CLUT_PHOTO_TASKS
 int a9clut_mix_photo_cc1(int16_t out[24], const int16_t factory[24],
                          const int16_t authored[24], uint16_t strength);

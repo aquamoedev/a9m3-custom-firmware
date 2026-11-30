@@ -68,8 +68,8 @@ static void materialize_cc1(const uint8_t *src, const int16_t *base, uint16_t st
  * [1024,2048]. For a pair of terms the diagonal entry is D + p + q. */
 enum { MIN_PAIR_SUM = INT16_MIN - 1024, MAX_PAIR_SUM = INT16_MAX - 2048 };
 
-#ifdef A9CLUT_PHOTO_TASKS
-int a9clut_mix_photo_cc1(int16_t out[24], const int16_t factory[24],
+#if defined(A9CLUT_PHOTO_TASKS) || defined(A9CLUT_EVF_CC1)
+int a9clut_mix_raw_cc1(int16_t out[24], const int16_t factory[24],
                          const int16_t authored[24], uint16_t strength) {
     if (!out || !factory || !authored || strength < 10 || strength > 100 || strength % 10)
         return 0;
@@ -77,6 +77,13 @@ int a9clut_mix_photo_cc1(int16_t out[24], const int16_t factory[24],
     if (cc1_inputs(src, factory) != A9CLUT_ST_OK) return 0;
     materialize_cc1(src, factory, strength, out);
     return 1;
+}
+#endif
+
+#ifdef A9CLUT_PHOTO_TASKS
+int a9clut_mix_photo_cc1(int16_t out[24], const int16_t factory[24],
+                         const int16_t authored[24], uint16_t strength) {
+    return a9clut_mix_raw_cc1(out,factory,authored,strength);
 }
 #endif
 

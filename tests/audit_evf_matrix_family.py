@@ -19,19 +19,20 @@ def map_range(mu, address, size):
             mu.mem_map(page, 4096)
 
 
-def attach_probe(peer, tmp):
+def attach_probe(peer, tmp, *, cc1=False):
     code = 0x04300000
     refs = ('a9clut_cp_bank_endpoint', 'a9clut_cp_live_ticket', 'a9clut_cp_read_applied_look')
     layout = tmp/'family.ld'
-    layout.write_text('ENTRY(a9evf_matrix_prepare)\n' +
+    entry='a9evf_cc1_project' if cc1 else 'a9evf_matrix_prepare'
+    layout.write_text(f'ENTRY({entry})\n' +
         '\n'.join(f'{name} = {peer.syms[name]:#x};' for name in refs) +
-        f'\nSECTIONS {{ .text {code:#x} : {{ KEEP(*(.text.a9evf_matrix_prepare)) KEEP(*(.text.a9evf_matrix_take)) '
+        f'\nSECTIONS {{ .text {code:#x} : {{ KEEP(*(.text.{entry})) KEEP(*(.text.a9evf_matrix_take)) '
         'KEEP(*(.text.a9evf_matrix_pass_*)) *(.text*) *(.rodata*) } /DISCARD/ : { *(.ARM.exidx*) *(.ARM.extab*) } }', encoding='ascii')
     objects = []
-    for src in (cp.CP_DIR/'evf_matrix_family.c', cp.COMMON/'p6_blend.c'):
+    for src in (cp.CP_DIR/('evf_cc1.c' if cc1 else 'evf_matrix_family.c'), cp.COMMON/'p6_blend.c'):
         obj = tmp/(src.stem+'.o')
         cp.run_zig(['cc','-target','thumb-freestanding-eabi','-mcpu=cortex_r5',
-            '-DA9CLUT_EVF_MATRIX_FAMILY','-O2','-ffreestanding','-fno-builtin',
+            '-D'+('A9CLUT_EVF_CC1' if cc1 else 'A9CLUT_EVF_MATRIX_FAMILY'),'-O2','-ffreestanding','-fno-builtin',
             '-fno-stack-protector','-ffunction-sections','-fdata-sections','-Wall','-Werror',
             '-I'+str(cp.COMMON),'-c',str(src),'-o',str(obj)])
         objects.append(str(obj))
