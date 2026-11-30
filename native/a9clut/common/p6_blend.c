@@ -180,6 +180,34 @@ int a9clut_expand_matrix(const a9clut_bank_payload *bp, uint32_t live, uint32_t 
     return 1;
 }
 
+#ifdef A9CLUT_EVF_MATRIX_FAMILY
+int a9clut_build_live_matrix_groups(const a9clut_bank_payload *bp, const int16_t *factory,
+                                    unsigned terms, const uint16_t d[3], int16_t groups[16][27]) {
+    if (!bp || !d || !groups || (terms!=288 && terms!=18) ||
+        bp->strength<10 || bp->strength>100 || bp->strength%10) return 0;
+    if (!bp->deferred_strength) {
+        for (unsigned g=0;g<16;g++)
+            if (!a9clut_expand_matrix(bp,1,g,d,groups[g])) return 0;
+        return 1;
+    }
+    if (!factory || bp->strength==100) return 0;
+    for (unsigned e=0;e<3;e++) for (unsigned g=0;g<16;g++) for (unsigned r=0;r<3;r++) {
+        unsigned i=(16*e+g)*6+2*r, j=terms==288 ? i : 6*e+2*r;
+        int32_t p=factory[j], q=factory[j+1];
+        if (!matrix_pair_valid(p,q) || d[r]+p+q<INT16_MIN || d[r]+p+q>INT16_MAX) return 0;
+        p=blend_i16((int16_t)p,bp->live_blk13[i],bp->strength);
+        q=rounded_matrix_q(p,blend_i16((int16_t)q,bp->live_blk13[i+1],bp->strength));
+        int32_t diag=d[r]+p+q;
+        if (diag<INT16_MIN || diag>INT16_MAX) return 0;
+        int16_t *row=&groups[g][9*e+3*r];
+        row[r]=(int16_t)diag;
+        row[r==0]=(int16_t)-p;
+        row[1+(r!=2)]=(int16_t)-q;
+    }
+    return 1;
+}
+#endif
+
 int32_t a9clut_p3_validate(const uint8_t *env, uint32_t env_bytes) {
     if (!env) return A9CLUT_ST_BAD_ARG;
     if (env_bytes != A9CLUT_P3_BASE_BYTES && env_bytes != A9CLUT_P3_FULL_BYTES)

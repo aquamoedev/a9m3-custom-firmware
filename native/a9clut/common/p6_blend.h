@@ -96,4 +96,11 @@ int a9clut_mix_photo_matrix(const int16_t *factory, unsigned terms, const int16_
 int a9clut_expand_matrix(const a9clut_bank_payload *p, uint32_t live, uint32_t group,
                          const uint16_t diagonal[3], int16_t out[27]);
 
+#ifdef A9CLUT_EVF_MATRIX_FAMILY
+/* Private scratch is usable only on success. The caller supplies the
+ * resolved native family for this invocation, before endpoint weighting. */
+int a9clut_build_live_matrix_groups(const a9clut_bank_payload *bank, const int16_t *factory,
+                                    unsigned terms, const uint16_t d[3], int16_t groups[16][27]);
+#endif
+
 #endif /* A9CLUT_P6_BLEND_H */
