@@ -763,11 +763,12 @@ def main(cp_elf=None):
         pool.release_native(second,registered=True)
         task_selection(two,second,None)
         assert bank_refs(early) == 1
-        # Slot 0 now holds Velvia. Freeze two strengths of the same JSON,
-        # then retire them in reverse after Off. Only grids are already scaled.
-        pool.activate(base,6,(first,second))
+        # Slot 0 now holds Velvia. Freeze all ten strengths and develop in
+        # reverse after Off. No per-reader look/ticket is supplied to CC1.
+        # Lower indices were deliberately retired or exhausted above.
+        pool.activate(base,14,tuple(base+i*STRIDE for i in range(4,14)))
         held = []
-        for strength in (30, 80):
+        for strength in range(10,101,10):
             settings = host.scratch+0x2100
             host.mu.mem_write(settings,struct.pack('<8hHH',*([0]*8),strength,0))
             assert host.request(ap.REQ_PREVIEW,0,settings=settings) == 0
@@ -777,8 +778,13 @@ def main(cp_elf=None):
             assert ref and call('bind_st',ref,task)
             held.append((choice,task,ref))
         assert host.request(ap.REQ_OFF) == 0
+        observation = stock_cc1_observation()
         for choice,task,ref in reversed(held):
             task_selection(ref,task,choice)
+            check_observed_cc1(peer,book,task,looks[1]['photo'][:48],choice.strength,observation)
+            if choice.strength not in (30,80):
+                pool.release_native(task,registered=True)
+                continue
             assert not lookup(ref,task)
             pqd(ref,task+0x20,False)
             cc1(None,task,None)
@@ -807,6 +813,54 @@ def main(cp_elf=None):
           'once and keep the historical result after native memory changes')
     print('[PASS] Snapshot look: A survives selection of B before creation or Image; B survives Off; '
           'Off, missing, non-ST and mismatched identities never use the active look')
+
+
+def stock_cc1_observation():
+    import factory_still_color_base as factory
+    template = factory.TEMPLATE.read_bytes()
+    assert hashlib.sha256(template).hexdigest() == factory.CN2_SHA256
+    stock = factory.Replay(template, factory.read_cp_ranges(factory.STOCK_CP))
+    stock.build()
+    stock.dispatch_case0()
+    assert stock.select(0) == stock.cc1_entry() == 0
+    addr = stock.reg('r0')
+    stock.regs(lr=factory.STOP | 1)
+    stock.reads.clear()
+    stock.run(0x7AB8B4, factory.STOP)
+    row = factory.CC1_BANK + 0x1250
+    assert all((row+2*i,2) in stock.reads for i in range(24))
+    raw = bytes(stock.vm.mem_read(row,48))
+    expanded = bytes(stock.vm.mem_read(addr,48))
+    return raw,expanded
+
+
+def check_observed_cc1(peer, book, task, author, strength, observation):
+    raw,expanded = observation
+    src = struct.unpack('<24h',raw)
+    target = struct.unpack('<24h',author)
+    # This ordinary stock case has zero dynamic correction.
+    assert struct.unpack('<24h',expanded) == tuple(src[i%8]+(src[i] if i>=8 else 0) for i in range(24))
+    a,b,r,d,e,arg,out = (book+n for n in (0x5000,0x5020,0x5080,0x5100,0x5140,0x5180,0x5200))
+    m = peer.mu
+    m.mem_write(a,struct.pack('<II',0,task+DESC))
+    m.mem_write(b,struct.pack('<III',0,0,task+DESC+0x24))
+    m.mem_write(r,raw)
+    m.mem_write(d,bytes(16))
+    m.mem_write(e,expanded)
+    m.mem_write(arg,struct.pack('<III',r,d,e))
+    def apply():
+        return peer.call(peer.syms['a9photo_develop_observed_cc1'],book,a,b,arg,stack_words=(out,))
+    fill = b'\xa5'*52
+    m.mem_write(out-2,fill)
+    assert apply()
+    nums = [v*(100-strength)+w*strength for v,w in zip(src,target,strict=True)]
+    mixed = [(1 if n>=0 else -1)*((abs(n)+50)//100) for n in nums]
+    expected = [mixed[i%8]+(mixed[i] if i>=8 else 0) for i in range(24)]
+    assert bytes(m.mem_read(out-2,52)) == fill[:2]+struct.pack('<24h',*expected)+fill[-2:]
+    m.mem_write(out-2,fill)
+    m.mem_write(e+46,bytes([expanded[46]^1]))
+    assert not apply() and bytes(m.mem_read(out-2,52)) == fill
+    print(f'[PASS] Held photo {strength}%: stock main CC1 observation -> 24 mixed halfwords; stale output rejected')
 
 
 def check_direct_photo_gamma(peer, book, task, ticket, doc, strength):

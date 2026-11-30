@@ -68,6 +68,18 @@ static void materialize_cc1(const uint8_t *src, const int16_t *base, uint16_t st
  * [1024,2048]. For a pair of terms the diagonal entry is D + p + q. */
 enum { MIN_PAIR_SUM = INT16_MIN - 1024, MAX_PAIR_SUM = INT16_MAX - 2048 };
 
+#ifdef A9CLUT_PHOTO_TASKS
+int a9clut_mix_photo_cc1(int16_t out[24], const int16_t factory[24],
+                         const int16_t authored[24], uint16_t strength) {
+    if (!out || !factory || !authored || strength < 10 || strength > 100 || strength % 10)
+        return 0;
+    const uint8_t *src = (const uint8_t *)authored;
+    if (cc1_inputs(src, factory) != A9CLUT_ST_OK) return 0;
+    materialize_cc1(src, factory, strength, out);
+    return 1;
+}
+#endif
+
 static int matrix_pair_valid(int32_t p, int32_t q) {
     return p != INT16_MIN && q != INT16_MIN &&
            p+q >= MIN_PAIR_SUM && p+q <= MAX_PAIR_SUM;

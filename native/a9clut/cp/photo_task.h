@@ -126,6 +126,15 @@ int a9photo_grid_source(const a9photo_book *book, uint32_t ticket, const uint32_
  * Never use these entries for PQD, queued work, or a bare saved descriptor. */
 int a9photo_develop_cc1(const a9photo_book *book, uint32_t *a, const uint32_t *table_b,
                         int16_t out[24]);
+/* Research: the caller has observed these three distinct inputs in the
+ * same ordinary stock main-CC1 call. raw is its selected B,dA1,dA2,
+ * delta the actual dynamic adjustments, expanded the final 48 bytes.
+ * The caller holds the task and separate output until consumption. */
+typedef struct {
+    const int16_t *raw, *delta, *expanded;
+} a9photo_cc1_input;
+int a9photo_develop_observed_cc1(const a9photo_book *book, const uint32_t *a,
+    const uint32_t *table_b, const a9photo_cc1_input *in, int16_t out[24]);
 int a9photo_develop_matrix(const a9photo_book *book, const uint32_t *a,
                            uint32_t group, int16_t out[27]);
 int a9photo_develop_grid(const a9photo_book *book, const uint32_t *a,

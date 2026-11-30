@@ -337,6 +337,29 @@ int a9photo_develop_matrix(const a9photo_book *b, const uint32_t *a,
     return t && a9photo_write_matrix(b,t,a,group,out);
 }
 
+int a9photo_develop_observed_cc1(const a9photo_book *b, const uint32_t *a,
+        const uint32_t *table_b, const a9photo_cc1_input *in, int16_t out[24]) {
+    uint32_t t = held_develop_ticket(b, a);
+    if (!t || !table_b || !matches(b,t,table_b[2],DESCRIPTOR+0x24u) ||
+        !out || !in || !in->raw || !in->delta || !in->expanded) return 0;
+    const a9clut_bank_payload *bp = endpoint(b,t);
+    if (!bp || (!bp->deferred_strength && bp->strength != 100u)) return 0;
+    for (unsigned i=0; i<8; ++i) {
+        int16_t v = (int16_t)(in->raw[i] + in->delta[i]);
+        if (in->expanded[i] != v || in->expanded[i+8] != (int16_t)(v+in->raw[i+8]) ||
+            in->expanded[i+16] != (int16_t)(v+in->raw[i+16])) return 0;
+    }
+    int16_t mixed[24];
+    if (!a9clut_mix_photo_cc1(mixed,in->raw,bp->photo_cc1,bp->strength)) return 0;
+    for (unsigned i=0; i<8; ++i) {
+        int16_t v = (int16_t)(mixed[i] + in->delta[i]);
+        out[i] = v;
+        out[i+8] = (int16_t)(v+mixed[i+8]);
+        out[i+16] = (int16_t)(v+mixed[i+16]);
+    }
+    return 1;
+}
+
 int a9photo_develop_grid(const a9photo_book *b, const uint32_t *a,
                          const int8_t **source) {
     uint32_t t = held_develop_ticket(b,a);
