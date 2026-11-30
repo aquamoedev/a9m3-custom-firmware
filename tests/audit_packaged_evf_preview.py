@@ -5,6 +5,7 @@ import argparse
 import hashlib
 import json
 import struct
+from contextlib import ExitStack
 from pathlib import Path
 
 from test_evf_selected_gamma import component_modules, APWithCP, ap, cp
@@ -15,13 +16,19 @@ from factory_evf_st_row import produced_params
 
 
 def run(folder):
+    with ExitStack() as stack:
+        return run_pair(folder,stack)
+
+def run_pair(folder,stack):
     c,a=component_modules(folder)
     image=(folder/'cp/cpapp-b.bin').read_bytes()
     files={n+'.json':(ap.ROOT/'build/a7m4-public-looks'/('filters_fuji_'+n+'.json')).read_bytes()
            for n,_ in slots.LOOKS}
     for n,digest in slots.LOOKS:
         assert hashlib.sha256(files[n+'.json']).hexdigest()==digest
-    peer=cp.CpUnicornHarness(*c)
+    # Eligibility checks the factory table's physical record, so a synthetic
+    # table would turn this regression into a permanent negative control.
+    peer=cp.CpUnicornHarness(*c,synthetic_gamma=False)
     host=APWithCP(*a,0x10000000,files)
     host.peer=peer
     mu=peer.mu
@@ -37,7 +44,7 @@ def run(folder):
         mu.reg_write(cp.A.UC_ARM_REG_SP,peer.STACK_TOP-0x100)
         mu.reg_write(cp.A.UC_ARM_REG_LR,peer.RET_SENTINEL|1)
         mu.reg_write(cp.A.UC_ARM_REG_R0,arg)
-        mu.emu_start(start|1,end,count=30000)
+        mu.emu_start(start|1,end,count=500000)
         assert mu.reg_read(cp.A.UC_ARM_REG_PC)==end,hex(mu.reg_read(cp.A.UC_ARM_REG_PC))
     spans=producer.CODE+slots.CODE+consumer.CONSUMER+consumer.COPY
     for lo in {p for a,b in spans for p in range(a&~4095,b,4096)}:
@@ -61,13 +68,24 @@ def run(folder):
     params=produced_params(producer.STOCK.read_bytes(),1,0)
     assert params[0]==params[0x36]==1
     outputs=[]
+    origin='a9clut_gate_live_style' in peer.syms
+    if origin:
+        from test_packaged_live_adjustments import attach_live
+        from factory_live_origin_receive import LiveOriginReceiver
+        tx=stack.enter_context(attach_live(host,folder))
+        rx=LiveOriginReceiver(peer,image)
     for slot in (None,0,1,None):
         if slot is None: assert host.request(ap.REQ_OFF)==0
         else: assert host.request(ap.REQ_PREVIEW,slot)==0
         status,bank,marker,*_=peer.send_rpc(cp.OP_STATUS,701+len(outputs))
         assert status==0 and (marker==0 if slot is None else marker==0xc0+bank)
+        if origin:
+            record=tx.send_style()
+            assert rx.receive(record)==(slot is not None), record.hex()
         before=mu.mem_read(slots.ACTIVE,1)[0]
-        mu.mem_write(slots.PARAMS,params)
+        # After the initial stock rebuild the ordinary parameters do not change.
+        # Selection and Off must work without a synthetic dirty request.
+        mu.mem_write(slots.PARAMS,(b'\0'+params[1:]) if origin and outputs else params)
         step(producer.ENTRY,slots.AFTER_READY)
         assert mu.mem_read(slots.SLOTS[before^1]+slots.READY,1)==bytes([1])
         step(consumer.PUBLISH,consumer.AFTER_PUBLISH,gate)

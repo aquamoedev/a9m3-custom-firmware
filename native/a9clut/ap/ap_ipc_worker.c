@@ -10,7 +10,7 @@
  * ============================================================================ */
 
 static a9clut_ap_state g_a9clut_ap;
-enum { AP_REPLY_UNCERTAIN = -900 }; /* local transport outcome, never returned by the CP */
+enum { AP_REPLY_UNCERTAIN = -900, AP_PEER_INCOMPATIBLE = -901, AP_MAILBOX_BUSY = -902 };
 static p4l_snapshot    g_ap_snap_buf; /* off-stack (5.7 KiB) to protect small UI thread stacks */
 
 a9clut_ap_state *a9clut_ap_get_state(void) {
@@ -36,6 +36,58 @@ static inline void ap_unlock(void) {
 static uint32_t power_session(void) {
     return __atomic_load_n(&g_a9clut_ap.cp_session, __ATOMIC_ACQUIRE);
 }
+
+enum { NATIVE_VALUES = 1, NATIVE_STAGED = 2, NATIVE_PARTIAL = 4 };
+static struct {
+    uint32_t version, slot; /* slot is used only by the owner worker */
+    uint64_t info, words[2];
+} native_preview;
+
+/* 0x24E62CC takes the dispatch envelope: word at +4 and payload at +0x10.
+ * Its 0xD1 constructor samples the current settings and queues its own job. */
+extern void clut_native_queue_refresh(const void *envelope);
+static void queue_native_refresh(void) {
+    const uint32_t envelope[6] = {0, 1};
+    clut_native_queue_refresh(envelope);
+}
+
+/* Serialized by the owner worker. Use atomics for the payload too so that a
+ * concurrent reader can reject a torn publication without a lock or retry. */
+static void publish_native(uint32_t session, unsigned flags, uint32_t slot,
+                           const int16_t *values) {
+    native_preview.slot = slot;
+    uint64_t words[2] = {0};
+    if (values) {
+        cache_copy(words, values, sizeof(words));
+        flags |= NATIVE_VALUES;
+    }
+    __atomic_add_fetch(&native_preview.version, 1u, __ATOMIC_SEQ_CST);
+    __atomic_store_n(&native_preview.words[0], words[0], __ATOMIC_SEQ_CST);
+    __atomic_store_n(&native_preview.words[1], words[1], __ATOMIC_SEQ_CST);
+    __atomic_store_n(&native_preview.info, ((uint64_t)session << 32) | flags, __ATOMIC_SEQ_CST);
+    __atomic_add_fetch(&native_preview.version, 1u, __ATOMIC_SEQ_CST);
+}
+
+__attribute__((retain)) int a9clut_ap_read_native_preview(int16_t out[8]) {
+    uint32_t version = __atomic_load_n(&native_preview.version, __ATOMIC_SEQ_CST);
+    if (!out || (version & 1u)) return 0;
+    uint64_t info = __atomic_load_n(&native_preview.info, __ATOMIC_SEQ_CST);
+    if (!(info & NATIVE_VALUES) || (uint32_t)(info >> 32) != power_session()) return 0;
+    uint64_t words[2] = {
+        __atomic_load_n(&native_preview.words[0], __ATOMIC_SEQ_CST),
+        __atomic_load_n(&native_preview.words[1], __ATOMIC_SEQ_CST)
+    };
+    if (version != __atomic_load_n(&native_preview.version, __ATOMIC_SEQ_CST) ||
+        (uint32_t)(info >> 32) != power_session()) return 0;
+    cache_copy(out, words, sizeof(words));
+    return 1;
+}
+
+__attribute__((retain)) int a9clut_ap_native_preview_staged(void) {
+    uint64_t info = __atomic_load_n(&native_preview.info, __ATOMIC_ACQUIRE);
+    return (info & NATIVE_STAGED) && (uint32_t)(info >> 32) == power_session();
+}
+
 #ifdef A9CLUT_NATIVE_SCALARS
 /* A cold start must never read storage on the mode or shooting thread.
  * Publish only a verified saved slot; moving the cursor is not activation. */
@@ -62,7 +114,10 @@ int a9clut_ap_frame_selection(a9clut_frame_look *out, a9clut_library_source *lib
     uint32_t expected = 0;
     if (!out || !__atomic_compare_exchange_n(&g_a9clut_ap.lock, &expected, 1u, 0,
             __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) return 0;
-    int ready = !frame_hidden && __atomic_load_n(&g_a9clut_ap.cp_synced, __ATOMIC_ACQUIRE) &&
+    uint64_t native = __atomic_load_n(&native_preview.info, __ATOMIC_ACQUIRE);
+    int native_only = (native & NATIVE_PARTIAL) && (uint32_t)(native >> 32) == power_session();
+    int ready = !native_only && !frame_hidden &&
+        __atomic_load_n(&g_a9clut_ap.cp_synced, __ATOMIC_ACQUIRE) &&
         g_a9clut_ap.active_session == __atomic_load_n(&g_a9clut_ap.cp_session, __ATOMIC_ACQUIRE) &&
         a9clut_is_custom_marker(g_a9clut_ap.active_marker) && g_a9clut_ap.active_generation;
     if (ready) {
@@ -123,7 +178,8 @@ static int32_t rpc_call(const void *req, size_t req_len, a9clut_rpc_reply *rep, 
     const a9clut_rpc_req_hdr *hdr = (const a9clut_rpc_req_hdr *)req;
     ap_zero(rep, sizeof(*rep));
     uint64_t start=rpc_millis();
-    if (!start || !mb_begin(&private_reply,hdr->seq,hdr->op)) return AP_REPLY_UNCERTAIN;
+    if (!start) return AP_REPLY_UNCERTAIN;
+    if (!mb_begin(&private_reply,hdr->seq,hdr->op)) return AP_MAILBOX_BUSY;
     clut_exec_infra_cmd(A9CLUT_IPC_MQ_ID, req, req_len, 0, NULL, 0);
     for (unsigned i=0;i<=200;i++) {
         uint64_t now=rpc_millis();
@@ -149,10 +205,10 @@ static int32_t selection_rpc(const a9clut_rpc_req_hdr *req, size_t len,
     /* An explicit CP rejection before activation preserves the old selection.
      * Stale/ambiguous replies must not revalidate it. A successful call stays
      * hidden until the worker publishes the matching bank, digest and slot. */
-    if (req->op != A9CLUT_OP_OFF &&
+    if (rc == AP_MAILBOX_BUSY || (req->op != A9CLUT_OP_OFF &&
         (rc == A9CLUT_ST_BAD_ARG || rc == A9CLUT_ST_BUSY || rc == A9CLUT_ST_NOT_READY ||
          rc == A9CLUT_ST_STATE || rc == A9CLUT_ST_FORMAT || rc == A9CLUT_ST_CRC ||
-         rc == A9CLUT_ST_NO_MEM)) {
+         rc == A9CLUT_ST_NO_MEM))) {
         ap_lock();
         if (session == power_session()) frame_hidden = was_hidden;
         ap_unlock();
@@ -162,9 +218,7 @@ static int32_t selection_rpc(const a9clut_rpc_req_hdr *req, size_t len,
 
 /* ---------- Synchronous RPC Primitives ---------- */
 
-/* Explicit worker diagnostic only. No menu, boot or capture callback calls this. */
-__attribute__((retain)) int32_t a9clut_ap_read_cp_build_id(uint8_t out[16]) {
-    if (!out) return A9CLUT_ST_BAD_ARG;
+static int32_t request_build_id(uint32_t session, uint8_t out[16]) {
     a9clut_rpc_req_hdr req = {0};
     a9clut_rpc_reply rep;
     req.msg_type = 5;
@@ -172,7 +226,7 @@ __attribute__((retain)) int32_t a9clut_ap_read_cp_build_id(uint8_t out[16]) {
     req.api_id = A9CLUT_IPC_API_ID;
     req.magic = A9CLUT_RPC_MAGIC;
     req.seq = next_seq();
-    int32_t rc = rpc_call(&req, sizeof(req), &rep, power_session());
+    int32_t rc = rpc_call(&req, sizeof(req), &rep, session);
     if (rc != A9CLUT_ST_OK) return rc;
     const uint8_t *bytes = (const uint8_t *)&rep + offsetof(a9clut_rpc_reply, bank);
     uint8_t nonzero = 0;
@@ -180,6 +234,57 @@ __attribute__((retain)) int32_t a9clut_ap_read_cp_build_id(uint8_t out[16]) {
     if (!nonzero) return AP_REPLY_UNCERTAIN;
     cache_copy(out, bytes, 16);
     return A9CLUT_ST_OK;
+}
+
+/* The combined packager stamps its paired CP's build ID here. */
+__attribute__((retain, section(".rodata.ap_expected_cp_id"), aligned(4)))
+const volatile uint8_t a9clut_expected_cp_id[16] = {0};
+
+__attribute__((retain)) int32_t a9clut_ap_read_cp_build_id(uint8_t out[16]) {
+    if (!out) return A9CLUT_ST_BAD_ARG;
+    int32_t rc = request_build_id(power_session(), out);
+    return rc == AP_MAILBOX_BUSY ? A9CLUT_ST_BUSY : rc;
+}
+
+/* Only the serialized owner probes and uses this cache. A fresh diagnostic
+ * read uses the transport independently and never changes this decision. */
+static struct {
+    uint32_t session;
+    unsigned probed, compatible;
+} cp_peer;
+
+static int peer_can_apply(uint32_t session) {
+    if (session != power_session()) return 0;
+    if (cp_peer.session != session) {
+        cp_peer.session = session;
+        cp_peer.probed = cp_peer.compatible = 0;
+    }
+    if (!cp_peer.probed) {
+        uint8_t id[16];
+        int32_t rc = request_build_id(session, id);
+        /* A concurrent diagnostic may own the mailbox. No probe was sent. */
+        if (rc == AP_MAILBOX_BUSY) return 0;
+        cp_peer.probed = 1;
+        if (rc == A9CLUT_ST_OK) {
+            unsigned mismatch = 0;
+            for (unsigned i = 0; i < sizeof(id); i++)
+                mismatch |= id[i] ^ a9clut_expected_cp_id[i];
+            /* request_build_id already rejects an all-zero reply. */
+            cp_peer.compatible = !mismatch;
+        }
+    }
+    return session == power_session() && cp_peer.compatible;
+}
+
+/* Also stop automatic retries if an identified peer goes silent, sends an
+ * unverifiable ACK, or clearly rejects the library activation opcode. */
+static void mute_peer(uint32_t session) {
+    ap_lock();
+    if (session == power_session() && cp_peer.session == session) {
+        cp_peer.compatible = 0;
+        __atomic_store_n(&g_a9clut_ap.cp_synced, 0u, __ATOMIC_RELEASE);
+    }
+    ap_unlock();
 }
 
 int32_t a9clut_ap_ipc_ping(uint32_t *out_active_marker) {
@@ -291,6 +396,7 @@ static int32_t upload_in_session(const p4_json_result *res, const p6_settings *s
                 if (out_gen)    *out_gen    = gen;
                 return A9CLUT_ST_OK;
             }
+            if (library && src == A9CLUT_ST_BAD_ARG) return AP_PEER_INCOMPATIBLE;
             if (src != A9CLUT_ST_STALE) return src;
             resident[bank].generation = 0;
             /* The peer contradicted our directory. Do not supply old camera
@@ -351,6 +457,17 @@ static int32_t upload_in_session(const p4_json_result *res, const p6_settings *s
 
     rc = activate ? selection_rpc(&creq->hdr, size, &rep, session)
                   : rpc_call(&wire, size, &rep, session);
+    if (library && rc == A9CLUT_ST_BAD_ARG) {
+        /* An explicit opcode rejection does not close the upload. */
+        a9clut_rpc_req_hdr abort = {0};
+        abort.msg_type = 5u;
+        abort.op = A9CLUT_OP_ABORT;
+        abort.api_id = A9CLUT_IPC_API_ID;
+        abort.magic = A9CLUT_RPC_MAGIC;
+        abort.seq = next_seq();
+        (void)rpc_call(&abort, sizeof(abort), &rep, session);
+        return AP_PEER_INCOMPATIBLE;
+    }
     if (rc != A9CLUT_ST_OK) return rc;
 
     uint64_t gen = (uint64_t)rep.gen_lo | ((uint64_t)rep.gen_hi << 32);
@@ -611,27 +728,65 @@ int32_t a9clut_ap_backend_init(void) {
     return backend_init(0);
 }
 
-static int32_t apply_slot(uint32_t slot, const p6_settings *st, int is_commit, uint32_t session) {
-#ifdef A9CLUT_NATIVE_SCALARS
-    p4l_context *ctx = g_a9clut_ap.lib_ctx;
-    if (!is_commit || session != power_session() || !ctx->ready) return P4L_CANCELED;
+static int32_t native_slot_values(const p4l_context *ctx, uint32_t slot,
+                                  const p6_settings *st, int16_t out[8]) {
     if (slot >= P4L_SLOTS || !(ctx->current.mask & (1u << slot))) return P4L_NOTFOUND;
+    if (!st) st = &ctx->current.settings[slot];
+    if (!p6_settings_valid(st)) return P4L_ARGUMENT;
+    /* The owner worker has a verified index and its per-record defaults. */
+    uint32_t record = ctx->current.slot[slot].record;
+    if (!ctx->ready || record >= P4L_RECORDS) return P4L_UNCERTAIN;
+    a9clut_still_adj(ctx->record_defaults[record], st, out);
+    return P4L_OK;
+}
+
+static int preview_superseded(uint32_t ticket) {
+    if (!ticket) return 0;
+    ap_lock();
+    int newer = ticket != g_a9clut_ap.req_gen_counter;
+    ap_unlock();
+    return newer;
+}
+
+static int32_t apply_slot(uint32_t slot, const p6_settings *st, int is_commit, uint32_t session,
+                          uint32_t preview_ticket, int16_t eff_adj[8]) {
+    p4l_context *ctx = g_a9clut_ap.lib_ctx;
+    if (session != power_session() || !ctx->ready) return P4L_CANCELED;
+    int32_t rc = native_slot_values(ctx, slot, st, eff_adj);
+    if (rc != P4L_OK) return rc;
+#ifdef A9CLUT_NATIVE_SCALARS
+    (void)preview_ticket;
+    if (!is_commit) return P4L_OK;
     return p6_library_commit(ctx, slot, &ctx->current.slot[slot].id, st);
 #else
-    p4l_snapshot *snap = &g_ap_snap_buf;
-    if (p4_library_snapshot(g_a9clut_ap.lib_ctx, snap) != P4L_OK) return P4L_IO;
-    if (slot >= P4L_SLOTS || !(snap->mask & (1u << slot))) return P4L_NOTFOUND;
+    int use_peer = is_commit ? 0 : peer_can_apply(session);
+    if (session != power_session()) return P4L_CANCELED;
+    if (preview_superseded(preview_ticket)) return P4L_NOOP;
+    if (!is_commit && !use_peer) return A9CLUT_NATIVE_ONLY;
 
-    p6_settings eff_st = st ? *st : snap->settings[slot];
-    if (!p6_settings_valid(&eff_st)) p6_settings_reset(&eff_st);
-
-    p4_json_result *compiled = (p4_json_result *)clut_malloc(sizeof(p4_json_result));
+    p6_settings eff_st = st ? *st : ctx->current.settings[slot];
+    p4l_identity identity = ctx->current.slot[slot].id;
+    p4_json_result *compiled = (p4_json_result *)clut_malloc(sizeof(*compiled));
     if (!compiled) return P4L_IO;
-
-    int32_t rc = p4_library_load(g_a9clut_ap.lib_ctx, &snap->slot[slot].id, compiled);
-    if (rc != P4L_OK) {
+    rc = p4_library_load(ctx, &identity, compiled);
+    if (rc != P4L_OK || session != power_session() || preview_superseded(preview_ticket)) {
         clut_free(compiled);
-        return rc;
+        if (session != power_session()) return P4L_CANCELED;
+        return rc == P4L_OK ? P4L_NOOP : rc;
+    }
+
+    if (is_commit) {
+        /* Verify the library object and save before asking CP. */
+        rc = p6_library_commit(ctx, slot, &identity, &eff_st);
+        if (rc != P4L_OK) {
+            clut_free(compiled);
+            return rc;
+        }
+        use_peer = peer_can_apply(session);
+        if (!use_peer) {
+            clut_free(compiled);
+            return session == power_session() ? A9CLUT_NATIVE_ONLY : P4L_UNCERTAIN;
+        }
     }
 
     uint32_t bank = 0, marker = 0;
@@ -640,26 +795,13 @@ static int32_t apply_slot(uint32_t slot, const p6_settings *st, int is_commit, u
     a9clut_library_source library={slot,compiled->revision,{0}};
     cache_copy(library.uuid,compiled->uuid,sizeof(library.uuid));
     int32_t irc = upload_in_session(compiled, &eff_st, 1u, &bank, &marker, &gen, session, &library);
-    if (irc != A9CLUT_ST_OK) {
-        if (irc == AP_REPLY_UNCERTAIN)
-            __atomic_store_n(&g_a9clut_ap.cp_synced, 0u, __ATOMIC_RELEASE);
-        clut_free(compiled);
-        if (session != power_session() || irc == AP_REPLY_UNCERTAIN) return P4L_UNCERTAIN;
-        return (irc == A9CLUT_ST_BUSY) ? P4L_BUSY : P4L_IO;
-    }
-
-    /* Extract effective 8 native adjustments */
-    int16_t defs[8];
-    for (uint32_t i = 0; i < 8u; i++) {
-        uint32_t off = A9CLUT_P3_PHOTO_OFF + A9CLUT_BR_DEFAULTS_OFF + i * 2u;
-        defs[i] = (int16_t)((uint16_t)compiled->envelope[off] | ((uint16_t)compiled->envelope[off + 1u] << 8));
-    }
-    int16_t eff_adj[8];
-    a9clut_still_adj(defs, &eff_st, eff_adj);
     clut_free(compiled);
+    if (irc != A9CLUT_ST_OK) {
+        if (irc == AP_REPLY_UNCERTAIN || irc == AP_PEER_INCOMPATIBLE) mute_peer(session);
+        return session == power_session() ? A9CLUT_NATIVE_ONLY : P4L_UNCERTAIN;
+    }
 
-    /* The CP already confirmed this activation. Track it even when updating
-     * the saved index or preview pin subsequently fails. */
+    /* Only an acknowledged activation can publish a bank for the frame path. */
     ap_lock();
     if (session != power_session()) {
         ap_unlock();
@@ -672,24 +814,22 @@ static int32_t apply_slot(uint32_t slot, const p6_settings *st, int is_commit, u
     g_a9clut_ap.active_revision = library.revision;
     cache_copy(g_a9clut_ap.active_uuid,library.uuid,sizeof(library.uuid));
     g_a9clut_ap.active_settings = eff_st;
-    cache_copy(g_a9clut_ap.active_adj, eff_adj, (uint32_t)sizeof(eff_adj));
+    cache_copy(g_a9clut_ap.active_adj, eff_adj, sizeof(g_a9clut_ap.active_adj));
     /* COMMIT acknowledged the envelope CRC and requested strength; SELECT
      * checked the same resident digest and strength before acknowledging. */
     cache_copy(g_a9clut_ap.active_content_sha256, resident[bank].content_sha256,
                sizeof(g_a9clut_ap.active_content_sha256));
     g_a9clut_ap.active_strength = resident[bank].strength;
-    frame_hidden = 0u;
     __atomic_store_n(&g_a9clut_ap.cp_synced, 1u, __ATOMIC_RELEASE);
     ap_unlock();
-    if (is_commit) return p6_library_commit(g_a9clut_ap.lib_ctx, slot, &snap->slot[slot].id, &eff_st);
-    return p4_library_set_preview(g_a9clut_ap.lib_ctx, &snap->slot[slot].id);
+    return P4L_OK;
 #endif
 }
 
 uint32_t a9clut_worker_submit(uint32_t kind, uint32_t slot, uint32_t cand_or_mask,
                               uint32_t card_idx, const p6_settings *st) {
 #ifdef A9CLUT_NATIVE_SCALARS
-    if (kind == A9CLUT_REQ_PREVIEW || kind == A9CLUT_REQ_REVERT || kind == A9CLUT_REQ_QUIESCE) return 0;
+    if (kind == A9CLUT_REQ_QUIESCE) return 0;
 #endif
     if (kind < A9CLUT_REQ_PREVIEW || kind > A9CLUT_REQ_IMPORT_EMPTY) return 0;
     uint32_t session = power_session();
@@ -747,13 +887,19 @@ uint32_t a9clut_worker_submit(uint32_t kind, uint32_t slot, uint32_t cand_or_mas
 
 /* Runtime selection and saved selection change at different points. Only
  * publish OFF locally after the peer confirms, even if a later disk write fails. */
-static int32_t stop_runtime(uint32_t session) {
+static int32_t stop_runtime(uint32_t session, uint32_t preview_ticket) {
+    if (preview_superseded(preview_ticket)) return P4L_NOOP;
 #ifdef A9CLUT_NATIVE_SCALARS
     return session == power_session() ? P4L_OK : P4L_CANCELED;
 #else
-    if (off_in_session(session) != A9CLUT_ST_OK) {
-        __atomic_store_n(&g_a9clut_ap.cp_synced, 0u, __ATOMIC_RELEASE);
-        return P4L_UNCERTAIN;
+    int use_peer = peer_can_apply(session);
+    if (session != power_session()) return P4L_UNCERTAIN;
+    if (preview_superseded(preview_ticket)) return P4L_NOOP;
+    if (!use_peer) return A9CLUT_NATIVE_ONLY;
+    int32_t rc = off_in_session(session);
+    if (rc != A9CLUT_ST_OK) {
+        if (rc == AP_REPLY_UNCERTAIN || rc == A9CLUT_ST_BAD_ARG) mute_peer(session);
+        return session == power_session() ? A9CLUT_NATIVE_ONLY : P4L_UNCERTAIN;
     }
     ap_lock();
     if (session != power_session()) { ap_unlock(); return P4L_UNCERTAIN; }
@@ -766,6 +912,14 @@ static int32_t stop_runtime(uint32_t session) {
     ap_unlock();
     return P4L_OK;
 #endif
+}
+
+/* Saving Off is independent of a peer being present to acknowledge Off. */
+static int32_t commit_off(p4l_context *ctx, uint32_t session) {
+    if (session != power_session()) return P4L_CANCELED;
+    int32_t rc = p6_library_commit(ctx, P4L_OFF_SLOT, NULL, NULL);
+    if (rc != P4L_OK) return rc;
+    return stop_runtime(session, 0);
 }
 
 /* A running write retains ownership if the UI times out. No retry or
@@ -792,9 +946,11 @@ int32_t a9clut_library_poll(uint32_t ticket, int32_t *result) {
 }
 static int32_t run_request(a9clut_worker_req req) {
     int metadata_only = req.kind == A9CLUT_REQ_METADATA;
-    int32_t init_rc = backend_init(metadata_only);
+    int read_only = metadata_only || req.kind == A9CLUT_REQ_PREVIEW;
+    int32_t init_rc = backend_init(read_only);
     if (init_rc != P4L_OK) return init_rc;
     if (req.session != power_session()) return P4L_CANCELED;
+    if (req.kind == A9CLUT_REQ_PREVIEW && preview_superseded(req.gen)) return P4L_NOOP;
 
     if (req.kind != A9CLUT_REQ_QUIESCE && g_a9clut_ap.lib_ctx &&
         __atomic_load_n(&g_a9clut_ap.lib_ctx->cancel, __ATOMIC_ACQUIRE)) {
@@ -803,8 +959,8 @@ static int32_t run_request(a9clut_worker_req req) {
 
     int32_t rc = P4L_OK;
     p4l_context *ctx = g_a9clut_ap.lib_ctx;
-    if (req.kind != A9CLUT_REQ_QUIESCE && (!ctx->ready || (!metadata_only && needs_housekeeping))) {
-        rc = recover_library(ctx, metadata_only);
+    if (req.kind != A9CLUT_REQ_QUIESCE && (!ctx->ready || (!read_only && needs_housekeeping))) {
+        rc = recover_library(ctx, read_only);
         if (rc != P4L_OK) return rc;
         if (req.session != power_session()) return P4L_CANCELED;
         rc = sync_meta_from(ctx);
@@ -814,6 +970,8 @@ static int32_t run_request(a9clut_worker_req req) {
     if ((req.kind == A9CLUT_REQ_COMMIT || req.kind == A9CLUT_REQ_OFF) &&
         req.candidate_idx != ctx->current.generation) return P4L_CHANGED;
 #endif
+    uint32_t native_slot = P4L_OFF_SLOT;
+    int16_t values[8];
     switch (req.kind) {
     case A9CLUT_REQ_METADATA:
         /* First init/recovery already published the snapshot. No preview,
@@ -821,45 +979,42 @@ static int32_t run_request(a9clut_worker_req req) {
         return __atomic_load_n(&g_a9clut_ap.metadata_valid, __ATOMIC_ACQUIRE) ?
             P4L_OK : sync_meta_from(ctx);
     case A9CLUT_REQ_REVERT: {
-        uint32_t slot = ctx->current.committed_slot;
-        if (slot == P4L_OFF_SLOT) {
-            rc = stop_runtime(req.session);
+        native_slot = ctx->current.committed_slot;
+        rc = p4_library_set_preview(ctx, NULL);
+        if (rc != P4L_OK) break;
+        if (native_slot == P4L_OFF_SLOT) {
+            rc = stop_runtime(req.session, 0);
         } else {
-            rc = apply_slot(slot, &ctx->current.settings[slot], 0, req.session);
+            rc = apply_slot(native_slot, NULL, 0, req.session, 0, values);
         }
-        if (rc == P4L_OK) rc = p4_library_set_preview(ctx, NULL);
         break;
     }
     case A9CLUT_REQ_PREVIEW: {
-        /* Coalesce: if a newer request already arrived, skip obsolete preview */
-        if (req.gen != __atomic_load_n(&g_a9clut_ap.req_gen_counter, __ATOMIC_ACQUIRE)) {
-            rc = P4L_NOOP;
-            break;
-        }
-        if (req.slot == P4L_OFF_SLOT) {
-            rc = stop_runtime(req.session);
-            if (rc == P4L_OK) rc = p4_library_set_preview(g_a9clut_ap.lib_ctx, NULL);
+        native_slot = req.slot;
+        if (native_slot == P4L_OFF_SLOT) {
+            rc = stop_runtime(req.session, req.gen);
         } else {
-            rc = apply_slot(req.slot, req.use_saved_settings ? NULL : &req.settings, 0, req.session);
+            rc = apply_slot(native_slot, req.use_saved_settings ? NULL : &req.settings,
+                            0, req.session, req.gen, values);
         }
         break;
     }
 
     case A9CLUT_REQ_COMMIT: {
-        if (req.slot == P4L_OFF_SLOT) {
-            rc = stop_runtime(req.session);
-            if (rc == P4L_OK) rc = p6_library_commit(g_a9clut_ap.lib_ctx, P4L_OFF_SLOT, NULL, NULL);
+        native_slot = req.slot;
+        if (native_slot == P4L_OFF_SLOT) {
+            rc = commit_off(ctx, req.session);
         } else {
-            rc = apply_slot(req.slot, req.use_saved_settings ? NULL : &req.settings, 1, req.session);
+            rc = apply_slot(native_slot, req.use_saved_settings ? NULL : &req.settings,
+                            1, req.session, 0, values);
         }
-        sync_meta_from(g_a9clut_ap.lib_ctx);
+        sync_meta_from(ctx);
         break;
     }
 
     case A9CLUT_REQ_OFF: {
-        rc = stop_runtime(req.session);
-        if (rc == P4L_OK) rc = p6_library_commit(g_a9clut_ap.lib_ctx, P4L_OFF_SLOT, NULL, NULL);
-        sync_meta_from(g_a9clut_ap.lib_ctx);
+        rc = commit_off(ctx, req.session);
+        sync_meta_from(ctx);
         break;
     }
 
@@ -876,8 +1031,21 @@ static int32_t run_request(a9clut_worker_req req) {
     case A9CLUT_REQ_DELETE: {
         if (req.delete_mask & ~((1u << P4L_SLOTS) - 1u)) { rc = P4L_ARGUMENT; break; }
         uint32_t active = g_a9clut_ap.active_slot;
-        if (active < P4L_SLOTS && (req.delete_mask & (1u << active))) rc = stop_runtime(req.session);
-        if (rc == P4L_OK) rc = p6_library_delete_inactive(g_a9clut_ap.lib_ctx, req.delete_mask);
+        if (active < P4L_SLOTS && (req.delete_mask & (1u << active)))
+            rc = stop_runtime(req.session, 0);
+        unsigned flags = rc == A9CLUT_NATIVE_ONLY ? NATIVE_PARTIAL : 0;
+        if (rc == P4L_OK || rc == A9CLUT_NATIVE_ONLY)
+            rc = p6_library_delete_inactive(ctx, req.delete_mask);
+        if (rc == P4L_OK) {
+            ap_lock();
+            uint64_t info = __atomic_load_n(&native_preview.info, __ATOMIC_ACQUIRE);
+            uint32_t slot = native_preview.slot;
+            int clear = req.session == power_session() && (uint32_t)(info >> 32) == req.session &&
+                        (info & NATIVE_VALUES) && slot < P4L_SLOTS && (req.delete_mask & (1u << slot));
+            if (clear) publish_native(req.session, flags, P4L_OFF_SLOT, NULL);
+            ap_unlock();
+            if (clear && req.session == power_session()) queue_native_refresh();
+        }
         sync_meta_from(g_a9clut_ap.lib_ctx);
         break;
     }
@@ -893,6 +1061,28 @@ static int32_t run_request(a9clut_worker_req req) {
     default:
         rc = P4L_ARGUMENT;
         break;
+    }
+
+    if ((rc == P4L_OK || rc == A9CLUT_NATIVE_ONLY) &&
+        (req.kind == A9CLUT_REQ_PREVIEW || req.kind == A9CLUT_REQ_COMMIT ||
+         req.kind == A9CLUT_REQ_REVERT || req.kind == A9CLUT_REQ_OFF)) {
+        ap_lock();
+        if (req.session != power_session()) {
+            ap_unlock();
+            return P4L_UNCERTAIN;
+        }
+        /* A newer cursor job may have arrived while CP was activating this
+         * one. Publish the result that actually took effect before processing it. */
+        unsigned flags = rc == A9CLUT_NATIVE_ONLY ? NATIVE_PARTIAL : 0;
+        if (req.kind == A9CLUT_REQ_PREVIEW) flags |= NATIVE_STAGED;
+        publish_native(req.session, flags, native_slot, native_slot < P4L_SLOTS ? values : NULL);
+#ifndef A9CLUT_NATIVE_SCALARS
+        if (rc == P4L_OK) frame_hidden = 0u;
+#endif
+        ap_unlock();
+        /* The stock constructor may itself take model locks and call our
+         * read API. Keep the AP state lock out of that call. */
+        if (req.session == power_session()) queue_native_refresh();
     }
 
     return rc;

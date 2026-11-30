@@ -11,6 +11,8 @@ MEMORY {
  * must distinguish an observed ready write from actual slot publication. */
 EXTERN(a9evf_begin a9evf_observe a9evf_after_rebuild a9evf_after_copy a9evf_finish)
 EXTERN(a9clut_prepare_live_grid)
+EXTERN(a9evf_runtime_gate)
+EXTERN(a9clut_gate_live_style)
 SECTIONS {
     .slack : {
         KEEP(*(.slack*))

@@ -265,6 +265,7 @@ def compile_a9clut_ap(chain_ld: Path | None = None, *, library_only: bool = Fals
         CLUT_DIR / "ap" / "ap_sd_ports.c",
         CLUT_DIR / "ap" / ("ap_library_worker.c" if library_only else "ap_ipc_worker.c"),
         CLUT_DIR / "ap" / "ap_color_hooks.c",
+        CLUT_DIR / "ap" / "live_source.c",
         CLUT_DIR / "ap" / "ap_menu_tables.c",
         CLUT_DIR / "ap" / "ap_ui_dispatch.c",
         CLUT_DIR / "ap" / "ap_control_hooks.S",
@@ -356,6 +357,8 @@ def compile_a9clut_cp() -> tuple[Path, dict[str, int]]:
         CLUT_DIR / "common" / "p6_blend.c",
         CLUT_DIR / "cp" / "color_engine.c",
         CLUT_DIR / "cp" / "evf_gamma.c",
+        CLUT_DIR / "cp" / "evf_runtime.c",
+        CLUT_DIR / "cp" / "live_origin.c",
         CLUT_DIR / "cp" / "evf_grid.c",
         CLUT_DIR / "cp" / "evf_direct.c",
         CLUT_DIR / "cp" / "rpc_handler.c",
@@ -379,8 +382,10 @@ def compile_a9clut_cp() -> tuple[Path, dict[str, int]]:
     for asm, target in [
         (CLUT_DIR / "cp" / "boot_wrapper.S", "arm-freestanding-eabi"),
         (CLUT_DIR / "cp" / "cp_gates.S",     "thumb-freestanding-eabi"),
+        (CLUT_DIR / "cp" / "evf_runtime.S",  "thumb-freestanding-eabi"),
+        (CLUT_DIR / "cp" / "live_origin.S",  "thumb-freestanding-eabi"),
     ]:
-        obj = obj_dir / f"{asm.stem}.o"
+        obj = obj_dir / f"{asm.stem}_asm.o"
         run_zig([
             sys.executable, "-m", "ziglang", "cc",
             "-target", target, "-mcpu=cortex_r5",
@@ -622,6 +627,19 @@ def patch_appfw_combined(
             raise ValueError("unexpected factory still-mode settings call")
         text_hooks.append((0x31C9590, clut_syms["a9clut_enter_still_settings"], True))
         if not native_scalars:
+            for site, expected, hook in (
+                (0x2FB97B4,"42 5d f6 97","a9clut_live_constructor"),
+                (0x2FB9B04,"b0 b0 e2 97","a9clut_live_sample"),
+                (0x325451C,"14 d5 01 94","a9clut_live_dispatch"),
+                (0x33322BC,"85 cd ff 97","a9clut_live_style_wire"),
+                (0x32544E0,"fd 7b ba a9","a9clut_live_nine_dispatch"),
+                *((0x3254568+0x1c*i, b, f"a9clut_live_scalar_{i}") for i,b in enumerate((
+                    "11 d5 01 94","1a d5 01 94","23 d5 01 94","2c d5 01 94",
+                    "35 d5 01 94","3e d5 01 94","47 d5 01 94","50 d5 01 94"))),
+            ):
+                if stock[site:site+4]!=bytes.fromhex(expected):
+                    raise ValueError(f"unexpected live style call at {site:#x}")
+                text_hooks.append((site,clut_syms[hook],site!=0x32544E0))
             if stock[0x3320E58:0x3320E5C] != bytes.fromhex("ea 6d 92 97"):
                 raise ValueError("unexpected ordinary imaging receive call")
             text_hooks.append((0x3320E58,clut_syms["a9clut_recv_imaging"],True))
@@ -907,6 +925,28 @@ def _render_cpapp_combined(
         assert out[off:off + 8] == exp, f"Stock mismatch at {hex(site_va)}: {out[off:off+8].hex()} != {exp_hex}"
         out[off:off + 8] = encode_thumb_bw(site_va, clut_cp_syms[target_sym], link=False) + nop_w
 
+    live_sites = [
+        (0xB6E938,"9af80000","a9evf_runtime_gate"),
+        (0x482F70,"002e0896","a9evf_runtime_main_gate"),
+        (0x48324A,"0df14009","a9evf_runtime_sources_gate"),
+        (0x48336A,"8ef81900","a9evf_runtime_direct_gate"),
+        (0x48330E,"49f60071","a9evf_runtime_x_fallback_gate"),
+        (0x4837CE,"c5f86014","a9evf_runtime_late_scalar_gate"),
+        (0x483802,"05f51771","a9evf_runtime_late_curve_gate"),
+        (0x48384E,"4ef6a810","a9evf_runtime_late_mode_gate"),
+        (0x4839B6,"51f82340","a9evf_runtime_metadata_gate"),
+        (0x38749C, "017a47f6c830", "a9clut_gate_live_style"),
+        (0x384B58, "f0b503af", "a9clut_gate_live_init"),
+        (0x384F7C, "b0b502af", "a9clut_gate_live_restore"),
+        (0x95C99A, "b0b502af", "a9clut_gate_live_defaults"),
+    ]
+    for va, original, gate in live_sites:
+        off, guard = va - CP_LOAD_BASE, bytes.fromhex(original)
+        if out[off:off+len(guard)] != guard:
+            raise ValueError(f"unexpected ordinary live instruction at {va:#x}")
+        branch=encode_thumb_bw(va,clut_cp_syms[gate] & ~1)
+        out[off:off+len(guard)]=branch + bytes.fromhex('00bf')*((len(guard)-4)//2)
+
     # --- D. Relocate 5 Gamma table base movw/movt pairs to a9clut_gamma_table ---
     gamma_tbl_va = clut_cp_syms["a9clut_gamma_table"]
     assert CP_CLUT_RW_VA <= gamma_tbl_va < CP_CLUT_RW_VA + CP_CLUT_RW_SZ
@@ -963,7 +1003,7 @@ def _render_cpapp_combined(
         "clut_rw_bytes": rw_bytes_used,
         "gamma_table_va": hex(gamma_tbl_va),
         "factory_gamma_mapper_preserved": True,
-        "gates_patched": len(cp_gate_specs) + 2,
+        "gates_patched": len(cp_gate_specs) + len(live_sites) + 2,
     }
 
 
@@ -1138,6 +1178,18 @@ def build_all(out_dir: Path | None = None, *, source_commit: str | None = None) 
     write_chain_ld(csnd_ap_syms, chain_ld)
     clut_ap_elf, clut_ap_syms = compile_a9clut_ap(chain_ld)
     clut_cp_elf, clut_cp_syms = compile_a9clut_cp()
+    # Pin full-table requests to the CP that contains these exact live hooks.
+    # A stock or older CP may share the transport API without the consumers.
+    with clut_cp_elf.open("rb") as cp, clut_ap_elf.open("r+b") as ap:
+        cpos, = ELFFile(cp).address_offsets(clut_cp_syms["a9clut_cp_build_id"],16)
+        cp.seek(cpos)
+        expected=cp.read(16)
+        apos, = ELFFile(ap).address_offsets(clut_ap_syms["a9clut_expected_cp_id"],16)
+        ap.seek(apos)
+        if len(expected)!=16 or not any(expected) or ap.read(16)!=bytes(16):
+            raise ValueError("invalid AP/CP pairing fields")
+        ap.seek(apos)
+        ap.write(expected)
 
     appfw_info = patch_appfw_combined(
         csnd_ap_elf, csnd_ap_syms, clut_ap_elf, clut_ap_syms,

@@ -267,6 +267,10 @@ void a9clut_hook_power_resume(void) {
 }
 
 void a9clut_hook_power_quiesce(void) {
+#if !defined(A9CLUT_LIBRARY_ONLY) && !defined(A9CLUT_NATIVE_SCALARS)
+    extern void a9clut_live_invalidate(void);
+    a9clut_live_invalidate();
+#endif
     a9clut_ap_state *st = a9clut_ap_get_state();
     __atomic_add_fetch(&st->cp_session, 1u, __ATOMIC_ACQ_REL);
     if (!st->initialized) return;

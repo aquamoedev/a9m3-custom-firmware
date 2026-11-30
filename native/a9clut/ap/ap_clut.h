@@ -34,6 +34,10 @@ enum a9clut_worker_state {
     A9CLUT_WST_ERROR   = 3u
 };
 
+/* A native refresh was queued; custom CP table state is not confirmed.
+ * For COMMIT/OFF, the requested library index change has been saved. */
+enum { A9CLUT_NATIVE_ONLY = 2 };
+
 typedef struct {
     uint32_t     kind;
     uint32_t     session;          /* power session when the caller submitted this request */
@@ -129,11 +133,19 @@ int32_t a9clut_ap_recover_metadata(p4l_context *ctx);
 /* IPC & Worker API (ap_ipc_worker.c) */
 int32_t a9clut_ap_backend_init(void);
 int32_t a9clut_ap_ipc_ping(uint32_t *out_active_marker);
+/* Fresh diagnostic RPC; independent of the worker's once-per-session probe. */
 int32_t a9clut_ap_read_cp_build_id(uint8_t out[16]);
+extern const volatile uint8_t a9clut_expected_cp_id[16];
 int32_t a9clut_ap_ipc_upload(const p4_json_result *res, const p6_settings *st,
                              uint32_t activate, uint32_t *out_bank,
                              uint32_t *out_marker, uint64_t *out_gen);
 int32_t a9clut_ap_ipc_off(void);
+
+/* Effective values in Creative Look order. Returns 1 on a coherent copy,
+ * 0 (out unchanged) to use stock. Neither reader locks, retries or does I/O. */
+int a9clut_ap_read_native_preview(int16_t out[8]);
+/* True for a temporary preview, including previewing Off. */
+int a9clut_ap_native_preview_staged(void);
 
 uint32_t a9clut_worker_submit(uint32_t kind, uint32_t slot, uint32_t cand_or_mask,
                               uint32_t card_idx, const p6_settings *st);

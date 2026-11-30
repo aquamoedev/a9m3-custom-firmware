@@ -52,6 +52,7 @@ def build_ap_m3_elf(tmpdir: Path, *, library_only=False, native_scalars=False, c
         AP_DIR / "ap_sd_ports.c",
         AP_DIR / ("ap_library_worker.c" if library_only else "ap_ipc_worker.c"),
         AP_DIR / "ap_color_hooks.c",
+        AP_DIR / "live_source.c",
         AP_DIR / "ap_menu_tables.c",
         AP_DIR / "ap_ui_dispatch.c",
         COMMON / "p4_json.c",
@@ -215,6 +216,11 @@ class ApUnicornHarness:
             bias + 0x03325BF0: "orig_capture_cmd",
         }
         self.async_reply = 'a9clut_recv_imaging' in syms
+        self.refresh_requests = []
+        if 'clut_native_queue_refresh' in syms:
+            refresh = bias + syms['clut_native_queue_refresh']
+            self.mu.mem_map(refresh & ~4095,4096)
+            self.stubs[refresh]='native_queue_refresh'
         self.reply_buf = self.scratch + 0x3f000
         self.have_ack = False
         if self.async_reply:
@@ -310,7 +316,9 @@ class ApUnicornHarness:
         if addr not in self.stubs:
             return
         nm = self.stubs[addr]
-        if nm == "malloc" and self.fail_alloc:
+        if nm == "native_queue_refresh":
+            self.refresh_requests.append(bytes(mu.mem_read(mu.reg_read(A64.UC_ARM64_REG_X0),24)))
+        elif nm == "malloc" and self.fail_alloc:
             mu.reg_write(A64.UC_ARM64_REG_X0, 0)
         elif nm == "malloc":
             sz = (mu.reg_read(A64.UC_ARM64_REG_X0) + 15) & ~15

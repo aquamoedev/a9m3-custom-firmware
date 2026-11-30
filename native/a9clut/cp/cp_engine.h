@@ -51,6 +51,7 @@ extern const a9clut_st_baseline *const a9clut_cp_fixed_st;
 extern void *a9clut_cp_malloc(uint32_t size);
 extern void  a9clut_cp_free(void *ptr);
 extern void  a9clut_cp_send_reply(const void *buf, uint32_t len, uint32_t dst_id);
+extern int32_t a9clut_cp_msg_size(const void *msg);
 extern void  a9clut_cp_cc1_delta_helper(int16_t out8[8], void *ctx);
 
 /* Boot */

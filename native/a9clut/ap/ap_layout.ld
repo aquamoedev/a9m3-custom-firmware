@@ -145,10 +145,14 @@ clut_fsys_read               = 0x03455980;
 clut_fsys_close              = 0x0345596c;
 clut_native_media_get        = 0x02848fe4;
 clut_exec_infra_cmd          = 0x033258d0;
+clut_native_queue_refresh    = 0x024e62cc;
 clut_recv_imaging            = 0x017bc600;
 clut_received_size           = 0x017bc440;
 clut_received_source         = 0x017bd3e0;
 clut_orig_leaf_402f          = 0x03332244;
+clut_live_model_lock         = 0x02d50cbc;
+clut_live_next_table         = 0x02865dc4;
+clut_orig_live_send          = 0x032c996c;
 clut_orig_still_batch_entry  = 0x032c79ac;
 clut_orig_capture_cmd        = 0x03325bf0;
 

@@ -1,6 +1,7 @@
 #include "cp_engine.h"
 #include "look_gamma.h"
 #include "cache_common.h"
+#include "evf_runtime.h"
 
 enum { SLOT0 = 0x02059ff0, ACTIVE = 0x0205bfac, DIRTY_RESULT = 0x020592b0,
        CFG_REFLECT = DIRTY_RESULT+0x30+6,
@@ -9,6 +10,13 @@ enum { SLOT0 = 0x02059ff0, ACTIVE = 0x0205bfac, DIRTY_RESULT = 0x020592b0,
        PTRS = 0x0c, AFTER_PTRS = PTRS+8, Y = WORK+0x25c, DIV = WORK+0x22c,
        COPY_FIXED = 16, REBUILD_COMPLETE = 17, REBUILD_REJECTED = 18,
        COPY_REJECTED = 19 };
+
+/* Track actual production writes independently of history labels, which
+ * can be invalidated before the ordinary publisher switches banks. */
+static uint32_t authored_banks;
+int a9evf_has_authored(void) {
+    return __atomic_load_n(&authored_banks, __ATOMIC_ACQUIRE) != 0;
+}
 static const uint8_t *slot(uint32_t i) {
     return (const uint8_t *)(uintptr_t)(SLOT0 + i*STRIDE);
 }
@@ -142,26 +150,40 @@ void a9evf_observe(a9evf_job *j, const void *work, uint32_t event,
     j->seen=event;
 }
 
-int a9evf_after_rebuild(a9evf_job *j) {
+int a9evf_after_rebuild_checked(a9evf_job *j, a9evf_runtime_authorize authorize) {
     if (!j || !j->epoch || j->dst>1u || j->decision!=A9EVF_REBUILD ||
         j->seen==REBUILD_COMPLETE || j->seen==REBUILD_REJECTED) return 0;
     uint32_t seen=j->seen;
     j->seen=REBUILD_REJECTED; /* This factory return can be consumed only once. */
-    if (j->recipe && (seen!=A9EVF_MAIN_METADATA || !setting_effect_on())) return 0;
     a9evf_history *h=&g_a9clut_cp.evf;
     const uint8_t *w=slot(j->dst), *active=slot(j->dst^1u);
     if (__atomic_load_n(&h->epoch,__ATOMIC_ACQUIRE)!=j->epoch ||
         native_byte(ACTIVE)!=(j->dst^1u) || !points_to(active,active) || !points_to(w,w)) return 0;
+    if (authorize)
+        __atomic_fetch_and(&authored_banks, ~(1u << j->dst), __ATOMIC_RELEASE);
     a9evf_saved_slot *s=&h->slot[j->dst];
     s->owner=0;
     read_pair(&h->factory,w);
     if (j->recipe) {
-        if (!ordinary_direct_source(&h->factory,j->original) ||
+        if (seen!=A9EVF_MAIN_METADATA || !setting_effect_on() ||
+            !ordinary_direct_source(&h->factory,j->original) ||
+            (authorize && !authorize(j->owner)) ||
             !a9evf_direct_candidate(&s->pair,&h->factory,j->original,j->recipe,
-                A9EVF_DIRECT_RECORD_BYTES,(uint32_t)(uintptr_t)(w+WORK),A9EVF_DIRECT_REQUIRED)) return 0;
-        if (__atomic_load_n(&h->epoch,__ATOMIC_ACQUIRE)!=j->epoch ||
+                A9EVF_DIRECT_RECORD_BYTES,(uint32_t)(uintptr_t)(w+WORK),A9EVF_DIRECT_REQUIRED)) {
+            if (authorize && __atomic_load_n(&h->epoch,__ATOMIC_ACQUIRE)==j->epoch)
+                cache_copy(&s->pair,&h->factory,sizeof(s->pair));
+            return 0;
+        }
+        if ((authorize && !authorize(j->owner)) ||
+            __atomic_load_n(&h->epoch,__ATOMIC_ACQUIRE)!=j->epoch ||
             native_byte(ACTIVE)!=(j->dst^1u) || !points_to(active,active) ||
-            !pair_equal(&h->factory,w) || !setting_effect_on()) return 0;
+            !pair_equal(&h->factory,w) || !setting_effect_on()) {
+            if (authorize && __atomic_load_n(&h->epoch,__ATOMIC_ACQUIRE)==j->epoch)
+                cache_copy(&s->pair,&h->factory,sizeof(s->pair));
+            return 0;
+        }
+        if (authorize)
+            __atomic_fetch_or(&authored_banks, 1u << j->dst, __ATOMIC_RELEASE);
         cache_copy((void *)(uintptr_t)(w+BLOCK),s->pair.block,sizeof(s->pair.block));
         cache_copy((void *)(uintptr_t)(w+META),s->pair.meta,sizeof(s->pair.meta));
         __atomic_thread_fence(__ATOMIC_RELEASE);
@@ -172,7 +194,12 @@ int a9evf_after_rebuild(a9evf_job *j) {
     return 1;
 }
 
-int a9evf_finish(const a9evf_job *j, uint32_t completed) {
+int a9evf_after_rebuild(a9evf_job *j) {
+    return a9evf_after_rebuild_checked(j, 0);
+}
+
+static int finish(const a9evf_job *j, uint32_t completed, int ready_required,
+                  a9evf_runtime_authorize authorize) {
     if (!j || j->dst > 1u || !j->epoch || (j->epoch & 3u) != 1u) return 0;
     a9evf_history *h=&g_a9clut_cp.evf;
     uint32_t expected=j->epoch;
@@ -180,7 +207,8 @@ int a9evf_finish(const a9evf_job *j, uint32_t completed) {
                                      __ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE)) return 0;
     a9evf_saved_slot *s=&h->slot[j->dst];
     const uint8_t *w=slot(j->dst);
-    int ok=completed==1u && native_byte(ACTIVE)==(j->dst^1u) && w[READY]==1u && points_to(w,w);
+    int ok=completed==1u && native_byte(ACTIVE)==(j->dst^1u) &&
+        (!ready_required || w[READY]==1u) && points_to(w,w);
     if (j->decision==A9EVF_REUSE) {
         const a9evf_saved_slot *src=&h->slot[j->dst^1u];
         ok=ok && j->seen==COPY_FIXED && src->owner==j->owner &&
@@ -190,12 +218,38 @@ int a9evf_finish(const a9evf_job *j, uint32_t completed) {
     } else if (j->decision==A9EVF_PRIME) {
         ok=0; /* Unknown producer: request a qualified rebuild on the next refresh. */
     } else {
-        ok=ok && j->decision==A9EVF_REBUILD && j->seen==REBUILD_COMPLETE && same_pair(s,w);
+        ok=ok && j->decision==A9EVF_REBUILD && j->seen==REBUILD_COMPLETE && pair_equal(&s->pair,w);
     }
-    if (j->recipe && !setting_effect_on()) ok=0;
+    if (j->recipe && (!ok || (authorize && !authorize(j->owner)) ||
+        !setting_effect_on() || native_byte(ACTIVE)!=(j->dst^1u) || !points_to(w,w))) {
+        /* Only roll back the pair this same invocation actually installed.
+         * Keep a foreign writer's bytes and never write through a live alias. */
+        if (authorize && j->decision==A9EVF_REBUILD && j->seen==REBUILD_COMPLETE &&
+            __atomic_load_n(&h->epoch,__ATOMIC_ACQUIRE)==j->epoch+1u &&
+            native_byte(ACTIVE)==(j->dst^1u) && points_to(slot(j->dst^1u),slot(j->dst^1u)) &&
+            points_to(w,w) && pair_equal(&s->pair,w)) {
+            cache_copy((void *)(uintptr_t)(w+BLOCK),h->factory.block,sizeof(h->factory.block));
+            cache_copy((void *)(uintptr_t)(w+META),h->factory.meta,sizeof(h->factory.meta));
+            cache_copy(&s->pair,&h->factory,sizeof(s->pair));
+            __atomic_thread_fence(__ATOMIC_RELEASE);
+            __atomic_fetch_and(&authored_banks, ~(1u << j->dst), __ATOMIC_RELEASE);
+        }
+        ok=0;
+    }
     s->owner=ok ? j->owner : 0;
     if (ok && j->decision==A9EVF_REUSE) read_pair(&s->pair,w);
     expected=j->epoch+1u;
     return __atomic_compare_exchange_n(&h->epoch,&expected,j->epoch+3u,0,
                                        __ATOMIC_RELEASE,__ATOMIC_RELAXED) && ok;
+}
+
+int a9evf_finish(const a9evf_job *j, uint32_t completed) {
+    return finish(j, completed, 1, 0);
+}
+
+/* Production entry commits only the cache label. The next stock
+ * instructions still write ready and the separate publisher owns ACTIVE. */
+int a9evf_finish_before_ready(const a9evf_job *j, uint32_t completed,
+                             a9evf_runtime_authorize authorize) {
+    return finish(j, completed, 0, authorize);
 }

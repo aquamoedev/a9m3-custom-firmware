@@ -149,6 +149,10 @@ static void ui_load_slot_settings(a9clut_ui_state *ui, uint32_t slot) {
 }
 
 static int ap_is_already_off_idle(const a9clut_ap_state *ap) {
+#if !defined(A9CLUT_NATIVE_SCALARS) && !defined(A9CLUT_LIBRARY_ONLY)
+    int16_t values[8];
+    if (a9clut_ap_native_preview_staged() || a9clut_ap_read_native_preview(values)) return 0;
+#endif
     return __atomic_load_n(&ap->active_slot, __ATOMIC_ACQUIRE) == P4L_OFF_SLOT &&
            __atomic_load_n(&ap->active_marker, __ATOMIC_ACQUIRE) == 0u &&
            __atomic_load_n(&ap->req_pending, __ATOMIC_ACQUIRE) == 0u &&
@@ -229,12 +233,14 @@ static void poll_selector(a9clut_ui_state *ui) {
     int32_t rc;
     if (ui->preview_ticket && !a9clut_library_poll(ui->preview_ticket, &rc)) {
         ui->preview_ticket = 0;
-        ui->preview_failed = rc != P4L_OK && rc != P4L_NOOP;
+        ui->preview_failed = rc == A9CLUT_NATIVE_ONLY ? 2u : (rc != P4L_OK && rc != P4L_NOOP);
     }
     if (ui->selector_status == A9CLUT_SEL_SAVING) {
         if (ui->save_ticket && !a9clut_library_poll(ui->save_ticket, &rc)) {
             ui->save_ticket = 0;
-            ui->selector_status = (rc == P4L_OK || rc == P4L_NOOP) && selector_from_cache(ui) == P4L_OK ?
+            ui->preview_failed = rc == A9CLUT_NATIVE_ONLY ? 2u : 0u;
+            ui->selector_status = (rc == P4L_OK || rc == P4L_NOOP || rc == A9CLUT_NATIVE_ONLY) &&
+                selector_from_cache(ui) == P4L_OK ?
                 A9CLUT_SEL_SAVED : A9CLUT_SEL_SAVE_FAILED;
         }
         return;
@@ -381,7 +387,9 @@ void a9clut_hook_c6_pres_update(void *presenter) {
     if (ui->selector_status != A9CLUT_SEL_READY) {
         if (ui->selector_status >= A9CLUT_SEL_SAVING && ui->selector_status <= A9CLUT_SEL_SAVE_FAILED) {
             const char *text = ui->selector_status == A9CLUT_SEL_SAVING ? "Saving..." :
-                ui->selector_status == A9CLUT_SEL_SAVED ? "Saved. MENU: back" : "Save unconfirmed. Reopen.";
+                ui->selector_status == A9CLUT_SEL_SAVED ?
+                    (ui->preview_failed == 2u ? "Saved. LUT unconfirmed" : "Saved. MENU: back") :
+                    "Save unconfirmed. Reopen.";
             set_dialog_text(view, 0x108u, text);
             return;
         }
@@ -391,7 +399,8 @@ void a9clut_hook_c6_pres_update(void *presenter) {
         return;
     }
     if (ui->preview_failed) {
-        set_dialog_text(view, 0x108u, "Preview unavailable");
+        set_dialog_text(view, 0x108u, ui->preview_failed == 2u ?
+            "Native only. LUT unconfirmed" : "Preview unavailable");
         return;
     }
     if (ui->focused_slot == P4L_OFF_SLOT) {

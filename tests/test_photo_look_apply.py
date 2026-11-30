@@ -47,10 +47,7 @@ class APWithCP(ap.ApUnicornHarness):
         if raw[1] == cp.OP_OFF and getattr(self, 'drop_off', False):
             return  # No delivery and no ACK; leave the actual peer running.
         peer = self.peer
-        msg = peer.SCRATCH + 0x100
-        peer.mu.mem_write(msg, raw)
-        peer.replies.clear()
-        peer.call(peer.syms['a9clut_gate_ipc'], msg, 0x80020002)
+        peer.receive_ipc(raw)
         assert len(peer.replies) == 1
         dst, reply = peer.replies[0]
         assert dst == 0x80020002 and len(reply) == 32

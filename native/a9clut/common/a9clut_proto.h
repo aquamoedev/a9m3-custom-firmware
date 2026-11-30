@@ -10,7 +10,7 @@
  * ============================================================================ */
 
 #define A9CLUT_IPC_API_ID           0x41F0u
-#define A9CLUT_RPC_MAGIC            0x41394C54u /* "A9LT" */
+#define A9CLUT_RPC_MAGIC            0x41394C54u /* Little-endian wire bytes: 54 4c 39 41 */
 #define A9CLUT_RPC_PROTO_VER        2u
 #define A9CLUT_RPC_CHUNK_MAX        1024u       /* Safe inside OSAL MQ frame */
 
@@ -65,7 +65,7 @@ _Static_assert(sizeof(a9clut_p3_header) == A9CLUT_P3_HDR_BYTES, "P3 header must 
 
 /* RPC opcodes */
 enum a9clut_rpc_op {
-    A9CLUT_OP_PING        = 1u, /* Query CP readiness, heap status & active bank */
+    A9CLUT_OP_PING        = 1u, /* Query CP readiness and active bank/marker/generation */
     A9CLUT_OP_BEGIN       = 2u, /* Reserve a bank via p6c_reserve() & start upload */
     A9CLUT_OP_WRITE       = 3u, /* Stream chunk [offset, len] into staging buffer */
     A9CLUT_OP_COMMIT      = 4u, /* Validate CRC, apply strength, materialize Gamma (+0x23C=2), p6c_publish() */
@@ -74,7 +74,7 @@ enum a9clut_rpc_op {
     A9CLUT_OP_OFF         = 6u, /* Disable custom LUT, release active reference, restore stock ST */
     A9CLUT_OP_ABORT       = 7u, /* Abort in-progress upload & p6c_abort() reserved bank */
     A9CLUT_OP_SET_PARAMS  = 8u, /* Reserved; not implemented */
-    A9CLUT_OP_STATUS      = 9u, /* Read bank occupancy, refcounts, active marker & generation */
+    A9CLUT_OP_STATUS      = 9u, /* Same active selection snapshot as PING */
     A9CLUT_OP_SELECT      = 10u, /* Select only if bank, generation, content and strength still match */
     A9CLUT_OP_BUILD_ID    = 11u, /* Read-only: 16 ID bytes at reply +16, no body */
     /* Distinct opcodes: an old CP rejects the request before activation. */

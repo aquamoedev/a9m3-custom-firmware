@@ -89,6 +89,147 @@ a9clut_enter_still_settings:
 #endif
 
 #if !defined(A9CLUT_LIBRARY_ONLY) && !defined(A9CLUT_NATIVE_SCALARS)
+/* Both displaced calls take at most X0 and set their own return value.
+ * X19 is the factory object; no addresses from the constructor stack escape. */
+.macro LIVE_MODEL_HOOK name, observe, original
+    .global \name
+    .type \name, %function
+\name:
+    stp     x0, x30, [sp, #-16]!
+    mov     x0, x19
+    bl      \observe
+    ldp     x0, x30, [sp], #16
+    b       \original
+.endm
+LIVE_MODEL_HOOK a9clut_live_constructor, a9clut_live_begin, clut_live_model_lock
+LIVE_MODEL_HOOK a9clut_live_sample, a9clut_live_ordinary, clut_live_next_table
+    .global a9clut_live_dispatch
+    .type a9clut_live_dispatch, %function
+a9clut_live_dispatch:
+    mov     x2, x19
+    b       a9clut_live_send
+
+    .global a9clut_tagged_native_call
+    .type a9clut_tagged_native_call, %function
+a9clut_tagged_native_call:
+    stp     x2, x30, [sp,#-16]!
+    mov     x3, sp
+    stlr    x3, [x2]
+    bl      clut_orig_live_send
+    ldp     x2, x30, [sp],#16
+    stlr    xzr, [x2]
+    ret
+
+    .global a9clut_live_style_wire
+    .type a9clut_live_style_wire,%function
+a9clut_live_style_wire:
+    add     x16, sp, #0x30
+    cmp     x1,x16
+    b.ne    .Lsend_live_style
+    ldr     x16,[sp,#8]
+    adrp    x17, clut_orig_live_send
+    add     x17,x17,:lo12:clut_orig_live_send
+    add     x17,x17,#0x2c
+    cmp     x16,x17
+    b.ne    .Lsend_live_style
+    add     x6, sp, #0x60
+    stp     x0,x1,[sp,#-64]!
+    stp     x2,x3,[sp,#16]
+    stp     x4,x5,[sp,#32]
+    str     x30,[sp,#48]
+    bl      a9clut_tag_native_style
+    ldr     x30,[sp,#48]
+    ldp     x4,x5,[sp,#32]
+    ldp     x2,x3,[sp,#16]
+    ldp     x0,x1,[sp],#64
+.Lsend_live_style:
+    b       clut_exec_infra_cmd
+
+/* Install at the factory nine-message run entry, not at its style BL.
+ * The stock prologue makes a 0x60-byte frame immediately below our scope.
+ * The gateway reproduces the one instruction displaced by the entry B. */
+    .global a9clut_live_nine_dispatch
+    .type a9clut_live_nine_dispatch, %function
+a9clut_live_nine_dispatch:
+    sub     sp, sp, #144
+    stp     x0, x1, [sp, #64]
+    stp     x2, x3, [sp, #80]
+    stp     x4, x5, [sp, #96]
+    stp     x6, x7, [sp, #112]
+    stp     x8, x30, [sp, #128]
+    mov     x1, x0
+    mov     x0, sp
+    bl      a9clut_live_preview_begin
+    ldp     x0, x1, [sp, #64]
+    ldp     x2, x3, [sp, #80]
+    ldp     x4, x5, [sp, #96]
+    ldp     x6, x7, [sp, #112]
+    ldr     x8, [sp, #128]
+    bl      .Llive_nine_gateway
+    ldr     x30, [sp, #136]
+    add     sp, sp, #144
+    ret
+    .size a9clut_live_nine_dispatch, .-a9clut_live_nine_dispatch
+.Llive_nine_gateway:
+    stp     x29, x30, [sp, #-0x60]!
+    /* Use the existing stock-text linker anchor for the direct branch. */
+    b       clut_orig_live_send + (0x032544e4 - 0x032c996c)
+
+/* Only the specific BLs in the nine-message dispatcher use these shims.
+ * Borrow its private request byte while the unchanged native leaf reads it.
+ * The native leaf still owns all status writes and register return values. */
+.macro LIVE_SCALAR index
+    .global a9clut_live_scalar_\index
+    .type a9clut_live_scalar_\index, %function
+a9clut_live_scalar_\index:
+    add     x16, sp, #0x40
+    cmp     x0, x16
+    b.ne    .Llive_scalar_stock_\@
+    add     x16, sp, #0x38
+    cmp     x1, x16
+    b.ne    .Llive_scalar_stock_\@
+    stp     x0, x1, [sp, #-96]!
+    stp     x2, x3, [sp, #16]
+    stp     x4, x5, [sp, #32]
+    stp     x6, x7, [sp, #48]
+    stp     x8, x30, [sp, #64]
+    mov     x2, x0
+    mov     x1, x19
+    add     x0, sp, #(96 + 0x60) /* saved registers + factory frame */
+    mov     w3, #\index
+    bl      a9clut_live_preview_value
+    mov     w16, w0
+    ldp     x0, x1, [sp]
+    ldp     x2, x3, [sp, #16]
+    ldp     x4, x5, [sp, #32]
+    ldp     x6, x7, [sp, #48]
+    ldp     x8, x30, [sp, #64]
+    tbnz    w16, #31, .Llive_scalar_unstack_\@
+    ldrb    w17, [x0, #4]
+    str     w17, [sp, #80]
+    strb    w16, [x0, #4]
+    bl      clut_orig_live_send + (0x40 * (\index + 1))
+    ldr     x16, [sp]
+    ldr     w17, [sp, #80]
+    strb    w17, [x16, #4]
+    ldr     x30, [sp, #72]
+    add     sp, sp, #96
+    ret
+.Llive_scalar_unstack_\@:
+    add     sp, sp, #96
+.Llive_scalar_stock_\@:
+    b       clut_orig_live_send + (0x40 * (\index + 1))
+    .size a9clut_live_scalar_\index, .-a9clut_live_scalar_\index
+.endm
+    LIVE_SCALAR 0
+    LIVE_SCALAR 1
+    LIVE_SCALAR 2
+    LIVE_SCALAR 3
+    LIVE_SCALAR 4
+    LIVE_SCALAR 5
+    LIVE_SCALAR 6
+    LIVE_SCALAR 7
+
     .global a9clut_still_batch_send
     .type a9clut_still_batch_send, %function
 a9clut_still_batch_send:

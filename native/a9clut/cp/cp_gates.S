@@ -38,6 +38,15 @@ a9clut_cp_send_reply:
     movt    r12, #0x0095
     bx      r12
 
+    .global a9clut_cp_msg_size
+    .type a9clut_cp_msg_size, %function
+    .thumb_func
+a9clut_cp_msg_size:
+    /* Stock osal_msg_size(msg) @ 0x00C86CAC (Thumb-2). */
+    movw    r12, #0x6CAD
+    movt    r12, #0x00C8
+    bx      r12
+
     .global a9clut_cp_cc1_delta_helper
     .type a9clut_cp_cc1_delta_helper, %function
     .thumb_func

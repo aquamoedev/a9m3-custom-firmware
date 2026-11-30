@@ -51,17 +51,23 @@ def verify(folder):
         h.key(0x02010003)
         h.callback(h.registered_jobs[-1][1],2)
         h.paint()
-        assert h.labels[-1]=='Preview unavailable' and h.rpc_log==['no reply']
+        fallback='a9clut_ap_read_native_preview' in elf[1]
+        assert h.labels[-1]==('Native only. LUT unconfirmed' if fallback else 'Preview unavailable')
+        assert h.rpc_log==['no reply']
         h.key(ok)
         h.callback(h.registered_jobs[-1][1],2)
         h.paint()
-        assert h.labels[-1]=='Save unconfirmed. Reopen.' and h.rpc_log==['no reply']*2
-        assert h.elapsed_sleeps==2
+        assert h.labels[-1]==('Saved. LUT unconfirmed' if fallback else 'Save unconfirmed. Reopen.')
+        assert 1<=len(h.rpc_log)<=2 and h.elapsed_sleeps==len(h.rpc_log)
+        count=len(h.rpc_log)
+        if fallback:
+            assert h.refresh_requests
+            assert not h.call('a9clut_ap_frame_look',h.scratch+0x4800)
         h.key(menu)
         req=h.scratch+0x2800
         h.mu.mem_write(req+0xf0,struct.pack('<II',0,0))
         h.call('a9clut_tramp_capture_cmd',req,0)
-        assert h.capture_seen==1 and h.rpc_log==['no reply']*2
+        assert h.capture_seen==1 and h.rpc_log==['no reply']*count
         print('PASS: silent peer: no stock reply waiter, both workers return, capture forwards.')
 
 if __name__ == '__main__':

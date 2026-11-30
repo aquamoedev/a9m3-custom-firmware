@@ -1,4 +1,4 @@
-"""Package the AP receive/timeout correction with the byte-identical CP staging image."""
+"""Build offline AP and CP staging images. Never access a device."""
 from pathlib import Path
 import json
 import shutil
@@ -24,19 +24,32 @@ def package(commit):
         work=Path(tmp); release=work/'release'; release.mkdir()
         cp=work/'cp.bin'
         subprocess.run(['mcopy','-i',str(previous),'::/cpapp-b.bin',str(cp)],check=True)
-        if sha(cp)!=manifest['cpapp']['sha256_out'] or sha(src/'cp/cpapp-b.bin')!=sha(cp):
-            raise ValueError('existing staging partition has a different CP')
+        old_cp=sha(cp)
+        component=src/'cp/cpapp-b.bin'
+        if (old_cp!='a38a2cc307f658850eb0e627007cc13a89f45e4077ffccfb921b29043aaffcc7'
+            or component.stat().st_size!=cp.stat().st_size
+            or sha(component)!=manifest['cpapp']['sha256_out']):
+            raise ValueError('CP staging source or component differs from its manifest')
         img,_=pack_ap_files(BASE,work,src/'lib/appFw.so',banks,manifest['appFw']['sha256_out'],BASE_SO)
         ap=release/'nflasha15_photo_look.bin'
         img.rename(ap)
         stage=release/previous.name
         shutil.copyfile(previous,stage)
+        same_cp=old_cp==manifest['cpapp']['sha256_out']
+        if not same_cp:
+            subprocess.run(['mcopy','-o','-i',str(stage),str(component),'::/cpapp-b.bin'],check=True)
+            cp.unlink()
+            subprocess.run(['mcopy','-i',str(stage),'::/cpapp-b.bin',str(cp)],check=True)
+            if sha(cp)!=manifest['cpapp']['sha256_out'] or stage.stat().st_size!=previous.stat().st_size:
+                raise ValueError('CP staging readback mismatch')
         rows=[dict(file=p.name,partition=n,bytes=p.stat().st_size,sha256=sha(p)) for p,n in
               [(ap,'nflasha15'),(stage,'nflasha8')]]
-        if rows[1]['sha256']!=sha(previous):
+        if same_cp and rows[1]['sha256']!=sha(previous):
             raise ValueError('staging partition copy mismatch')
         meta=dict(target=manifest['target'],source_commit=commit,images=rows,ap_base_sha256=BASE_SHA,
-                  cp_staging_identical_to='6483264',cp_installation_verified=False,
+                  cp_staging_identical_to='6483264' if same_cp else None,cp_installation_verified=False,
+                  cp_partition_role='FAT staging only; not an image of physical NOR',
+                  cp_build_id=manifest['cpapp']['build_id'],cpapp_sha256=manifest['cpapp']['sha256_out'],
                   camera_tested=False,full_evf_lut_verified=False,main_jpeg_lut_verified=False,
                   lens_unlock=False)
         (release/'images.json').write_text(json.dumps(meta,indent=2)+'\n')

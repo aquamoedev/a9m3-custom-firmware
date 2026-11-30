@@ -62,6 +62,8 @@ def build_cp_elf(tmpdir: Path, *, st_source: Path | None = None, photo_tasks=Fal
     for src in [
         CP_DIR / "color_engine.c",
         CP_DIR / "evf_gamma.c",
+        CP_DIR / "evf_runtime.c",
+        CP_DIR / "live_origin.c",
         CP_DIR / "evf_grid.c",
         CP_DIR / "evf_direct.c",
         CP_DIR / "rpc_handler.c",
@@ -76,8 +78,10 @@ def build_cp_elf(tmpdir: Path, *, st_source: Path | None = None, photo_tasks=Fal
 
     # Assemble boot_wrapper.S (ARM mode) and cp_gates.S (Thumb-2)
     for asm, target in [(CP_DIR / "boot_wrapper.S", "arm-freestanding-eabi"),
-                        (CP_DIR / "cp_gates.S", "thumb-freestanding-eabi")]:
-        o = tmpdir / (asm.stem + ".o")
+                        (CP_DIR / "cp_gates.S", "thumb-freestanding-eabi"),
+                        (CP_DIR / "evf_runtime.S", "thumb-freestanding-eabi"),
+                        (CP_DIR / "live_origin.S", "thumb-freestanding-eabi")]:
+        o = tmpdir / (asm.stem + "_asm.o")
         run_zig(["cc", "-target", target, "-mcpu=cortex_r5", "-c", str(asm), "-o", str(o)])
         objs.append(str(o))
 
@@ -156,6 +160,13 @@ class CpUnicornHarness:
         self.mu.mem_map(0x00660000, 0x00020000)  # 0x660000..0x680000 (SOLID_malloc/free stubs)
         self.mu.mem_map(0x007A0000, 0x00020000)  # 0x7A0000..0x7C0000 (CC1/Blk13 stubs)
         self.mu.mem_map(0x00950000, 0x00010000)  # 0x950000..0x960000 (0x95AAEA reply stub)
+        self.mu.mem_map(0x00C80000, 0x00010000)
+        # Stock osal_msg_size: read the OSAL payload length at msg-8.
+        self.mu.mem_write(0x00C86CAC, bytes.fromhex("10 b1 50 f8 08 0c 70 47 4f f6 00 40 cf f6 ff 70 70 47"))
+        self.size_checks = 0
+        def size_check(*_):
+            self.size_checks += 1
+        self.mu.hook_add(uc.UC_HOOK_CODE, size_check, begin=0x00C86CAC, end=0x00C86CAC)
         self.mu.mem_map(0x00CC0000, 0x00010000)  # 0xCC0000..0xCD0000 (SLACK)
         self.mu.mem_map(0x01090000, 0x00020000)  # stock Gamma records (0x109ECA4..0x10A7000)
         self.mu.mem_map(0x013B0000, 0x00010000)  # stock Gamma ptr table 0x13B94A8
@@ -304,13 +315,17 @@ class CpUnicornHarness:
         assert self.mu.reg_read(A.UC_ARM_REG_SP) == sp, "call returned with incorrect SP"
         return self.mu.reg_read(A.UC_ARM_REG_R0)
 
+    def receive_ipc(self, raw, source=0x80020002, *, osal_size=None):
+        msg_addr = self.SCRATCH + 0x100
+        self.mu.mem_write(msg_addr - 12, struct.pack("<II", source, (len(raw) if osal_size is None else osal_size) & 0xffffffff))
+        self.mu.mem_write(msg_addr, raw)
+        self.replies.clear()
+        self.call(self.syms["a9clut_gate_ipc"], msg_addr, source, thumb=True)
+
     def send_rpc(self, op, seq, arg0=0, arg1=0, arg2=0, arg3=0, payload=b""):
         declared = 32+len(payload) if op in (OP_SELECT,12,13) else 0
         hdr = struct.pack("<BBHIIIIIII", 5, op, A9CLUT_IPC_API_ID, A9CLUT_RPC_MAGIC, seq, arg0, arg1, arg2, arg3, declared)
-        msg_addr = self.SCRATCH + 0x100
-        self.mu.mem_write(msg_addr, hdr + payload)
-        self.replies.clear()
-        self.call(self.syms["a9clut_gate_ipc"], msg_addr, 0x80020002, thumb=True)
+        self.receive_ipc(hdr + payload)
         assert len(self.replies) == 1, f"Expected 1 RPC reply, got {len(self.replies)}"
         dst, raw = self.replies[0]
         assert dst == 0x80020002 and len(raw) == 32
@@ -348,23 +363,31 @@ def main():
         print("[PASS] Unicorn ARMv7 pre_mmu_map (0x1086D0) + post_mmu_init (0x108758) mapped CLUT_RW/RX & initialized 178-row Gamma table")
 
         # 2. Replay Stock IPC passthrough (api_id 0x402F MUST NOT be intercepted!)
-        stock_msg = h.SCRATCH + 0x100
-        h.mu.mem_write(stock_msg, struct.pack("<BBHI", 5, 0, 0x402F, 0))
         h.stock_fallthroughs.clear()
-        h.call(syms["a9clut_gate_ipc"], stock_msg, 0x80020002, thumb=True)
-        assert h.stock_fallthroughs == ["stock_ipc"]
+        h.receive_ipc(struct.pack("<BBHI", 5, 0, 0x402F, 0), osal_size=-1024)
+        assert h.stock_fallthroughs == ["stock_ipc"] and h.size_checks == 0
+        private = struct.pack("<BBHIIIIIII", 5, OP_PING, A9CLUT_IPC_API_ID,
+                              A9CLUT_RPC_MAGIC, 1, 0, 0, 0, 0, 0)
+        h.receive_ipc(private, source=0x80020003)
+        assert not h.replies and h.stock_fallthroughs == ["stock_ipc", "stock_ipc"] and h.size_checks == 0
+        h.receive_ipc(private, osal_size=-1024)
+        assert not h.replies and len(h.stock_fallthroughs) == 3
+        h.receive_ipc(private[:8])
+        assert not h.replies and len(h.stock_fallthroughs) == 3 and h.size_checks == 2
 
         # 3. Replay Full Chunked RPC Upload (PING -> BEGIN -> WRITE*9 -> COMMIT strength=100% activate=1)
         st, bank, marker, gen = h.send_rpc(OP_PING, 1)
         assert st == 0 and marker == 0
         st, bank0, _, gen0 = h.send_rpc(OP_BEGIN, 2, arg0=len(env_grid))
         assert st == 0 and bank0 == 0 and gen0 == 1
+        assert h.send_rpc(OP_WRITE, 3, arg0=0, arg1=2, payload=env_grid[:1])[0] == -1
         for off in range(0, len(env_grid), 1024):
             chunk = env_grid[off : off + 1024]
             st, _, _, _ = h.send_rpc(OP_WRITE, 10 + off, arg0=off, arg1=len(chunk), payload=chunk)
             assert st == 0
         crc = zlib.crc32(env_grid) & 0xFFFFFFFF
         commit_tail = struct.pack("<8hHHI", 0, 0, 0, 0, 0, 0, 0, 0, 100, 1, crc)
+        assert h.send_rpc(OP_COMMIT, 98, payload=commit_tail[:-1])[0] == -1
         st, bank_c, marker_c, gen_c = h.send_rpc(OP_COMMIT, 99, payload=commit_tail)
         assert st == 0 and bank_c == 0 and marker_c == 0xC0 and gen_c == 1
         # Verify Gamma table rows 52 (photo) & 53 (live) wired and +0x23C == 2!

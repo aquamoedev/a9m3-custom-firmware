@@ -1,5 +1,6 @@
 #include "cp_engine.h"
 #include "cache_common.h"
+#include "live_origin.h"
 #include <stddef.h>
 
 /* Written by the host packager in our linked read-only section. Source-only
@@ -110,16 +111,34 @@ static void abort_upload_locked(void) {
     }
 }
 
-/* Returns 1 if msg was consumed as an A9CLUT RPC (reply sent), 0 if stock message. */
+static int valid_request_size(const a9clut_rpc_req_hdr *req, uint32_t size) {
+    switch (req->op) {
+    case A9CLUT_OP_WRITE:
+        return req->arg1 <= A9CLUT_RPC_CHUNK_MAX && size == sizeof(*req) + req->arg1;
+    case A9CLUT_OP_COMMIT:         return size == sizeof(a9clut_rpc_commit_req);
+    case A9CLUT_OP_SELECT:         return size == sizeof(a9clut_rpc_select_req);
+    case A9CLUT_OP_LIBRARY_COMMIT: return size == sizeof(a9clut_library_commit_req);
+    case A9CLUT_OP_LIBRARY_SELECT: return size == sizeof(a9clut_library_select_req);
+    default:                      return size == sizeof(*req);
+    }
+}
+
+/* Returns 1 if consumed, 0 to leave the message to the stock dispatcher. */
 int32_t a9clut_cp_rpc_dispatch(const void *msg, uint32_t msg_src) {
-    if (!msg) return 0;
+    if (!msg || msg_src != A9CLUT_IPC_AP_SRC_ID) return 0;
+    /* Peek only at the prefix already used by the stock receiver/dispatcher.
+     * Ordinary traffic never needs the private protocol's size check. */
     const a9clut_rpc_req_hdr *req = (const a9clut_rpc_req_hdr *)msg;
-    if (req->msg_type != 5u || req->api_id != A9CLUT_IPC_API_ID || req->magic != A9CLUT_RPC_MAGIC)
+    if (req->msg_type != 5u || req->api_id != A9CLUT_IPC_API_ID)
         return 0;
+    int32_t msg_size = a9clut_cp_msg_size(msg);
+    if (msg_size < 8 || req->magic != A9CLUT_RPC_MAGIC) return 0;
+    if (msg_size < (int32_t)sizeof(*req)) return 1;
 
     a9clut_rpc_reply rep;
-    if (!g_a9clut_cp.initialized) {
-        init_reply(&rep, req, A9CLUT_ST_NOT_READY);
+    int size_ok = valid_request_size(req, (uint32_t)msg_size);
+    if (!size_ok || !g_a9clut_cp.initialized) {
+        init_reply(&rep, req, size_ok ? A9CLUT_ST_NOT_READY : A9CLUT_ST_BAD_ARG);
         a9clut_cp_send_reply(&rep, (uint32_t)sizeof(rep), msg_src);
         return 1;
     }
@@ -149,6 +168,7 @@ int32_t a9clut_cp_rpc_dispatch(const void *msg, uint32_t msg_src) {
     }
 
     case A9CLUT_OP_OFF: {
+        a9clut_cp_live_invalidate();
         deactivate_active_locked();
         init_reply(&rep, req, A9CLUT_ST_OK);
         break;
