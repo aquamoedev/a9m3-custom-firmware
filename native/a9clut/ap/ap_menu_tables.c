@@ -133,7 +133,6 @@ void a9clut_menu_select_setter(uint32_t val) {
 #ifdef A9CLUT_LIBRARY_ONLY
     (void)val; return;
 #endif
-    a9clut_ap_state *ap = a9clut_ap_get_state();
     a9clut_ui_state *ui = a9clut_ui_get_state();
     if (ui->transition == A9CLUT_UI_CLOSING || ui->transition == A9CLUT_UI_PRESENTING) return;
     if (a9clut_ui_cl_is_active() && ui->selector_status != A9CLUT_SEL_READY) return;
@@ -145,27 +144,9 @@ void a9clut_menu_select_setter(uint32_t val) {
     /* While scrolling in 0xC6 selector, Sony calls setter_cb under UI model mutex.
      * NEVER run blocking CP IPC synchronously here: submit async coalesced preview! */
     if (a9clut_ui_cl_is_active()) {
-        if (val == 0u || val > P4L_SLOTS) {
-            ui->focused_slot = P4L_OFF_SLOT;
-            a9clut_ui_load_slot_settings(ui, P4L_OFF_SLOT);
-            if (__atomic_load_n(&ap->active_slot, __ATOMIC_ACQUIRE) != P4L_OFF_SLOT ||
-                __atomic_load_n(&ap->active_marker, __ATOMIC_ACQUIRE) != 0u ||
-                __atomic_load_n(&ap->req_pending, __ATOMIC_ACQUIRE) != 0u ||
-                __atomic_load_n(&ap->worker_state, __ATOMIC_ACQUIRE) == A9CLUT_WST_RUNNING) {
-                (void)a9clut_worker_submit(A9CLUT_REQ_PREVIEW, P4L_OFF_SLOT, 0u, 0u, NULL);
-            }
-        } else {
-            uint32_t slot = val - 1u;
-            ui->focused_slot = slot;
-            a9clut_ui_load_slot_settings(ui, slot);
-            if (((ui->occupied_mask >> slot) & 1u) != 0u) {
-                (void)a9clut_worker_submit(A9CLUT_REQ_PREVIEW, slot, 0u, 0u, &ui->edit_settings);
-            } else if (__atomic_load_n(&ap->active_slot, __ATOMIC_ACQUIRE) != P4L_OFF_SLOT ||
-                       __atomic_load_n(&ap->active_marker, __ATOMIC_ACQUIRE) != 0u ||
-                       __atomic_load_n(&ap->req_pending, __ATOMIC_ACQUIRE) != 0u) {
-                (void)a9clut_worker_submit(A9CLUT_REQ_PREVIEW, P4L_OFF_SLOT, 0u, 0u, NULL);
-            }
-        }
+        ui->focused_slot = val && val <= P4L_SLOTS ? val - 1u : P4L_OFF_SLOT;
+        a9clut_ui_load_slot_settings(ui, ui->focused_slot);
+        a9clut_ui_queue_preview(ui);
         return;
     }
 #ifdef A9CLUT_NATIVE_SCALARS

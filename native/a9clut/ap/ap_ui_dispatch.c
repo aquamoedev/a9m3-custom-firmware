@@ -155,18 +155,24 @@ static int ap_is_already_off_idle(const a9clut_ap_state *ap) {
            __atomic_load_n(&ap->worker_state, __ATOMIC_ACQUIRE) != A9CLUT_WST_RUNNING;
 }
 
-static void ui_queue_preview(a9clut_ui_state *ui) {
-    a9clut_ap_state *ap = a9clut_ap_get_state();
-    if (ui->focused_slot >= P4L_SLOTS ||
-        ((ui->occupied_mask >> ui->focused_slot) & 1u) == 0u) {
-        if (!ap_is_already_off_idle(ap)) {
-            (void)a9clut_worker_submit(A9CLUT_REQ_PREVIEW, P4L_OFF_SLOT, 0u, 0u, NULL);
-        }
-    } else {
-        (void)a9clut_worker_submit(A9CLUT_REQ_PREVIEW, ui->focused_slot,
-                                   0u, 0u, &ui->edit_settings);
-    }
+void a9clut_ui_queue_preview(a9clut_ui_state *ui) {
+    uint32_t slot = ui->focused_slot;
+    int off = slot >= P4L_SLOTS || !(ui->occupied_mask & (1u << slot));
     ui->preview_count++;
+    ui->preview_ticket = ui->preview_failed = 0;
+#if !defined(A9CLUT_NATIVE_SCALARS) && !defined(A9CLUT_LIBRARY_ONLY)
+    if (off && ap_is_already_off_idle(a9clut_ap_get_state())) return;
+    uint32_t serial = ui->preview_count;
+    uint32_t ticket = a9clut_worker_submit(A9CLUT_REQ_PREVIEW, off ? P4L_OFF_SLOT : slot,
+                                           0, 0, off ? NULL : &ui->edit_settings);
+    if (a9clut_ui_cl_is_active() && ui->selector_status == A9CLUT_SEL_READY &&
+        ui->preview_count == serial && ui->focused_slot == slot) {
+        ui->preview_ticket = ticket;
+        ui->preview_failed = !ticket;
+    }
+#else
+    (void)off;
+#endif
 }
 
 static int ui_needs_saved_selection(const a9clut_ui_state *ui, const a9clut_ap_state *ap) {
@@ -205,23 +211,26 @@ static int32_t selector_from_cache(a9clut_ui_state *ui) {
 #endif
 }
 
-#ifdef A9CLUT_NATIVE_SCALARS
 static void queue_saved_controls(a9clut_ui_state *ui) {
     uint32_t slot = ui->focused_slot;
     if (slot != P4L_OFF_SLOT && (slot >= P4L_SLOTS || !(ui->occupied_mask & (1u<<slot)))) return;
+    ui->preview_ticket = ui->preview_failed = 0;
     ui->selector_status = A9CLUT_SEL_SAVING;
     uint32_t ticket = a9clut_worker_submit(slot==P4L_OFF_SLOT ? A9CLUT_REQ_OFF : A9CLUT_REQ_COMMIT,
         slot, ui->shown_generation, 0, slot==P4L_OFF_SLOT ? NULL : &ui->edit_settings);
     if (!a9clut_ui_cl_is_active() || ui->selector_status != A9CLUT_SEL_SAVING) return;
     ui->save_ticket=ticket;
+    if (ticket) ui->commit_count++;
     if (!ticket) ui->selector_status = A9CLUT_SEL_SAVE_FAILED;
 }
-#endif
 
 /* Only the UI consumes a ticket. A completion cannot open or navigate a page. */
 static void poll_selector(a9clut_ui_state *ui) {
     int32_t rc;
-#ifdef A9CLUT_NATIVE_SCALARS
+    if (ui->preview_ticket && !a9clut_library_poll(ui->preview_ticket, &rc)) {
+        ui->preview_ticket = 0;
+        ui->preview_failed = rc != P4L_OK && rc != P4L_NOOP;
+    }
     if (ui->selector_status == A9CLUT_SEL_SAVING) {
         if (ui->save_ticket && !a9clut_library_poll(ui->save_ticket, &rc)) {
             ui->save_ticket = 0;
@@ -230,7 +239,6 @@ static void poll_selector(a9clut_ui_state *ui) {
         }
         return;
     }
-#endif
     if (ui->selector_status == A9CLUT_SEL_LOADING) {
         if (!ui->metadata_ticket ||
             a9clut_library_poll(ui->metadata_ticket, &rc)) return;
@@ -267,9 +275,7 @@ int32_t a9clut_ui_open_selector(void) {
     a9clut_ui_state *ui = &g_a9clut_ui;
     if (ui->mode == A9CLUT_UIM_CL_LIST && (ui->selector_status == A9CLUT_SEL_LOADING ||
         ui->selector_status == A9CLUT_SEL_WAIT_WRITE
-#ifdef A9CLUT_NATIVE_SCALARS
         || (ui->selector_status >= A9CLUT_SEL_SAVING && ui->selector_status <= A9CLUT_SEL_SAVE_FAILED)
-#endif
         )) return P4L_OK;
     memset(ui, 0, sizeof(*ui));
     ui->focused_slot = ui->saved_slot = UINT32_MAX; /* unknown, not Off */
@@ -309,24 +315,17 @@ int32_t a9clut_ui_enter_detail(void) {
 
 void a9clut_ui_close_selector(int commit) {
     a9clut_ui_state *ui = &g_a9clut_ui;
-    a9clut_ap_state *ap = a9clut_ap_get_state();
     if (!a9clut_ui_cl_is_active()) return;
     if (ui->selector_status != A9CLUT_SEL_READY) {
         if (commit) return;
         forget_selector_ticket(ui);
+#if !defined(A9CLUT_NATIVE_SCALARS) && !defined(A9CLUT_LIBRARY_ONLY)
+        if (ui->selector_status == A9CLUT_SEL_SAVING || ui->selector_status == A9CLUT_SEL_SAVE_FAILED)
+            ui_restore_saved(ui);
+#endif
     } else if (commit) {
-#ifdef A9CLUT_NATIVE_SCALARS
         queue_saved_controls(ui);
         return;
-#endif
-        if (ui->focused_slot < P4L_SLOTS &&
-            ((ui->occupied_mask >> ui->focused_slot) & 1u) != 0u) {
-            (void)a9clut_worker_submit(A9CLUT_REQ_COMMIT, ui->focused_slot,
-                                       0u, 0u, &ui->edit_settings);
-        } else if (ui_needs_saved_selection(ui, ap)) {
-            (void)a9clut_worker_submit(A9CLUT_REQ_OFF, P4L_OFF_SLOT, 0u, 0u, NULL);
-        }
-        ui->commit_count++;
     } else {
         ui_restore_saved(ui);
     }
@@ -380,17 +379,19 @@ void a9clut_hook_c6_pres_update(void *presenter) {
     if (ui->mode != A9CLUT_UIM_CL_LIST || !presenter) return;
     view = *(uint8_t **)((uint8_t *)presenter + 0x20);
     if (ui->selector_status != A9CLUT_SEL_READY) {
-#ifdef A9CLUT_NATIVE_SCALARS
         if (ui->selector_status >= A9CLUT_SEL_SAVING && ui->selector_status <= A9CLUT_SEL_SAVE_FAILED) {
             const char *text = ui->selector_status == A9CLUT_SEL_SAVING ? "Saving..." :
                 ui->selector_status == A9CLUT_SEL_SAVED ? "Saved. MENU: back" : "Save unconfirmed. Reopen.";
             set_dialog_text(view, 0x108u, text);
             return;
         }
-#endif
         const char *text = ui->selector_status == A9CLUT_SEL_WAIT_WRITE ? "Storage busy. MENU: back" :
             ui->selector_status == A9CLUT_SEL_LOADING ? "Loading looks..." : "Cannot load looks";
         set_dialog_text(view, 0x108u, text);
+        return;
+    }
+    if (ui->preview_failed) {
+        set_dialog_text(view, 0x108u, "Preview unavailable");
         return;
     }
     if (ui->focused_slot == P4L_OFF_SLOT) {
@@ -454,7 +455,7 @@ int32_t a9clut_hook_c6_dispatch(void *ctrl, const void *msg, uint32_t event) {
         if (slot != prev_slot) {
             ui->focused_slot = slot;
             ui_load_slot_settings(ui, slot);
-            ui_queue_preview(ui);
+            a9clut_ui_queue_preview(ui);
         }
         return 1;
     }
@@ -478,7 +479,7 @@ int32_t a9clut_hook_c6_dispatch(void *ctrl, const void *msg, uint32_t event) {
         if (row_to_slot(row) != ui->focused_slot) {
             ui->focused_slot = row_to_slot(row);
             ui_load_slot_settings(ui, ui->focused_slot);
-            ui_queue_preview(ui);
+            a9clut_ui_queue_preview(ui);
         }
         return 1;
     }
@@ -500,9 +501,7 @@ int32_t a9clut_hook_c6_dispatch(void *ctrl, const void *msg, uint32_t event) {
         int commit = event == A9CLUT_EVT_KEY_OK;
         ui->transition = A9CLUT_UI_CLOSING;
         a9clut_ui_close_selector(commit);
-#ifdef A9CLUT_NATIVE_SCALARS
         if (commit) { ui->transition=A9CLUT_UI_IDLE; return 1; }
-#endif
         (void)clut_orig_c6_dispatch(ctrl, msg, commit ? event : A9CLUT_EVT_KEY_MENU);
         ui->transition = A9CLUT_UI_IDLE;
         return 1;
@@ -566,7 +565,7 @@ static void adjust_detail_cell(a9clut_ui_state *ui, int32_t dir) {
         if (s > 100) s = 100;
         ui->edit_settings.strength = (uint16_t)s;
     }
-    ui_queue_preview(ui);
+    a9clut_ui_queue_preview(ui);
 }
 
 /* 0xC7 (scr7036_0030) 8+1 DETAIL editor controller vtable[2] dispatch */
@@ -620,13 +619,7 @@ int32_t a9clut_hook_c7_dispatch(void *ctrl, const void *msg, uint32_t event) {
         return 1;
     }
     if (event == A9CLUT_EVT_KEY_OK) {
-#ifdef A9CLUT_NATIVE_SCALARS
         queue_saved_controls(ui);
-#else
-        (void)a9clut_worker_submit(A9CLUT_REQ_COMMIT, ui->focused_slot,
-                                   0u, 0u, &ui->edit_settings);
-        ui->commit_count++;
-#endif
         ui->scene = A9CLUT_SCENE_CL_LIST;
         __atomic_store_n(&ui->mode, A9CLUT_UIM_CL_LIST, __ATOMIC_RELEASE);
         ui_route_back(ctrl);

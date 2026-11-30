@@ -233,9 +233,8 @@ typedef struct {
     uint32_t     metadata_ticket;
     uint32_t     entry_rpc_seq;     /* storage-only work does not disturb the runtime look */
     char         focused_name[sizeof(((p4l_identity *)0)->name)];
-#ifdef A9CLUT_NATIVE_SCALARS
     uint32_t shown_generation, save_ticket;
-#endif
+    uint32_t preview_ticket, preview_failed;
 } a9clut_ui_state;
 
 a9clut_ui_state *a9clut_ui_get_state(void);
@@ -248,6 +247,7 @@ uint32_t         a9clut_ui_scr7246_is_active(void);
 int32_t          a9clut_ui_open_selector(void);
 int32_t          a9clut_ui_enter_detail(void);
 void             a9clut_ui_close_selector(int commit);
+void             a9clut_ui_queue_preview(a9clut_ui_state *ui);
 uint32_t         a9clut_ui_detail_hitbox_visible(uint32_t widget_idx);
 
 /* Chained & direct M4 UI hooks (ap_ui_dispatch.c) */
