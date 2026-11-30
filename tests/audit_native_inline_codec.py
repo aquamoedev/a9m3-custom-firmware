@@ -139,6 +139,10 @@ def run(folder,tmp,*,tasks=False):
         assert encode(w,epoch,ids[i])==(-1,w)
         assert encode(b,0,ids[i])==(-1,b)
         assert encode(b,epoch,None)==restore(b,epoch,None)==(0,b)
+    fl3=bytearray(tagged[0][0]);fl3[0x1c8]=0x14;fl3=bytes(fl3)
+    assert encode(fl3,0,None)==restore(fl3,0,None)==(0,fl3)
+    assert encode(fl3,epoch,ids[0])==(-1,fl3)
+    forbidden=tag(fl3,epoch,ids[0]);assert restore(forbidden,epoch,ids[0])==(-1,forbidden)
     if tasks: task_handoff(tmp,p,sender,resolve,tagged,ids)
     assert dc('open',directory,epoch)==0 and dc('open',directory,epoch+1)==1
     assert resolve(tagged[0][1])==(0xffffffff,tagged[0][1],b'\xfe'*72)
