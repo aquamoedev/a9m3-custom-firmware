@@ -480,9 +480,11 @@ int32_t a9clut_hook_c6_dispatch(void *ctrl, const void *msg, uint32_t event) {
         ui->transition = A9CLUT_UI_IDLE;
         if (ui->mode != A9CLUT_UIM_CL_LIST) return 1;
         uint32_t after = opt ? *opt : 0u;
-        if (ui->native_row < A9CLUT_OPT_COUNT) row = ui->native_row;
-        else if (after != before && after >= A9CLUT_OPT_OFF && after < A9CLUT_OPT_OFF + A9CLUT_OPT_COUNT)
+        /* The final list option identifies where native navigation landed.
+         * A setter during that dispatch can echo the still-saved option. */
+        if (after != before && after >= A9CLUT_OPT_OFF && after < A9CLUT_OPT_OFF + A9CLUT_OPT_COUNT)
             row = after - A9CLUT_OPT_OFF;
+        else if (ui->native_row < A9CLUT_OPT_COUNT) row = ui->native_row;
         else if (up) row = row ? row - 1u : P4L_SLOTS;
         else row = row < P4L_SLOTS ? row + 1u : 0u;
         if (row_to_slot(row) != ui->focused_slot) {
