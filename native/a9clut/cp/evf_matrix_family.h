@@ -30,7 +30,9 @@ typedef struct {
     a9evf_matrix_family family;
     uint32_t state, next_group;
 } a9evf_matrix_pass;
-int a9evf_matrix_pass_begin(a9evf_matrix_pass *p, uintptr_t block);
-const int16_t *a9evf_matrix_pass_read(a9evf_matrix_pass *p, uintptr_t block, unsigned group);
-int a9evf_matrix_pass_finish(a9evf_matrix_pass *p, uintptr_t block);
+/* block and destination must be sampled independently from the native
+ * producer ([E+4] and [F+8]). Do not infer the second from the first. */
+int a9evf_matrix_pass_begin(a9evf_matrix_pass *p, uintptr_t block, uintptr_t destination);
+const int16_t *a9evf_matrix_pass_read(a9evf_matrix_pass *p, uintptr_t block, uintptr_t destination, unsigned group);
+int a9evf_matrix_pass_finish(a9evf_matrix_pass *p, uintptr_t block, uintptr_t destination);
 #endif

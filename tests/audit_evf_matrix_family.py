@@ -107,7 +107,9 @@ def main(folder, slot_output=False):
             from audit_evf_matrix_slot import Slot
             from factory_evf_matrix_codec import Matrix, STOCK, oracle
             slot_vm, corr=Slot(),Matrix(STOCK)
-            stock=slot_vm.build_slot()
+            ordinary_slot=0x2128228+0x1a24
+            def build(*args,**kw): return slot_vm.build_slot(*args,slot_base=ordinary_slot,**kw)
+            stock=build()
             def reference(groups):
                 out=bytearray()
                 for g in range(16):
@@ -115,9 +117,9 @@ def main(folder, slot_output=False):
                     m=oracle(ends,(103,64,75,117,154))
                     out.extend(pack('<9h',*corr.row_correction(m,True)))
                 return bytes(out)
-            def begin(f): return peer.call(syms['a9evf_matrix_pass_begin'],f,block)
-            def read(f,g): return peer.call(syms['a9evf_matrix_pass_read'],f,block,g)
-            def finish(f): return peer.call(syms['a9evf_matrix_pass_finish'],f,block)
+            def begin(f): return peer.call(syms['a9evf_matrix_pass_begin'],f,*slot_vm.producer_objects())
+            def read(f,g): return peer.call(syms['a9evf_matrix_pass_read'],f,*slot_vm.producer_objects(),g)
+            def finish(f): return peer.call(syms['a9evf_matrix_pass_finish'],f,*slot_vm.producer_objects())
             def group(f,g):
                 ptr=read(f,g)
                 assert ptr
@@ -125,7 +127,7 @@ def main(folder, slot_output=False):
             for strength in range(10,101,10):
                 select(0,strength)
                 assert begin(frame) and not begin(frame)
-                actual=slot_vm.build_slot(lambda g:group(frame,g))
+                actual=build(lambda g:group(frame,g))
                 assert finish(frame)
                 assert actual==reference(expected(0,strength)) and actual!=stock,strength
             def during(g):
@@ -133,19 +135,19 @@ def main(folder, slot_output=False):
                     select(1,100)
                     assert begin(other)
                 return group(frame,g)
-            assert begin(frame) and slot_vm.build_slot(during)==actual and finish(frame)
+            assert begin(frame) and build(during)==actual and finish(frame)
             def turn_off(g):
                 if g==8:
                     assert host.request(ap.REQ_OFF)==0 and not rx.receive(tx.send_style())
                 return group(other,g)
-            newer=slot_vm.build_slot(turn_off)
+            newer=build(turn_off)
             assert finish(other) and newer==reference(expected(1,100)) and newer!=actual
-            assert not begin(frame) and slot_vm.build_slot()==stock
+            assert not begin(frame) and build()==stock
             select(1,100)
             unit=pack('<9h',1024,0,0,0,1024,0,0,0,1024)*16
             for flag in ('first_override','last_override'):
                 assert begin(frame)
-                assert slot_vm.build_slot(lambda g:group(frame,g),**{flag:True})==unit and finish(frame)
+                assert build(lambda g:group(frame,g),**{flag:True})==unit and finish(frame)
             assert begin(frame) and read(frame,0) and not read(frame,2) and not finish(frame)
             assert begin(frame) and read(frame,0)
             mu.mem_write(block+0x1a0,pack('<H',1025))
@@ -153,7 +155,18 @@ def main(folder, slot_output=False):
             mu.mem_write(block+0x1a0,pack('<H',1024))
             assert not read(frame,1) and not finish(frame)
             assert begin(frame) and not finish(frame)
-            assert begin(frame) and slot_vm.build_slot(lambda g:group(frame,g))==newer
+            from factory_evf_matrix_codec import STACK
+            f,=slot_vm.words(STACK-0x400+0x10,1)
+            d,=slot_vm.words(f+8,1)
+            slot_vm.put(f+8,d-0x1a24)
+            assert not begin(frame)
+            slot_vm.put(f+8,d)
+            assert begin(frame) and read(frame,0)
+            slot_vm.put(f+8,d-0x1a24)
+            assert not read(frame,1)
+            slot_vm.put(f+8,d)
+            assert not finish(frame)
+            assert begin(frame) and build(lambda g:group(frame,g))==newer
             mu.mem_write(index,b'\1')
             assert not finish(frame) and not finish(frame)
             print('Native 16-group slot: ACROS at all ten strengths, Velvia, interleaved selection and Off; both factory identity overrides/metadata preserved.')

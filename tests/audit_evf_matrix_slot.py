@@ -39,9 +39,21 @@ class Slot(Matrix):
             assert len(group)==54
             mu.mem_write(STACK-0x400+0x28c,group)
 
-    def build_slot(self,source=None,*,first_override=False,last_override=False,correct=True):
+    def producer_objects(self):
+        # Native setup values in this invocation frame, read from two objects.
+        sp=STACK-0x400
+        e,=self.words(sp+0x24,1)
+        f,=self.words(sp+0x10,1)
+        return self.words(e+4,1)[0],self.words(f+8,1)[0]
+
+    def build_slot(self,source=None,*,first_override=False,last_override=False,correct=True,slot_base=None):
         self.source,self.seen=source,[]
         sp,e,h,b,f,d=STACK-0x400,TASK+0x800,TASK+0x900,TASK+0xa00,TASK+0xd00,self.d
+        if slot_base is not None:
+            assert slot_base in (0x2128228,0x2128228+0x1a24)
+            self.map(slot_base,0x1a24)
+            b=slot_base+0x650
+            d=slot_base+0x2ec+0x3e4-0x5c
         self.put(e,h,b); self.put(f+8,d)
         self.vm.mem_write(d,b'\xa5'*0x200)
         self.vm.mem_write(d+10,b'\0')
@@ -51,6 +63,9 @@ class Slot(Matrix):
         self.vm.mem_write(b+3,b'\1')
         self.vm.mem_write(b+0x25,b'\0')
         self.vm.mem_write(b+0x1a0,pack('<3H',1024,1024,1024))
+        # In the real slot the first diagonal begins immediately after
+        # the 288-byte matrix array. Do not poison it as a test sentinel.
+        guard=bytes(self.vm.mem_read(d+0x17c,6))
         self.vm.mem_write(0x183a10b,bytes([int(last_override)]))
         self.vm.mem_write(0x1839856,b'\0')
         self.vm.mem_write(0x182f150,b'\0')
@@ -59,7 +74,7 @@ class Slot(Matrix):
             self.put(sp+offset,v)
         self.run(0x7aa8c4,0x7aad80,sp=sp,r5=0,r6=e,r8=102,r9=0xffff8000,r10=154,r11=f,count=200000)
         assert self.seen==list(range(16))
-        assert self.vm.mem_read(d+0x5b,1)==self.vm.mem_read(d+0x17c,1)==b'\xa5'
+        assert self.vm.mem_read(d+0x5b,1)==b'\xa5' and self.vm.mem_read(d+0x17c,6)==guard
         assert self.vm.mem_read(d+0x18d,16)==self.vm.mem_read(0x18329a4,16)
         assert self.vm.mem_read(d+0x19e,2)==self.vm.mem_read(0x18329da,2)
         return bytes(self.vm.mem_read(d+0x5c,288))
