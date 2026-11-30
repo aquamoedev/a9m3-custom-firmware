@@ -916,7 +916,6 @@ def _render_cpapp_combined(
         (0x007AB8B4, "f0b503af2de9000b", "a9clut_gate_cc1_photo"),
         (0x007ABC0C, "f0b503af2de9000b", "a9clut_gate_cc1_live"),
         (0x007AB662, "f0b503af2de9000f", "a9clut_gate_blk13"),
-        (0x00259B5C, "f0b503af2de9000f", "a9clut_gate_makernote"),
     ]
     for site_va, exp_hex, target_sym in cp_gate_specs:
         off = site_va - CP_LOAD_BASE
@@ -978,6 +977,7 @@ def _render_cpapp_combined(
     for site, expected, label in (
         (0x00248E94, "d0b502afd0e9003e", "color selector"),
         (0x00BA57AC, "d0f8ec1ac6f80c1b", "capture snapshot copy"),
+        (0x00259B5C, "f0b503af2de9000f", "native photo metadata writer"),
     ):
         off, original = site - CP_LOAD_BASE, bytes.fromhex(expected)
         if stock_cp[off:off+8] != original or out[off:off+8] != original:

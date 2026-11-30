@@ -231,6 +231,7 @@ def audit_cpapp(manifest: dict) -> None:
     assert raw[0xBA57AC - BASE:0xBA57B4 - BASE] == bytes.fromhex("d0f8ec1ac6f80c1b")
 
     assert raw[0x248E94 - BASE:0x248E9C - BASE] == bytes.fromhex("d0b502afd0e9003e")
+    assert raw[0x259B5C - BASE:0x259B64 - BASE] == bytes.fromhex("f0b503af2de9000f")
 
     # The Gamma mapping column is not an image-path flag; the original mapper
     # must be preserved through both output stores and their native bounds.
@@ -246,7 +247,6 @@ def audit_cpapp(manifest: dict) -> None:
         (0x007AB8B4, "a9clut_gate_cc1_photo", "b.w"),
         (0x007ABC0C, "a9clut_gate_cc1_live",  "b.w"),
         (0x007AB662, "a9clut_gate_blk13",     "b.w"),
-        (0x00259B5C, "a9clut_gate_makernote", "b.w"),
     ]
     for site, sym, mnem in gates:
         insns = list(md_th.disasm(raw[site - BASE:site - BASE + 8], site))

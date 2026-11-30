@@ -165,7 +165,6 @@
 #define A9CLUT_CP_GAMMA_SELECT      0x00482C20u /* color2gamma row selector */
 #define A9CLUT_CP_GRID405_PROD      0x00245B78u /* 405-grid producer */
 #define A9CLUT_CP_GFW_FREEZE        0x00BA5598u /* GFW snapshot freeze */
-#define A9CLUT_CP_MAKERNOTE_WRITE   0x00259B5Cu /* EXIF/MakerNote style writer */
 
 /* CP Gamma Pointer Table Relocation (Stock 52 rows -> Extended 178 rows) */
 #define A9CLUT_CP_GAMMA_STOCK_TBL   0x013B94A8u /* 52 x 7 u32 pointers */

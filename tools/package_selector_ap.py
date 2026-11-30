@@ -1,8 +1,9 @@
-"""Package the selector-only AP change for the unchanged paired imaging program."""
+"""Package the factory-based AP, optionally with its matched offline CP staging file."""
+import argparse
 import json
 from pathlib import Path
 import shutil
-import sys
+import subprocess
 from tempfile import TemporaryDirectory
 
 from package_ap_library import ROOT, BASE, BASE_SHA, menu_resources, pack_ap_files, sha
@@ -12,16 +13,17 @@ FACTORY_SHA = '7191e0bec684c6f68568329af158a0135bfc2f6cfdc4cfae2b64ed8b89652282'
 FACTORY_SO = '81a40044a4a2f5ec498a3666d0ba4c1a9256d9ec9fa4cceb08227e42ea6d211d'
 
 
-def package(commit):
+def package(commit, with_cp_staging=False):
     src = ROOT/'output/research/photo-look-components'/commit[:7]
     parent = ROOT/'output/photo-look-experimental'
     paired = json.loads((parent/'4b8069e/images.json').read_text())
     manifest = json.loads((src/'build-manifest.json').read_text())
     dst = parent/commit[:7]
     cp = manifest['cpapp']
+    unchanged=cp['build_id']==paired['cp_build_id'] and cp['sha256_out']==paired['cpapp_sha256']
     if (dst.exists() or manifest['source_commit']!=commit or len(commit)!=40
         or manifest['lens_unlock'] is not False or manifest['target']!='ILCE-9M3 4.00'
-        or cp['build_id']!=paired['cp_build_id'] or cp['sha256_out']!=paired['cpapp_sha256']
+        or (not unchanged and not with_cp_staging)
         or sha(src/'cp/cpapp-b.bin')!=cp['sha256_out']):
         raise ValueError('unexpected target, source, peer or destination')
     if (FACTORY.stat().st_size!=738551808 or sha(FACTORY)!=FACTORY_SHA or
@@ -47,15 +49,37 @@ def package(commit):
         meta=dict(target=manifest['target'],source_commit=commit,images=[row],
                   filesystem_base_sha256=FACTORY_SHA,partition_suffix_source_sha256=BASE_SHA,
                   suffix_offset=FACTORY.stat().st_size,cp_build_id=cp['build_id'],
-                  cpapp_sha256=cp['sha256_out'],cp_identical_to='4b8069e',camera_tested=False,
+                  cpapp_sha256=cp['sha256_out'],cp_identical_to='4b8069e' if unchanged else None,camera_tested=False,
                   cp_installation_verified=False,main_jpeg_lut_verified=False,
                   full_evf_lut_verified=False,lens_unlock=False)
+        if with_cp_staging:
+            name='nflasha8_cp_staging.bin'
+            prior=parent/'4b8069e'/name
+            if prior.stat().st_size!=67108864 or sha(prior)!='5d0e64b411cb38bfd6a09bc0e5b7059fd8931ee0ba0732fddf73e70d1cb3caaf':
+                raise ValueError('unexpected CP staging baseline')
+            stage=release/name
+            shutil.copyfile(prior,stage)
+            extracted=work/'extracted-cp.bin'
+            subprocess.run(['mcopy','-i',str(stage),'::/cpapp-b.bin',str(extracted)],check=True)
+            if sha(extracted)!=paired['cpapp_sha256'] or extracted.stat().st_size!=(src/'cp/cpapp-b.bin').stat().st_size:
+                raise ValueError('unexpected CP staging member')
+            if not unchanged:
+                subprocess.run(['mcopy','-o','-i',str(stage),str(src/'cp/cpapp-b.bin'),'::/cpapp-b.bin'],check=True)
+                subprocess.run(['mcopy','-o','-i',str(stage),'::/cpapp-b.bin',str(extracted)],check=True)
+            if sha(extracted)!=cp['sha256_out'] or stage.stat().st_size!=prior.stat().st_size:
+                raise ValueError('CP staging readback mismatch')
+            meta['images'].append(dict(file=name,partition='nflasha8',bytes=stage.stat().st_size,sha256=sha(stage)))
+            meta['cp_partition_role']='FAT staging only; not physical NOR'
         (release/'images.json').write_text(json.dumps(meta,indent=2)+'\n')
-        (release/'SHA256SUMS.txt').write_text(f"{row['sha256']}  {path.name}\n")
+        (release/'SHA256SUMS.txt').write_text(''.join(f"{r['sha256']}  {r['file']}\n" for r in meta['images']))
         shutil.copyfile(src/'build-manifest.json',release/'component-manifest.json')
         release.rename(dst)
         print(json.dumps(meta))
 
 
 if __name__=='__main__':
-    package(sys.argv[1])
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('commit')
+    parser.add_argument('--with-cp-staging',action='store_true')
+    args=parser.parse_args()
+    package(args.commit,args.with_cp_staging)

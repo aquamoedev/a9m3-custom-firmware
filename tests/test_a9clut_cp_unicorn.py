@@ -14,7 +14,7 @@
      - Block13 matrix (0x7AB662): exact expansion vs native_codec.expand_matrix!
      - Gamma selector (0x482C20): custom photo row 52 & live row 53 vs stock passthrough!
      - 405-Grid producer (0x245B78): custom grid ptr/enable & disabled=0!
-     - MakerNote (0x259B5C): stock sees 0x13 (FL2) during call & original 0xC0 restored!
+     - No mutable MakerNote fallback in current builds.
      - Partial strength without a complete ST baseline must leave the active look intact.
      - Delayed consumers retain their published marker and tables until CP reset.
 """
@@ -475,17 +475,10 @@ def main():
         h.call(syms["a9clut_gate_grid405"], fp_p, r8_p, thumb=True)
         assert bytes(h.mu.mem_read(r5_p + 0x184, 6)) == bytes(6), "stale grid on unavailable bank"
 
-        # 8. Replay MakerNote fallback. The native mode-pair selector is untouched.
-        mn_in, mn_inner = h.SCRATCH + 0x2C00, h.SCRATCH + 0x2C20
-        h.mu.mem_write(mn_inner + 0x3F, bytes([0xC0]))
-        h.mu.mem_write(mn_in, struct.pack("<I", mn_inner))
-        h.call(syms["a9clut_gate_makernote"], mn_in, 0, thumb=True)
-        assert h.makernote_seen_style == 0x13, f"MakerNote should see stock FL2 (0x13), saw {h.makernote_seen_style:#x}"
-        assert h.mu.mem_read(mn_inner + 0x3F, 1)[0] == 0xC0, "MakerNote hook must restore 0xC0!"
+        assert "a9clut_gate_makernote" not in syms
 
         required = {"a9clut_cp_boot_init", "a9clut_cp_rpc_dispatch", "a9clut_cp_cc1_gate",
-                    "a9clut_cp_blk13_gate", "a9clut_cp_set_custom_grid",
-                    "stock_makernote_entry"}
+                    "a9clut_cp_blk13_gate", "a9clut_cp_set_custom_grid"}
         assert h.call_sp == {name: {0} for name in required}, f"misaligned or missing calls: {h.call_sp}"
 
         # Save exactly the pointers a downstream frame could retain. Do not

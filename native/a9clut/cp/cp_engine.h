@@ -72,6 +72,5 @@ int32_t a9clut_cp_cc1_gate(int16_t out24[24], uint32_t color_id, void *ctx, uint
 int32_t a9clut_cp_blk13_gate(int16_t *out, uint32_t mode, void *ctx, uint32_t color_id);
 /* Called only for a custom marker with a non-null descriptor. */
 void a9clut_cp_set_custom_grid(void *fp, uint8_t *desc, uint32_t color_id);
-uint32_t a9clut_cp_makernote_map(uint32_t style_marker);
 
 #endif /* A9CLUT_CP_ENGINE_H */

@@ -130,10 +130,3 @@ void a9clut_cp_set_custom_grid(void *fp, uint8_t *desc, uint32_t color_id) {
     desc[0x188u] = desc[0x189u] = (grid != NULL);
     if (lease.held) (void)p6c_release(&g_a9clut_cp.cache, &lease);
 }
-
-/* ---------- Consumer Gate 5: MakerNote Safe Fallback (0x259B5C) ---------- */
-uint32_t a9clut_cp_makernote_map(uint32_t style_marker) {
-    /* Map private custom markers 0xC0..0xFE safely to stock FL2 (0x13) for EXIF tags */
-    if (a9clut_is_custom_marker(style_marker)) return 0x13u;
-    return style_marker;
-}
