@@ -42,6 +42,12 @@ class MainJpegTest(unittest.TestCase):
                 (folder / "velvia.json").write_bytes(look_v2.encode(look_v2.seal(changed)))
                 with self.assertRaisesRegex(ValueError, "both live and photo"):
                     recipe_control(folder, pair, pair)
+                other = 'live' if branch=='photo' else 'photo'
+                report=recipe_control(folder,pair,pair,other+'_only')
+                self.assertEqual(report['different_tables'][branch],[])
+                self.assertEqual(len(report['different_tables'][other]),4)
+                with self.assertRaisesRegex(ValueError,'declared contrast'):
+                    recipe_control(folder,pair,pair,branch+'_only')
             b["defaults"]["contrast"] = 1
             (folder / "velvia.json").write_bytes(look_v2.encode(look_v2.seal(b)))
             with self.assertRaisesRegex(ValueError, "eight native defaults"):

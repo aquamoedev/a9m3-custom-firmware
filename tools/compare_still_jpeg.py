@@ -11,7 +11,7 @@ import numpy as np
 from PIL import Image
 
 
-def recipe_control(folder, groups, pair):
+def recipe_control(folder, groups, pair, contrast="both"):
     """Check the declared capture inputs only; no inference from image pixels."""
     if not isinstance(pair, dict) or len(pair) != 2 or not pair.keys() <= groups.keys():
         raise ValueError("recipe_pair must map two capture group names to recipe files")
@@ -54,9 +54,13 @@ def recipe_control(folder, groups, pair):
         raise ValueError("recipe_pair: eight native defaults must match")
     different = {b: [k for k, v in t.items() if v != tables[1][b][k]]
                  for b, t in tables[0].items()}
-    if not all(different.values()):
-        raise ValueError("recipe_pair: color tables must differ on both live and photo paths")
-    return {"recipes": records, "defaults": defaults[0], "different_tables": different}
+    changed = {b for b, keys in different.items() if keys}
+    if contrast == 'both':
+        if changed != {'live', 'photo'}:
+            raise ValueError("recipe_pair: color tables must differ on both live and photo paths")
+    elif contrast not in ('photo_only','live_only') or changed != {contrast[:-5]}:
+        raise ValueError(f"recipe_pair: compiled branches do not match declared contrast {contrast!r}")
+    return {"contrast": contrast, "recipes": records, "defaults": defaults[0], "different_tables": different}
 
 
 def samples(stream, size, regions):
@@ -111,7 +115,9 @@ def run(manifest):
     if not np.isfinite(margin) or margin < 0:
         raise ValueError("invalid RGB margin")
     groups, signature, hashes = {}, None, set()
-    control = (recipe_control(manifest.parent, spec["groups"], spec["recipe_pair"])
+    if 'recipe_contrast' in spec and 'recipe_pair' not in spec:
+        raise ValueError('recipe_contrast requires recipe_pair')
+    control = (recipe_control(manifest.parent, spec["groups"], spec["recipe_pair"], spec.get('recipe_contrast','both'))
                if "recipe_pair" in spec else None)
     inventory = {}
     primary_files = {}

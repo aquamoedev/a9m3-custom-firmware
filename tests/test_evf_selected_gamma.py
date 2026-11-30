@@ -55,12 +55,14 @@ def scenario_modules(tmp, directory=None):
 
 
 class Scenario:
-    def __init__(self, c, a, *, ap_type=APWithCP, boot_peer=True):
-        files = {}
-        for name, digest in native.LOOKS:
-            raw = (native.ROOT/'build/a7m4-public-looks'/f'filters_fuji_{name}.json').read_bytes()
-            assert hashlib.sha256(raw).hexdigest() == digest
-            files[name+'.json'] = raw
+    def __init__(self, c, a, *, ap_type=APWithCP, boot_peer=True, files=None):
+        if files is None:
+            files = {}
+            for name, digest in native.LOOKS:
+                raw = (native.ROOT/'build/a7m4-public-looks'/f'filters_fuji_{name}.json').read_bytes()
+                assert hashlib.sha256(raw).hexdigest() == digest
+                files[name+'.json'] = raw
+        assert len(files)==2
         self.records = [bytes(json.loads(r)['parameters']['live']['gamma']['records'][0]) +
                         struct.pack('<I', 2) for r in files.values()]
         self.cp = cp.CpUnicornHarness(*c,synthetic_gamma=False)
