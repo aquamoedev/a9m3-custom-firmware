@@ -19,6 +19,11 @@ extern void *memset(void *dst, int c, size_t n);
 
 static a9clut_ui_state g_a9clut_ui;
 static p4l_snapshot    g_ui_snap_buf; /* off-stack (5.7 KiB) */
+#if !defined(A9CLUT_NATIVE_SCALARS) && !defined(A9CLUT_LIBRARY_ONLY)
+/* UI thread only. Retain a receipt, never the controller or borrowed msg. */
+static uint32_t exited_save, exited_slot, reopened_save;
+static uint32_t reopened_notice;
+#endif
 
 a9clut_ui_state *a9clut_ui_get_state(void) {
     return &g_a9clut_ui;
@@ -244,6 +249,18 @@ static void poll_selector(a9clut_ui_state *ui) {
             ui->selector_status = (rc == P4L_OK || rc == P4L_NOOP || a9clut_partial_result(rc)) &&
                 selector_from_cache(ui) == P4L_OK ?
                 A9CLUT_SEL_SAVED : A9CLUT_SEL_SAVE_FAILED;
+#if !defined(A9CLUT_NATIVE_SCALARS) && !defined(A9CLUT_LIBRARY_ONLY)
+            if (reopened_save) {
+                reopened_save=exited_save=0;
+                if (ui->selector_status==A9CLUT_SEL_SAVED) {
+                    /* Fresh page is editable. Render the previous receipt
+                     * until navigation, not as a terminal SAVED page. */
+                    ui->selector_status=A9CLUT_SEL_READY;
+                    reopened_notice=ui->focused_slot==exited_slot;
+                    if (!reopened_notice) ui->preview_failed=0;
+                }
+            }
+#endif
         }
         return;
     }
@@ -290,6 +307,18 @@ int32_t a9clut_ui_open_selector(void) {
     ui->selector_status = A9CLUT_SEL_LOADING;
     ui->scene = A9CLUT_SCENE_CL_LIST;
     __atomic_store_n(&ui->mode, A9CLUT_UIM_CL_LIST, __ATOMIC_RELEASE);
+#if !defined(A9CLUT_NATIVE_SCALARS) && !defined(A9CLUT_LIBRARY_ONLY)
+    reopened_notice=0;
+    reopened_save=exited_save;
+    if (reopened_save) {
+        /* The prior OK left while the job might still be queued. Don't
+         * issue edits using stale metadata until this exact receipt settles. */
+        ui->save_ticket=reopened_save;
+        ui->selector_status=A9CLUT_SEL_SAVING;
+        poll_selector(ui);
+        return P4L_OK;
+    }
+#endif
     int32_t rc = selector_from_cache(ui);
     if (rc == P4L_BUSY) {
         ui->selector_status = A9CLUT_SEL_WAIT_WRITE;
@@ -436,6 +465,14 @@ void a9clut_hook_c6_pres_update(void *presenter) {
         set_dialog_text(view, 0x108u, text);
         return;
     }
+#if !defined(A9CLUT_NATIVE_SCALARS) && !defined(A9CLUT_LIBRARY_ONLY)
+    if (reopened_notice && !ui->preview_count) {
+        const char *last=ui->preview_failed==A9CLUT_TABLES_FULL ? "Saved. LUT cache full" :
+            ui->focused_slot==P4L_OFF_SLOT && !ui->preview_failed ? "Saved. Off" :
+            peer_label(label,1,ui->preview_failed==A9CLUT_NATIVE_ONLY,"Selection saved");
+        set_dialog_text(view,0x108u,last); return;
+    }
+#endif
     if (ui->preview_failed) {
         set_dialog_text(view, 0x108u, ui->preview_failed == A9CLUT_TABLES_FULL ?
             "LUT cache full. Native only" : ui->preview_failed == 2u ?
@@ -558,7 +595,27 @@ int32_t a9clut_hook_c6_dispatch(void *ctrl, const void *msg, uint32_t event) {
         int commit = event == A9CLUT_EVT_KEY_OK;
         ui->transition = A9CLUT_UI_CLOSING;
         a9clut_ui_close_selector(commit);
-        if (commit) { ui->transition=A9CLUT_UI_IDLE; return 1; }
+        if (commit) {
+#if !defined(A9CLUT_NATIVE_SCALARS) && !defined(A9CLUT_LIBRARY_ONLY)
+            /* Native C6 0x2267F6C: return via router slot 4 on the live
+             * key controller. Never replay stock OK or pop from paint. */
+            if (ctrl && ui->mode==A9CLUT_UIM_CL_LIST && ui->transition==A9CLUT_UI_CLOSING &&
+                ui->selector_status==A9CLUT_SEL_SAVING && ui->save_ticket) {
+                void *router=*(void **)((uint8_t *)ctrl+0x170);
+                if (router && *(uintptr_t **)router && (*(uintptr_t **)router)[4] &&
+                    a9clut_arm_save_exit(ui->save_ticket)) {
+                    exited_save=ui->save_ticket;
+                    exited_slot=ui->focused_slot;
+                    ui->scene=0;
+                    ui->transition=A9CLUT_UI_IDLE;
+                    __atomic_store_n(&ui->mode,A9CLUT_UIM_INACTIVE,__ATOMIC_RELEASE);
+                    ui_route_back(ctrl); /* may synchronously re-enter UI */
+                    return 1; /* no stale state writes after navigation */
+                }
+            }
+#endif
+            ui->transition=A9CLUT_UI_IDLE; return 1;
+        }
         (void)clut_orig_c6_dispatch(ctrl, msg, commit ? event : A9CLUT_EVT_KEY_MENU);
         ui->transition = A9CLUT_UI_IDLE;
         return 1;
@@ -909,6 +966,9 @@ int32_t a9clut_hook_pcm_process_event(void *pcm, const void *evt) {
         uint32_t code = *(const uint32_t *)evt;
         if (code == A9CLUT_EVT_PCM_POWER_OFF || code == A9CLUT_EVT_PCM_STANDBY) {
             close_scr7246_flow();
+#if !defined(A9CLUT_NATIVE_SCALARS) && !defined(A9CLUT_LIBRARY_ONLY)
+            exited_save=reopened_save=reopened_notice=0;
+#endif
             /* Standby is not a MENU cancel: restoring a style here queues a
              * new transfer just as the other processor is going to sleep. */
             if (a9clut_ui_cl_is_active()) {

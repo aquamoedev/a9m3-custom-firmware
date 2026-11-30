@@ -1167,6 +1167,22 @@ static int32_t stop_runtime(uint32_t session, uint32_t preview_ticket, int expli
 #endif
 }
 
+/* A nonzero submission ticket can already have failed synchronously (no
+ * manager/allocation). Leave the page open in that case. Never create a
+ * second request just to leave C6, nor arm a different owner's save. */
+int a9clut_arm_save_exit(uint32_t ticket) {
+    ap_lock();
+    const a9clut_worker_req *r=&g_a9clut_ap.pending_req;
+    int accepted=0;
+    if (ticket && ticket==r->gen && r->session==power_session() && !detached &&
+        (r->kind==A9CLUT_REQ_COMMIT || r->kind==A9CLUT_REQ_OFF)) {
+        if (owner && (g_a9clut_ap.req_pending || running_ticket==ticket)) {
+            revert_if_save_fails=ticket; accepted=1;
+        } else if (last_save_ticket==ticket && last_save_result>=0) accepted=1;
+    }
+    ap_unlock(); return accepted;
+}
+
 /* Saving Off is independent of a peer being present to acknowledge Off. */
 static int32_t commit_off(p4l_context *ctx, uint32_t session) {
     if (session != power_session()) return P4L_CANCELED;

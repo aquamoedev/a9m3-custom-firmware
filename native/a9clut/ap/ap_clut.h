@@ -160,6 +160,8 @@ int a9clut_ap_native_preview_staged(void);
 uint32_t a9clut_worker_submit(uint32_t kind, uint32_t slot, uint32_t cand_or_mask,
                               uint32_t card_idx, const p6_settings *st);
 int32_t  a9clut_library_poll(uint32_t ticket, int32_t *result);
+/* Combined selector only: arm failure recovery for this exact accepted save. */
+int a9clut_arm_save_exit(uint32_t ticket);
 int32_t  a9clut_ap_get_snapshot(p4l_snapshot *out);
 int32_t  a9clut_ap_get_candidates(uint32_t first, uint32_t count,
                                   p4l_candidate *out, uint32_t *total);
