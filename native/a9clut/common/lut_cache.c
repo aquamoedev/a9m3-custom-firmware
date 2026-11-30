@@ -78,13 +78,17 @@ static int read_cache(p4l_context *c, const p4l_entry *e) {
     cache_copy(&c->compiled, c->json, (uint32_t)sizeof(c->compiled));
     return 1;
 }
-int32_t lut_read_cached(p4l_context *c, const p4l_entry *e) {
+int32_t lut_read_stored(p4l_context *c, const p4l_entry *e) {
     if (canceled(c)) return P4L_CANCELED;
-    if (cache_equal(&c->compiled, &e->id, (uint32_t)sizeof(e->id))) return 0;
     if (read_cache(c, e)) return 0;
     int32_t rc = lut_read_original(c, e);
     if (!rc) persist(c, e);
     return rc;
+}
+int32_t lut_read_cached(p4l_context *c, const p4l_entry *e) {
+    if (canceled(c)) return P4L_CANCELED;
+    if (cache_equal(&c->compiled, &e->id, (uint32_t)sizeof(e->id))) return 0;
+    return lut_read_stored(c, e);
 }
 int32_t lut_verify_cached(p4l_context *c, const p4l_entry *e) {
     int32_t rc = lut_verify_original(c, e);

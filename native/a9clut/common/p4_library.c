@@ -793,7 +793,8 @@ int32_t p4_library_load(p4l_context *c, const p4l_identity *id, p4_json_result *
     if (!c->ready || !id || !out) return end_op(c, P4L_ARGUMENT);
     const p4l_entry *e = find_entry_by_id(&c->current, id);
     if (!e) return end_op(c, P4L_NOTFOUND);
-    rc = lut_read_cached(c, e);
+    /* A confirmed selection must survive restart. RAM alone is not a backing record. */
+    rc = lut_read_stored(c, e);
     if (rc == P4L_OK) cache_copy(out, &c->compiled, (uint32_t)sizeof(*out));
     return end_op(c, rc);
 }

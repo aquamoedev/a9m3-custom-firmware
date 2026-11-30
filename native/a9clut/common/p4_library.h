@@ -103,5 +103,6 @@ int32_t p4_library_resume(p4l_context *);
 int32_t lut_read_original(p4l_context *, const p4l_entry *);
 int32_t lut_verify_original(p4l_context *, const p4l_entry *);
 int32_t lut_read_cached(p4l_context *, const p4l_entry *);
+int32_t lut_read_stored(p4l_context *, const p4l_entry *);
 int32_t lut_verify_cached(p4l_context *, const p4l_entry *);
 #endif
