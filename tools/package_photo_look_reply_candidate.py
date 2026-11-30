@@ -22,6 +22,9 @@ def package(commit):
     elif commit[:7]!='6885b27' and manifest['cpapp']['sha256_out']=='8256967aa99988e17f3dbb6a81c4f9f846e280a593aeb25c6b586deb72d479a2':
         parent,stage_sha,old_sha=('6885b27','07f475af586ebc2d0b23047e7fb5170d0baa00436583fc575b1cfb5f2e9c8c00',
                                  manifest['cpapp']['sha256_out'])
+    elif commit[:7]!='eb18106' and manifest['cpapp']['sha256_out']=='547519c7897e37b5bb2ca5434970e03dfc34ea4e6634fe2cbcadfc83f1ebb3c3':
+        parent,stage_sha,old_sha=('eb18106','5d0e64b411cb38bfd6a09bc0e5b7059fd8931ee0ba0732fddf73e70d1cb3caaf',
+                                 manifest['cpapp']['sha256_out'])
     previous=dst.parent/parent/'nflasha8_cp_staging.bin'
     if sha(BASE)!=BASE_SHA or sha(previous)!=stage_sha:
         raise ValueError('partition input changed')

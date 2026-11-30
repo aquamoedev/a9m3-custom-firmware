@@ -11,7 +11,7 @@
 
 static a9clut_ap_state g_a9clut_ap;
 enum { AP_REPLY_UNCERTAIN = -900, AP_PEER_INCOMPATIBLE = -901, AP_MAILBOX_BUSY = -902,
-       AP_PREVIEW_REPLACED = -903 };
+       AP_PREVIEW_REPLACED = -903, AP_SELECT_NO_ACK = -904 };
 static p4l_snapshot    g_ap_snap_buf; /* off-stack (5.7 KiB) to protect small UI thread stacks */
 
 a9clut_ap_state *a9clut_ap_get_state(void) {
@@ -251,7 +251,7 @@ __attribute__((retain)) int32_t a9clut_ap_read_cp_build_id(uint8_t out[16]) {
  * read uses the transport independently and never changes this decision. */
 static struct {
     uint32_t session;
-    unsigned probed, compatible;
+    unsigned probed, compatible, select_retry_used;
     uint64_t retry_after_ms;
 } cp_peer;
 
@@ -259,7 +259,7 @@ static int peer_can_apply(uint32_t session, int user_selection) {
     if (session != power_session()) return 0;
     if (cp_peer.session != session) {
         cp_peer.session = session;
-        cp_peer.probed = cp_peer.compatible = 0;
+        cp_peer.probed = cp_peer.compatible = cp_peer.select_retry_used = 0;
         cp_peer.retry_after_ms = 0;
     }
     if (!cp_peer.probed || (user_selection && cp_peer.retry_after_ms &&
@@ -289,9 +289,17 @@ static int peer_can_apply(uint32_t session, int user_selection) {
 
 /* Also stop automatic retries if an identified peer goes silent, sends an
  * unverifiable ACK, or clearly rejects the library activation opcode. */
-static void mute_peer(uint32_t session) {
+static void mute_peer(uint32_t session, int cached_select_no_ack) {
+    uint64_t now = cached_select_no_ack ? rpc_millis() : 0;
     ap_lock();
     if (session == power_session() && cp_peer.session == session) {
+        /* A resident SELECT cannot leave an open upload. Allow one future
+         * user choice to re-identify this peer and confirm its target bank. */
+        cp_peer.retry_after_ms = 0;
+        if (now && cp_peer.compatible && !cp_peer.select_retry_used) {
+            cp_peer.select_retry_used = 1;
+            cp_peer.retry_after_ms = now + 5000u;
+        }
         cp_peer.compatible = 0;
         __atomic_store_n(&g_a9clut_ap.cp_synced, 0u, __ATOMIC_RELEASE);
     }
@@ -336,6 +344,7 @@ static int32_t select_in_session(uint32_t bank, uint64_t gen, const uint8_t sha[
     if (library) wire.source = *library;
 
     int32_t rc = selection_rpc(&wire.table.hdr, size, &rep, session);
+    if (library && rc == AP_REPLY_UNCERTAIN) return AP_SELECT_NO_ACK;
     if (rc == A9CLUT_ST_OK && (bank >= A9CLUT_MAX_BANKS || !gen || rep.bank != bank ||
         rep.style_marker != a9clut_bank_to_marker(bank) || rep.gen_lo != (uint32_t)gen ||
         rep.gen_hi != (uint32_t)(gen >> 32))) return AP_REPLY_UNCERTAIN;
@@ -422,7 +431,8 @@ static int32_t upload_in_session(const p4_json_result *res, const p6_settings *s
 
     /* Native slider values travel in frame snapshots; only content and strength
      * determine the immutable CP tables. Confirm their identity before applying a new edit. */
-    if (activate && __atomic_load_n(&g_a9clut_ap.cp_synced, __ATOMIC_ACQUIRE)) {
+    if (activate && (__atomic_load_n(&g_a9clut_ap.cp_synced, __ATOMIC_ACQUIRE) ||
+        (library && cp_peer.session == session && cp_peer.compatible && cp_peer.select_retry_used))) {
         uint32_t bank = find_cp_cache(res->content_sha256, st->strength, session);
         if (bank < A9CLUT_MAX_BANKS) {
             uint64_t gen = resident[bank].generation;
@@ -851,7 +861,8 @@ static int32_t apply_slot(uint32_t slot, const p6_settings *st, int is_commit, u
     clut_free(compiled);
     if (irc == AP_PREVIEW_REPLACED) return P4L_NOOP;
     if (irc != A9CLUT_ST_OK) {
-        if (irc == AP_REPLY_UNCERTAIN || irc == AP_PEER_INCOMPATIBLE) mute_peer(session);
+        if (irc == AP_REPLY_UNCERTAIN || irc == AP_PEER_INCOMPATIBLE || irc == AP_SELECT_NO_ACK)
+            mute_peer(session, irc == AP_SELECT_NO_ACK);
         return session == power_session() ? A9CLUT_NATIVE_ONLY : P4L_UNCERTAIN;
     }
 
@@ -967,7 +978,7 @@ static int32_t stop_runtime(uint32_t session, uint32_t preview_ticket) {
     if (!use_peer) return A9CLUT_NATIVE_ONLY;
     int32_t rc = off_in_session(session);
     if (rc != A9CLUT_ST_OK) {
-        if (rc == AP_REPLY_UNCERTAIN || rc == A9CLUT_ST_BAD_ARG) mute_peer(session);
+        if (rc == AP_REPLY_UNCERTAIN || rc == A9CLUT_ST_BAD_ARG) mute_peer(session, 0);
         return session == power_session() ? A9CLUT_NATIVE_ONLY : P4L_UNCERTAIN;
     }
     ap_lock();
