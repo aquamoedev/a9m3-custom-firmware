@@ -24,10 +24,10 @@ def run(folder,tmp):
     p.call(p.syms['a9clut_cp_boot_init']);d=0x4a00000;buf=d+0x3000;out=buf+0xb00
     p.mu.mem_map(d,0x4000)
     def call(name,*args):return p.call(p.syms['a9photo_dir_'+name],*args)&0xffffffff
-    size=call('bytes');assert size<=0x3000 and not call('bind',d,size-1,43) and call('bind',d,size,43)
+    size=call('bytes');assert size<=2048 and not call('session',0) and call('session',43) and not call('session',43)
     def resolve(w):
         p.mu.mem_write(buf,w);p.mu.mem_write(out,b'\xfe'*72)
-        rc=call('resolve',d,buf,len(w),out)
+        rc=call('receive',buf,len(w),out)
         return rc,bytes(p.mu.mem_read(buf,len(w))),bytes(p.mu.mem_read(out,72))
     cases=[]
     for slot in (0,1,0):
@@ -41,7 +41,7 @@ def run(folder,tmp):
         else:
             # Fresh directory before resident SELECT: a COMMIT-only observer
             # would fail here. An old-session packet must not resolve.
-            assert call('bind',d,size,44) and resolve(w)==(0xffffffff,w,b'\xfe'*72)
+            assert call('session',44) and resolve(w)==(0xffffffff,w,b'\xfe'*72)
             rc,w=encode(b,44,id_);assert rc==1 and resolve(w)==(0xffffffff,w,b'\xfe'*72)
             req=bytearray(records[-1][1]);req[32]^=1
             p.receive_ipc(bytes(req));assert int.from_bytes(p.replies[0][1][12:16],'little',signed=True)<0
@@ -61,7 +61,7 @@ def run(folder,tmp):
     _,off,ack=h.wire[-1];assert off[1]==cp.OP_OFF and p.receive_ipc(off)==1
     assert p.replies==[(0x80020002,ack)] and not p.call(p.syms['a9clut_cp_read_selection'],out)
     w,b,id_=cases[-1];assert resolve(w)==(1,b,id_)
-    print(f'PASS: automatic directory on 2 library commits and resident select before failed ACK; rejected SELECT did not register. Off kept history. External storage {size} bytes. Research BUILD_ID not paired.')
+    print(f'PASS: automatic directory on 2 library commits and resident select before failed ACK; rejected SELECT did not register. Off kept history. CP-owned fixed storage {size} bytes. Research BUILD_ID not paired.')
 
 if __name__=='__main__':
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('components',type=Path)
