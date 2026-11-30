@@ -45,11 +45,12 @@ def cross_grid_acros(raw):
     return json.dumps(doc, ensure_ascii=False, separators=(',', ':')).encode()
 
 
-def run(folder, *, ten_step=False, stale_style=False, factory_row=0):
+def run(folder, *, ten_step=False, stale_style=False, guarded_transfer=False, factory_row=0):
     with ExitStack() as stack:
-        return run_pair(folder,stack,ten_step=ten_step,stale_style=stale_style,factory_row=factory_row)
+        return run_pair(folder,stack,ten_step=ten_step,stale_style=stale_style,
+                        guarded_transfer=guarded_transfer,factory_row=factory_row)
 
-def run_pair(folder,stack,*,ten_step=False,stale_style=False,factory_row=0,grid_observer=None):
+def run_pair(folder,stack,*,ten_step=False,stale_style=False,guarded_transfer=False,factory_row=0,grid_observer=None):
     if ten_step and stale_style:
         raise ValueError('choose either the ten-step or stale-style audit')
     c,a=component_modules(folder)
@@ -83,6 +84,10 @@ def run_pair(folder,stack,*,ten_step=False,stale_style=False,factory_row=0,grid_
         mu.emu_start(start|1,end,count=500000)
         assert mu.reg_read(cp.A.UC_ARM_REG_PC)==end,hex(mu.reg_read(cp.A.UC_ARM_REG_PC))
     spans=producer.CODE+slots.CODE+consumer.CONSUMER+consumer.COPY
+    if guarded_transfer:
+        spans+=((0xBC5254,0xBC5262),(0xBC9964,0xBC9980),(0xBC57D2,0xBC5800),
+                (0xBC0F04,0xBC0F90),(0xBCB142,0xBCB154),(0xB73D82,0xB73DA0),
+                (0x6757B4,0x675810))
     for lo in {p for a,b in spans for p in range(a&~4095,b,4096)}:
         assert not any(lo<=addr<lo+4096 for addr in peer.stubs)
         map_pages(lo,4096)
@@ -97,6 +102,27 @@ def run_pair(folder,stack,*,ten_step=False,stale_style=False,factory_row=0,grid_
     word(consumer.CONTEXT+0x124,consumer.OUT)
     gate=consumer.RAM+0x400
     word(gate,1)
+    if guarded_transfer:
+        # A single eligible native entry and a RAM target. The timing and
+        # reason for the guard changing are deliberately outside this replay.
+        event=consumer.RAM+0x4000
+        map_pages(event,0x2000)
+        map_pages(0x01B03000,0x2000)
+        mu.mem_write(event+0x14ba,b'\1')
+        mu.mem_write(0x01B0364C,b'\0\0\0\0\0\1')
+        word(event+0x930,consumer.CONTEXT)
+        copies=[]
+        mu.hook_add(cp.uc.UC_HOOK_CODE,lambda *_: copies.append(None),
+                    begin=consumer.ENTRY,end=consumer.ENTRY)
+        def transfer(guard):
+            mu.mem_write(event+0x1099,bytes([guard]))
+            mu.reg_write(cp.A.UC_ARM_REG_R4,event)
+            count=len(copies)
+            step(0xBC5254,0xBC5262)
+            assert len(copies)-count==int(not guard)
+    def destination():
+        return bytes(mu.mem_read(consumer.OUT+consumer.OUT_Y0,4)+
+                     mu.mem_read(consumer.OUT+consumer.OUT_Y_REST,slots.Y_SIZE-4))
     peer.call(peer.syms['a9clut_cp_boot_init'])
     assert host.request(ap.REQ_SCAN)==0
     for i in range(len(files)): assert host.request(ap.REQ_IMPORT,i,i)==0
@@ -143,9 +169,11 @@ def run_pair(folder,stack,*,ten_step=False,stale_style=False,factory_row=0,grid_
         assert mu.mem_read(slots.SLOTS[before^1]+slots.READY,1)==bytes([1])
         step(consumer.PUBLISH,consumer.AFTER_PUBLISH,gate)
         assert mu.mem_read(slots.ACTIVE,1)==bytes([before^1])
-        step(consumer.ENTRY,peer.RET_SENTINEL,consumer.ARGS)
-        y=bytes(mu.mem_read(consumer.OUT+consumer.OUT_Y0,4)+
-                mu.mem_read(consumer.OUT+consumer.OUT_Y_REST,slots.Y_SIZE-4))
+        if guarded_transfer:
+            transfer(int(len(outputs)==2))
+        else:
+            step(consumer.ENTRY,peer.RET_SENTINEL,consumer.ARGS)
+        y=destination()
         assert struct.unpack_from('<I',y,512)[0]>0
         divisions=struct.unpack('<12I',mu.mem_read(consumer.OUT+consumer.OUT_DIVISIONS,48))
         work=slots.SLOTS[before^1]+producer.WORK
@@ -167,6 +195,26 @@ def run_pair(folder,stack,*,ten_step=False,stale_style=False,factory_row=0,grid_
         return check_strengths(refresh, recipes, names, params, image, factory_row)
     if stale_style:
         return check_stale_style(select, publish, refresh, tx, rx, recipes, image)
+    if guarded_transfer:
+        stock,a,b=refresh(None),refresh(0),refresh(1)
+        ay,by=(bytes(r[:slots.Y_SIZE]) for r in recipes)
+        assert a.marker!=b.marker and ay!=by and stock.y!=ay
+        active=mu.mem_read(slots.ACTIVE,1)[0]
+        ptr,=struct.unpack('<I',mu.mem_read(slots.SLOTS[active]+slots.GAMMA+0x0c,4))
+        published=bytes(mu.mem_read(ptr,slots.Y_SIZE))
+        assert (a.y,published,b.y)==(ay,by,ay), (a.y==ay,published==by,b.y==ay)
+        # No new selection, native style message, curve rebuild or publish.
+        transfer(0)
+        delivered=destination()
+        assert delivered==by and mu.mem_read(slots.ACTIVE,1)[0]==active
+        off=refresh(None)
+        assert off.y==stock.y
+        return dict(component_sha256=hashlib.sha256(image).hexdigest(),
+                    cases=['Off','ACROS','Velvia (transfer skipped)','Velvia (permitted)','Off'],
+                    published_velvia=hashlib.sha256(published).hexdigest(),
+                    destination_y=[hashlib.sha256(y).hexdigest() for y in
+                                   (stock.y,a.y,b.y,delivered,off.y)],
+                    scope='factory guard and synchronous RAM writes; schedule and display are not replayed')
     for slot in (None,0,1,None):
         refresh(slot)
     assert outputs[1].marker!=outputs[2].marker and outputs[0].y==outputs[-1].y
@@ -271,6 +319,7 @@ if __name__=='__main__':
     p.add_argument('--require-authored',action='store_true',
                    help='fail unless both 100%% recipe curves reach the ordinary reader')
     mode=p.add_mutually_exclusive_group()
+    mode.add_argument('--guarded-transfer',action='store_true',help='run the factory transfer guard on a single target')
     mode.add_argument('--ten-step',action='store_true',
                       help='check the ordinary reader at every strength against the projection oracle')
     mode.add_argument('--stale-style',action='store_true',
@@ -278,7 +327,10 @@ if __name__=='__main__':
     p.add_argument('--factory-row',type=int,choices=(0,10),default=0,
                    help='choose the upstream mode that produces this ordinary ST Gamma row')
     args=p.parse_args()
-    result=run(args.folder,ten_step=args.ten_step,stale_style=args.stale_style,factory_row=args.factory_row)
+    if args.guarded_transfer and args.require_authored:
+        p.error('--guarded-transfer includes a deliberately skipped transfer')
+    result=run(args.folder,ten_step=args.ten_step,stale_style=args.stale_style,
+               guarded_transfer=args.guarded_transfer,factory_row=args.factory_row)
     print(json.dumps(result,indent=2))
     if args.require_authored and not all(result['matches_authored']):
         raise SystemExit('Ordinary mode-2 Gamma did not consume the two selected curves.')
