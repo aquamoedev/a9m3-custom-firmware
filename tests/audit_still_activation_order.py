@@ -11,7 +11,7 @@ from pathlib import Path
 import struct
 import uuid
 
-from audit_slot_transport import WireRecorder
+from audit_slot_transport import WireRecorder, private_request
 from still_send_scope import OrdinarySend, SEND
 import tempfile
 from test_evf_selected_gamma import scenario_modules
@@ -77,6 +77,7 @@ def run(tmp,directory,capture):
         assert len(sampled) == 1
         route, raw, ack = h.wire[-1]
         assert route == (0x90030001,0) and raw == packet and ack == b''
+        assert all(len(reply) == 32 for _, req, reply in h.wire if private_request(req))
         # This query is CP-local: no send, device clock, or ID mapping is added.
         dest = p.SCRATCH+0x7000
         assert p.call(p.syms['a9clut_cp_read_selection'],dest)
@@ -100,7 +101,8 @@ def run(tmp,directory,capture):
         assert broken[3] == normal[3]  # registered AP scope was valid, actual batch was rejected
         print('Per-send result: ACROS / Velvia / untouched. Damaged encoded record vetoed '
               'even with a valid AP source; no source result was issued.')
-    print(f'{len(normal[0])} identical transactions; final 0x4063, native settings and CP '
+    ack_bytes = sum(len(reply) for _, _, reply in normal[0])
+    print(f'{len(normal[0])} identical transactions, {ack_bytes} reply bytes; final 0x4063, native settings and CP '
           'selection identical. AP source: ACROS / Velvia / no eligible source.')
 
 

@@ -18,9 +18,26 @@ from test_photo_look_apply import APWithCP, ap, cp
 from test_still_identity import DEFAULTS, SEQ, FILES, ROOT, IDENTITY
 
 
+def private_request(raw):
+    return (len(raw) >= 32 and raw[0] == 5 and
+            raw[2:8] == struct.pack('<HI', cp.A9CLUT_IPC_API_ID, cp.A9CLUT_RPC_MAGIC))
+
+
 class WireRecorder(APWithCP):
     def _on_code(self, mu, addr, size, data):
-        if self.stubs.get(addr) != 'exec_infra_cmd':
+        name = self.stubs.get(addr)
+        if name == 'clut_recv_imaging' and self.async_reply:
+            # Current AP has no synchronous reply pointer. Observe the separate
+            # receive boundary, including the actual build ID and selection ACKs.
+            assert mu.reg_read(X[0]) == 0x80020002
+            dest, = struct.unpack('<Q', mu.mem_read(mu.reg_read(X[1]), 8))
+            super()._on_code(mu, addr, size, data)
+            ack = bytes(mu.mem_read(dest, 32))
+            route, req, previous = self.wire[-1]
+            assert not previous and private_request(req) and ack[:12] == b'\x01' + req[1:12]
+            self.wire[-1] = (route, req, ack)
+            return
+        if name != 'exec_infra_cmd':
             return super()._on_code(mu, addr, size, data)
         rd = mu.reg_read
         raw = bytes(mu.mem_read(rd(X[1]), rd(X[2])))
@@ -70,11 +87,11 @@ def observe(modules, words, slots, files, docs):
     if qualified: cp_selection(False)
     # Check that the recorder actually saw the native packet and both kinds
     # of activation, including deduplicated re-selection on the third send.
-    private = [raw[1] for (_, api), raw, _ in host.wire if api == cp.A9CLUT_IPC_API_ID]
+    private = [raw[1] for _, raw, _ in host.wire if private_request(raw)]
     assert private.count(ap.OP_LIBRARY_COMMIT if qualified else cp.OP_COMMIT) == 2
     assert private.count(ap.OP_LIBRARY_SELECT if qualified else cp.OP_SELECT) == 1
     assert private[-1] == cp.OP_OFF
-    assert [raw for (_, api), raw, _ in host.wire if api == 0] == packets
+    assert [raw for _, raw, _ in host.wire if not private_request(raw)] == packets
     assert len(set(packets)) == 1
     return host.wire, sources
 
