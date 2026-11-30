@@ -1,0 +1,32 @@
+{
+  "component_sha256": "a38a2cc307f658850eb0e627007cc13a89f45e4077ffccfb921b29043aaffcc7",
+  "cases": [
+    "Off",
+    "ACROS",
+    "Velvia",
+    "Off"
+  ],
+  "acknowledged_markers": [
+    0,
+    192,
+    193,
+    0
+  ],
+  "observed_y_sha256": [
+    "f9a61f8329b630a026d386c85b46194a2572e020db2491db6def06b96ac2b55b",
+    "f9a61f8329b630a026d386c85b46194a2572e020db2491db6def06b96ac2b55b",
+    "f9a61f8329b630a026d386c85b46194a2572e020db2491db6def06b96ac2b55b",
+    "f9a61f8329b630a026d386c85b46194a2572e020db2491db6def06b96ac2b55b"
+  ],
+  "authored_y_sha256": [
+    "21f3cb1e45495025906e2dffe0c20faf3d3447906043bb63f994124e69c363fd",
+    "2fc208f49eb88fde87a85c86059040b81856e6f158a45f593686be06a214d53d"
+  ],
+  "matches_authored": [
+    false,
+    false
+  ],
+  "distinct_selected_outputs": false,
+  "source_commit": "11fda13fe2e01b2662ff0eac03cf29ba7cdda349",
+  "scope": "offline CP ordinary Gamma rebuild and mode-2 reader; mocked IPC delivery; no camera pixels"
+}
