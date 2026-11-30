@@ -144,6 +144,10 @@ class OrdinarySend:
         if apply:
             for i,(off,val) in enumerate(zip(OFFSETS,effective)):
                 if i or not (mode==1 and flag&1 and idx<6): expected[off]=val&255
+        if job_projector:
+            assert got==before  # the synchronous native buffer was never edited
+            self.native_batch=got
+            got=self.job[80:-8]
         assert got==expected, [(i,a,b) for i,(a,b) in enumerate(zip(got,expected)) if a!=b][:12]
         assert bytes(mu.mem_read(body_source,len(settings)))==settings
         if receive:

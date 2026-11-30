@@ -115,10 +115,12 @@ class SourceFlow:
         return task,ticket
 
 
-def attach_tasks(p,tmp):
+def attach_tasks(p,tmp,delivery=False):
     entries=['a9photo_'+s for s in ('ordinary_creation_begin','ordinary_source_observed',
         'ordinary_snapshot_observed','ordinary_image_acquired','bind_st','read_selection','before_final_return',
         'pqd_sources','ordinary_snapshot_invalidated')]+['a9photo_cp_resolve_job']
+    delivery_entries=['a9photo_'+s for s in ('lane_init','rx_piece','rx_start','rx_finish','rx_cancel','rx_receipt')]
+    if delivery: entries+=delivery_entries
     layout=tmp/'tasks.ld'
     addr=0x04300000
     layout.write_text('EXTERN('+' '.join(entries)+')\n'+
@@ -126,7 +128,8 @@ def attach_tasks(p,tmp):
         f'\nSECTIONS {{ .text {addr:#x} : {{ *(.text*) *(.rodata*) }} '+
         '/DISCARD/ : { *(.ARM.exidx*) *(.ARM.extab*) } }',encoding='ascii')
     objects=[]
-    for src in (cp.CP_DIR/'photo_task.c',cp.CP_DIR/'photo_settings_job.c',cp.COMMON/'cache_core.c'):
+    for src in (cp.CP_DIR/'photo_task.c',cp.CP_DIR/'photo_settings_job.c',cp.COMMON/'cache_core.c',
+                *((cp.COMMON/'photo_delivery.c',) if delivery else ())):
         obj=tmp/(src.stem+'.o')
         cp.run_zig(['cc','-target','thumb-freestanding-eabi','-mcpu=cortex_r5',
             '-O2','-DA9CLUT_PHOTO_TASKS','-ffreestanding','-fno-builtin','-fno-stack-protector',
@@ -142,32 +145,40 @@ def attach_tasks(p,tmp):
     p.mu.mem_write(addr,data)
     p.syms.update({s:syms[s] for s in entries})
 
-def attach_ap_job(host,tmp):
+def attach_ap_job(host,tmp,delivery=False):
     name='a9photo_ap_project_job'
     addr=host.bias+0x09600000
     layout=tmp/'apjob.ld'
-    layout.write_text(f'ENTRY({name})\nEXTERN({name})\na9clut_apply_still_send = '+
+    exports=['a9photo_'+s for s in ('lane_init','tx_stage','tx_piece','tx_receipt','tx_finish_fallback')] if delivery else []
+    layout.write_text(f'ENTRY({name})\nEXTERN({name} '+ ' '.join(exports)+')\na9clut_apply_still_send = '+
         f'{host.bias+host.syms["a9clut_apply_still_send"]:#x};\n'+
         f'SECTIONS {{ .text {addr:#x} : {{ KEEP(*(.text*)) *(.rodata*) }} }}',encoding='ascii')
     elf=tmp/'apjob.elf'
-    obj=tmp/'ap_job.o'
-    cp.run_zig(['cc','-target','aarch64-freestanding-none','-O2','-ffreestanding',
-        '-ffunction-sections','-fno-builtin','-fno-stack-protector','-Wall','-Werror',
-        '-I'+str(cp.COMMON),'-c',str(ap.AP_DIR/'photo_settings_job.c'),'-o',str(obj)])
+    objects=[]
+    for src in (ap.AP_DIR/'photo_settings_job.c',*((cp.COMMON/'photo_delivery.c',) if delivery else ())):
+        obj=tmp/('ap_'+src.stem+'.o')
+        cp.run_zig(['cc','-target','aarch64-freestanding-none','-O2','-ffreestanding',
+            '-ffunction-sections','-fno-builtin','-fno-stack-protector','-Wall','-Werror',
+            '-I'+str(cp.COMMON),'-c',str(src),'-o',str(obj)])
+        objects.append(str(obj))
     cp.run_zig(['cc','-target','aarch64-freestanding-none','-nostdlib','-Wl,-T,'+str(layout),
-                str(obj),'-o',str(elf)])
+                *objects,'-o',str(elf)])
     with elf.open('rb') as src:
         ef=ELFFile(src)
         code=ef.get_section_by_name('.text')
-        assert code['sh_addr']==addr and 0<code.data_size<=4096,(hex(code['sh_addr']),code.data_size)
-        host.mu.mem_map(addr,4096)
+        assert code['sh_addr']==addr and 0<code.data_size<=16384,(hex(code['sh_addr']),code.data_size)
+        host.mu.mem_map(addr,(code.data_size+4095)&~4095)
         host.mu.mem_write(addr,code.data())
         entry=ef.get_section_by_name('.symtab').get_symbol_by_name(name)[0]['st_value']
         assert addr<=entry<addr+code.data_size
+        for sym in exports:
+            value=ef.get_section_by_name('.symtab').get_symbol_by_name(sym)[0]['st_value']
+            assert addr<=value<addr+code.data_size
+            host.syms[sym]=value-host.bias
     return entry,host.scratch+0x16000,2728
 
 
-def run(folder,tmp):
+def run(folder,tmp,delivery=False):
     c,a=component_modules(folder)
     with (folder/'lib/appFw.so').open('rb') as f:
         f.seek(SEND); gate=f.read(4)
@@ -176,12 +187,12 @@ def run(folder,tmp):
     assert [hashlib.sha256(raw).hexdigest() for raw in raws]==list(FILES.values())
     h=APWithCP(*a,0x10000000,dict(zip(('a.json','b.json'),raws,strict=True)))
     p=h.peer=cp.CpUnicornHarness(*c,synthetic_gamma=False)
-    attach_tasks(p,tmp)
+    attach_tasks(p,tmp,delivery)
     p.call(p.syms['a9clut_cp_boot_init'])
     assert h.request(ap.REQ_SCAN)==0
     for i in range(2): assert h.request(ap.REQ_IMPORT,i,i)==0
     sender=OrdinarySend(h,gate,entry)
-    wrapper=attach_ap_job(h,tmp)
+    wrapper=attach_ap_job(h,tmp,delivery)
     model=TaskHandoff()
     trace=SourceFlow(model,sender.native,p)
     base=0x12345000
@@ -190,7 +201,8 @@ def run(folder,tmp):
     def choose(i):
         assert (h.request(ap.REQ_PREVIEW,i) if i is not None else h.request(ap.REQ_OFF))==0
     def send(**kw):
-        pkt=sender.run(DEFAULTS,sequence=SEQ,native_values=DEFAULTS,receive=False,job_projector=wrapper,**kw)
+        native=(-3,1,-2,2,-1,6,2,4) if delivery else DEFAULTS
+        pkt=sender.run(DEFAULTS,sequence=SEQ,native_values=native,receive=False,job_projector=wrapper,**kw)
         assert sender.job[80:-8]==pkt
         assert zlib.crc32(sender.job[:-4])==struct.unpack_from('<I',sender.job,2724)[0]
         return sender.job
@@ -203,6 +215,10 @@ def run(folder,tmp):
     # A and B are both inactive now. Native-only and invalid inputs must
     # not be confused with either prior successful lookup.
     off=send(apply=False)
+    if delivery:
+        from audit_photo_delivery import check
+        check(h,p,trace,a,b,off,sender.native_batch)
+        return
     assert trace.resolve(off)==(0,None) and off[80:-8]==a[80:-8]
     for pos in (24,80+0x69,2727):
         bad=bytearray(a); bad[pos]^=1
@@ -239,4 +255,4 @@ def run(folder,tmp):
 
 if __name__=='__main__':
     with tempfile.TemporaryDirectory() as tmp:
-        run(Path(sys.argv[1]),Path(tmp))
+        run(Path(sys.argv[1]),Path(tmp),delivery='--delivery' in sys.argv[2:])

@@ -28,7 +28,7 @@ static inline uint32_t a9photo_word(const uint8_t *p) {
 }
 /* AP-side producer; caller supplies aligned, disjoint, exclusively owned
  * job storage. job->format is zero for an unsupported request. */
-int a9photo_ap_project_job(uint32_t queue, uint8_t *batch, size_t n, uint32_t api,
+int a9photo_ap_project_job(uint32_t queue, const uint8_t *batch, size_t n, uint32_t api,
                           void *reply, size_t reply_len, const uint8_t *settings,
                           a9photo_settings_job *job);
 #endif
