@@ -39,7 +39,12 @@ def run(folder, off, after, old):
     h.callback(job, 2)
     h.paint()
     expired = old or after >= 15
-    assert h.labels[-1] == ('Save unconfirmed. Reopen.' if expired else 'Saved. MENU: back'), h.labels[-1]
+    if expired:
+        assert h.labels[-1] == 'Save unconfirmed. Reopen.', h.labels[-1]
+    elif off:
+        assert h.labels[-1] == 'Saved. MENU: back', h.labels[-1]
+    else:
+        assert h.labels[-1].startswith('Saved. CP OK: '), h.labels[-1]
     assert (baseline == h.internal_fs) == expired
     if not expired:
         assert h.word(16) == (16 if off else 0)
