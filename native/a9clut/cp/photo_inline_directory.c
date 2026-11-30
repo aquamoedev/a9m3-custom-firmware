@@ -11,6 +11,11 @@ typedef struct {
     uint32_t epoch, count, disabled;
     struct { uint8_t key[16]; a9clut_cp_selection id; } rows[DIRECTORY_LIMIT];
 } directory;
+#ifdef A9PHOTO_INLINE_RESEARCH
+/* Offline session owner provides disjoint, aligned, zeroed storage with a
+ * lifetime spanning all uses. Bind once per boot; renew only the same store. */
+static directory *bound;
+#endif
 uint32_t a9photo_dir_bytes(void){return sizeof(directory);}
 int a9photo_dir_open(directory *d,uint32_t epoch){
     if(!d || !epoch || epoch<=d->epoch)return 0;
@@ -32,6 +37,14 @@ int a9photo_dir_observe(directory *d){
     cache_copy(d->rows[d->count].key,key,16);
     cache_copy(&d->rows[d->count].id,&id,sizeof(id)); ++d->count; return 1;
 }
+#ifdef A9PHOTO_INLINE_RESEARCH
+int a9photo_dir_bind(directory *d,uint32_t bytes,uint32_t epoch){
+    if(!d || (uintptr_t)d%_Alignof(directory) || bytes<sizeof(*d) || (bound && bound!=d))return 0;
+    if(!a9photo_dir_open(d,epoch))return 0;
+    bound=d; return 1;
+}
+void a9photo_dir_activation(void){if(bound)(void)a9photo_dir_observe(bound);}
+#endif
 /* Requires disjoint directory, exclusively owned batch and output. No output
  * or batch mutation on rejection. Native-only input does not publish an ID. */
 int a9photo_dir_resolve(const directory *d,uint8_t *batch,uint32_t n,a9clut_cp_selection *out){

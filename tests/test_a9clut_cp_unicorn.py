@@ -50,13 +50,14 @@ def run_zig(args):
     return r
 
 
-def build_cp_elf(tmpdir: Path, *, st_source: Path | None = None, photo_tasks=False) -> Path:
+def build_cp_elf(tmpdir: Path, *, st_source: Path | None = None, photo_tasks=False, inline_research=False) -> Path:
     c_flags = [
         "cc", "-target", "thumb-freestanding-eabi", "-mcpu=cortex_r5",
         "-O2", "-ffreestanding", "-fno-builtin", "-fno-stack-protector",
         "-ffunction-sections", "-fdata-sections",
         "-Wall", "-Wextra", "-Werror", "-std=c11",
         *(["-DA9CLUT_PHOTO_TASKS=1"] if photo_tasks else []),
+        *(["-DA9PHOTO_INLINE_RESEARCH=1"] if inline_research else []),
         f"-I{COMMON}", f"-I{CP_DIR}", "-c",
     ]
     objs = []
@@ -68,6 +69,7 @@ def build_cp_elf(tmpdir: Path, *, st_source: Path | None = None, photo_tasks=Fal
         CP_DIR / "evf_grid.c",
         CP_DIR / "evf_direct.c",
         CP_DIR / "rpc_handler.c",
+        *([CP_DIR/'photo_inline_directory.c', COMMON/'photo_inline_codec.c', COMMON/'p4_json.c'] if inline_research else []),
         *([CP_DIR / "photo_task.c"] if photo_tasks else []),
         st_source if st_source is not None else CP_DIR / "st_reference.c",
         COMMON / "cache_core.c",
@@ -99,6 +101,10 @@ def build_cp_elf(tmpdir: Path, *, st_source: Path | None = None, photo_tasks=Fal
         source = layout.read_text(encoding="utf-8")
         layout = tmpdir / "photo_tasks.ld"
         layout.write_text(f"EXTERN({entries})\n" + source, encoding="utf-8")
+    if inline_research:
+        text = layout.read_text(encoding='utf-8')
+        layout = tmpdir/'inline_directory.ld'
+        layout.write_text('EXTERN(a9photo_dir_bind a9photo_dir_bytes a9photo_dir_resolve)\n'+text,encoding='utf-8')
     run_zig([
         "cc", "-target", "arm-freestanding-eabi", "-mcpu=cortex_r5",
         "-nostdlib", "-Wl,--gc-sections", f"-T{layout}",

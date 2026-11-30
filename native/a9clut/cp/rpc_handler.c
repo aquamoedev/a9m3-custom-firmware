@@ -94,6 +94,12 @@ static int32_t activate_bank_locked(uint32_t bank, uint64_t gen, const a9clut_rp
     if (old_lease.held) {
         (void)p6c_release(&g_a9clut_cp.cache, &old_lease);
     }
+#ifdef A9PHOTO_INLINE_RESEARCH
+    /* Serialized commit/select succeeded. Record the publication before the
+     * optional reply; a missing reply is not a second activation. */
+    extern void a9photo_dir_activation(void);
+    if (source) a9photo_dir_activation();
+#endif
     return A9CLUT_ST_OK;
 }
 
