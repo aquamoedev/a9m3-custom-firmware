@@ -90,7 +90,25 @@ def run(folder,tmp):
     assert sum(x!=y for x,y in zip(projected,sender.native_batch,strict=True))==8
     assert resolve(sender.inline_wire)==(1,projected,ids[0])
     assert h.request(ap.REQ_OFF)==0
-    task_handoff(tmp,p,sender,resolve,tagged,ids)
+    # Isolate the sender-side lifetime boundary: the transfer VM receives the
+    # adapter's bytes, not its address. Exercise the actual factory copy, then
+    # poison the private input before the simulated OSAL send observes it.
+    from audit_id_factory_sender import NativeSend,install_sender,ENTRY,BIAS
+    tx=NativeSend(*a,BIAS,{});tx.batch_mode=True;tx.req_ptr=tx.scratch+0x16004
+    delivered=[];events=install_sender(folder,tx,2640,lambda raw,src:delivered.append(raw))
+    tx.syms['__factory_send']=ENTRY
+    relayed=[]
+    for b,w in [*tagged,(unmodified,unmodified)]:
+        tx.raw=w;events.clear();delivered.clear();tx.mu.mem_write(tx.req_ptr,w)
+        # Explicit sixth argument (NULL reply and zero reply length).
+        tx.mu.reg_write(ap.A64.UC_ARM64_REG_X5,0)
+        tx.call('__factory_send',0x90030001,tx.req_ptr,len(w),0,0)
+        assert delivered==[w] and events==['alloc','source','copy','lock','send','unlock']
+        assert bytes(tx.mu.mem_read(tx.req_ptr,len(w)))==b'\xcc'*len(w)
+        relayed.append((b,delivered[0]))
+    assert resolve(relayed[-1][1])==(0,unmodified,b'\xfe'*72)
+    task_handoff(tmp,p,sender,resolve,relayed[:2],ids)
+    print('PASS factory sender: 2 tagged + 1 native batch; private input poisoned before OSAL send, complete bytes preserved once each.')
     print('PASS: matched normalized research CP ID',new.hex(),'; both mixed pairs withheld tables; directory auto-registered in the same CP VM.')
 
 if __name__=='__main__':
