@@ -45,9 +45,9 @@ def package(commit, with_cp_staging=False, reuse_cp=None):
         # Modify the factory filesystem. Keep the known full-partition suffix
         # outside that filesystem byte-for-byte, including its nonzero data.
         img,_=pack_ap_files(FACTORY,work,src/'lib/appFw.so',banks,manifest['appFw']['sha256_out'],FACTORY_SO)
-        with BASE.open('rb') as baseline, img.open('ab') as out:
-            baseline.seek(FACTORY.stat().st_size)
-            shutil.copyfileobj(baseline,out)
+        with BASE.open('rb') as suffix_source, img.open('ab') as out:
+            suffix_source.seek(FACTORY.stat().st_size)
+            shutil.copyfileobj(suffix_source,out)
         path=release/'nflasha15_photo_look.bin'
         img.rename(path)
         if path.stat().st_size!=BASE.stat().st_size: raise ValueError('full partition length')
