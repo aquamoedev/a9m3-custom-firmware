@@ -486,7 +486,7 @@ static int32_t try_resident(const uint8_t sha[32], uint16_t strength, uint32_t *
 static int32_t upload_in_session(const p4_json_result *res, const p6_settings *st,
                                  uint32_t activate, uint32_t *out_bank, uint32_t *out_marker,
                                  uint64_t *out_gen, uint32_t session,
-                                 const a9clut_library_source *library, uint32_t preview_ticket) {
+                                 const a9clut_library_source *library, uint32_t preview_ticket, int *full) {
     if (!res || !st || res->envelope_bytes < A9CLUT_P3_BASE_BYTES ||
         res->envelope_bytes > A9CLUT_P3_FULL_BYTES) return A9CLUT_ST_BAD_ARG;
     /* 1. BEGIN (retry briefly if CP returns BUSY while a burst capture drains) */
@@ -504,6 +504,13 @@ static int32_t upload_in_session(const p4_json_result *res, const p6_settings *s
         breq.arg0     = res->envelope_bytes;
         rc = rpc_call(&breq, sizeof(breq), &rep, session);
         if (rc != A9CLUT_ST_BUSY) break;
+        /* All 63 publications are pinned in this peer. Still send the first
+         * BEGIN: an independent CP reset may already have freed the banks. */
+        if (full && cp_peer.compatible && cp_peer.session == session) {
+            unsigned i = 0;
+            while (i < A9CLUT_MAX_BANKS && resident[i].generation && resident[i].session == session) ++i;
+            if (i == A9CLUT_MAX_BANKS) { *full = 1; break; }
+        }
         (void)clut_usleep(5000u);
     }
     if (rc != A9CLUT_ST_OK) return rc;
@@ -583,7 +590,7 @@ int32_t a9clut_ap_ipc_upload(const p4_json_result *res, const p6_settings *st,
         int32_t rc = try_resident(res->content_sha256,st->strength,out_bank,out_marker,out_gen,session,NULL,0);
         if (rc != AP_TABLE_MISS) return rc;
     }
-    return upload_in_session(res, st, activate, out_bank, out_marker, out_gen, session, NULL, 0);
+    return upload_in_session(res, st, activate, out_bank, out_marker, out_gen, session, NULL, 0, NULL);
 }
 
 #endif
@@ -872,6 +879,7 @@ static int32_t apply_slot(uint32_t slot, const p6_settings *st, int is_commit, u
     a9clut_library_source library={slot,identity.revision,{0}};
     cache_copy(library.uuid,identity.uuid,sizeof(library.uuid));
     int32_t irc = AP_TABLE_MISS;
+    int full = 0;
     if (preview_ticket && !is_commit) {
         /* The verified index already identifies what this row means. A CP
          * confirmation needs no filesystem data. Confirm/restore still
@@ -906,9 +914,10 @@ static int32_t apply_slot(uint32_t slot, const p6_settings *st, int is_commit, u
     if (!preview_ticket || is_commit)
         irc = try_resident(compiled->content_sha256,eff_st.strength,&bank,&marker,&gen,session,&library,is_commit);
     if (irc == AP_TABLE_MISS)
-        irc = upload_in_session(compiled,&eff_st,1u,&bank,&marker,&gen,session,&library,preview_ticket);
+        irc = upload_in_session(compiled,&eff_st,1u,&bank,&marker,&gen,session,&library,preview_ticket,&full);
     clut_free(compiled);
 peer_result:
+    if (full) return session == power_session() ? A9CLUT_TABLES_FULL : P4L_UNCERTAIN;
     if (irc == AP_PREVIEW_REPLACED) return P4L_NOOP;
     if (irc != A9CLUT_ST_OK) {
         if (irc == AP_REPLY_UNCERTAIN || irc == AP_PEER_INCOMPATIBLE || irc == AP_SELECT_NO_ACK)
@@ -1206,7 +1215,7 @@ static int32_t run_request(a9clut_worker_req req) {
         break;
     }
 
-    if ((rc == P4L_OK || rc == A9CLUT_NATIVE_ONLY) &&
+    if ((rc == P4L_OK || a9clut_partial_result(rc)) &&
         (req.kind == A9CLUT_REQ_PREVIEW || req.kind == A9CLUT_REQ_COMMIT ||
          req.kind == A9CLUT_REQ_REVERT || req.kind == A9CLUT_REQ_OFF)) {
         ap_lock();
@@ -1216,7 +1225,7 @@ static int32_t run_request(a9clut_worker_req req) {
         }
         /* A newer cursor job may have arrived while CP was activating this
          * one. Publish the result that actually took effect before processing it. */
-        unsigned flags = rc == A9CLUT_NATIVE_ONLY ? NATIVE_PARTIAL : 0;
+        unsigned flags = a9clut_partial_result(rc) ? NATIVE_PARTIAL : 0;
         if (req.kind == A9CLUT_REQ_PREVIEW) flags |= NATIVE_STAGED;
         publish_native(req.session, flags, native_slot, native_slot < P4L_SLOTS ? values : NULL);
 #ifndef A9CLUT_NATIVE_SCALARS

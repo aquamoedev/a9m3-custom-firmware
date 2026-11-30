@@ -235,13 +235,13 @@ static void poll_selector(a9clut_ui_state *ui) {
     int32_t rc;
     if (ui->preview_ticket && !a9clut_library_poll(ui->preview_ticket, &rc)) {
         ui->preview_ticket = 0;
-        ui->preview_failed = rc == A9CLUT_NATIVE_ONLY ? 2u : (rc != P4L_OK && rc != P4L_NOOP);
+        ui->preview_failed = a9clut_partial_result(rc) ? (uint32_t)rc : (rc != P4L_OK && rc != P4L_NOOP);
     }
     if (ui->selector_status == A9CLUT_SEL_SAVING) {
         if (ui->save_ticket && !a9clut_library_poll(ui->save_ticket, &rc)) {
             ui->save_ticket = 0;
-            ui->preview_failed = rc == A9CLUT_NATIVE_ONLY ? 2u : 0u;
-            ui->selector_status = (rc == P4L_OK || rc == P4L_NOOP || rc == A9CLUT_NATIVE_ONLY) &&
+            ui->preview_failed = a9clut_partial_result(rc) ? (uint32_t)rc : 0u;
+            ui->selector_status = (rc == P4L_OK || rc == P4L_NOOP || a9clut_partial_result(rc)) &&
                 selector_from_cache(ui) == P4L_OK ?
                 A9CLUT_SEL_SAVED : A9CLUT_SEL_SAVE_FAILED;
         }
@@ -422,7 +422,8 @@ void a9clut_hook_c6_pres_update(void *presenter) {
                     (ui->preview_failed == 2u ? "Saved. LUT unconfirmed" : "Saved. MENU: back") :
                     "Save unconfirmed. Reopen.";
             if (ui->selector_status==A9CLUT_SEL_SAVED && ui->focused_slot<P4L_SLOTS)
-                text=peer_label(label,1,ui->preview_failed==2u,text);
+                text=ui->preview_failed==A9CLUT_TABLES_FULL ? "Saved. LUT cache full" :
+                     peer_label(label,1,ui->preview_failed==2u,text);
             set_dialog_text(view, 0x108u, text);
             return;
         }
@@ -432,7 +433,8 @@ void a9clut_hook_c6_pres_update(void *presenter) {
         return;
     }
     if (ui->preview_failed) {
-        set_dialog_text(view, 0x108u, ui->preview_failed == 2u ?
+        set_dialog_text(view, 0x108u, ui->preview_failed == A9CLUT_TABLES_FULL ?
+            "LUT cache full. Native only" : ui->preview_failed == 2u ?
             peer_label(label,0,1,"Native only. LUT unconfirmed") : "Preview unavailable");
         return;
     }

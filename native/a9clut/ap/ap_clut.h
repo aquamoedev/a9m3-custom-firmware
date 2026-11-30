@@ -36,7 +36,10 @@ enum a9clut_worker_state {
 
 /* A native refresh was queued; custom CP table state is not confirmed.
  * For COMMIT/OFF, the requested library index change has been saved. */
-enum { A9CLUT_NATIVE_ONLY = 2 };
+enum { A9CLUT_NATIVE_ONLY = 2, A9CLUT_TABLES_FULL = 3 };
+static inline int a9clut_partial_result(int32_t rc) {
+    return rc == A9CLUT_NATIVE_ONLY || rc == A9CLUT_TABLES_FULL;
+}
 /* Only a selector action uses the displayed index generation. Model writes
  * outside the page deliberately resolve the current durable slot instead. */
 enum { A9CLUT_REQ_FROM_SELECTOR = 0x100u };
