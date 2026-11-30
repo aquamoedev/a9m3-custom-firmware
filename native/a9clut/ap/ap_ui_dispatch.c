@@ -167,8 +167,8 @@ void a9clut_ui_queue_preview(a9clut_ui_state *ui) {
 #if !defined(A9CLUT_NATIVE_SCALARS) && !defined(A9CLUT_LIBRARY_ONLY)
     if (off && ap_is_already_off_idle(a9clut_ap_get_state())) return;
     uint32_t serial = ui->preview_count;
-    uint32_t ticket = a9clut_worker_submit(A9CLUT_REQ_PREVIEW, off ? P4L_OFF_SLOT : slot,
-                                           0, 0, off ? NULL : &ui->edit_settings);
+    uint32_t ticket = a9clut_worker_submit(A9CLUT_REQ_FROM_SELECTOR | A9CLUT_REQ_PREVIEW,
+        off ? P4L_OFF_SLOT : slot, ui->shown_generation, 0, off ? NULL : &ui->edit_settings);
     if (a9clut_ui_cl_is_active() && ui->selector_status == A9CLUT_SEL_READY &&
         ui->preview_count == serial && ui->focused_slot == slot) {
         ui->preview_ticket = ticket;
@@ -221,7 +221,8 @@ static void queue_saved_controls(a9clut_ui_state *ui) {
     if (slot != P4L_OFF_SLOT && (slot >= P4L_SLOTS || !(ui->occupied_mask & (1u<<slot)))) return;
     ui->preview_ticket = ui->preview_failed = 0;
     ui->selector_status = A9CLUT_SEL_SAVING;
-    uint32_t ticket = a9clut_worker_submit(slot==P4L_OFF_SLOT ? A9CLUT_REQ_OFF : A9CLUT_REQ_COMMIT,
+    uint32_t ticket = a9clut_worker_submit(A9CLUT_REQ_FROM_SELECTOR |
+        (slot==P4L_OFF_SLOT ? A9CLUT_REQ_OFF : A9CLUT_REQ_COMMIT),
         slot, ui->shown_generation, 0, slot==P4L_OFF_SLOT ? NULL : &ui->edit_settings);
     if (!a9clut_ui_cl_is_active() || ui->selector_status != A9CLUT_SEL_SAVING) return;
     ui->save_ticket=ticket;

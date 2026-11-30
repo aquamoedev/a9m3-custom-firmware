@@ -37,6 +37,9 @@ enum a9clut_worker_state {
 /* A native refresh was queued; custom CP table state is not confirmed.
  * For COMMIT/OFF, the requested library index change has been saved. */
 enum { A9CLUT_NATIVE_ONLY = 2 };
+/* Only a selector action uses the displayed index generation. Model writes
+ * outside the page deliberately resolve the current durable slot instead. */
+enum { A9CLUT_REQ_FROM_SELECTOR = 0x100u };
 
 typedef struct {
     uint32_t     kind;
@@ -44,7 +47,7 @@ typedef struct {
     uint32_t     gen;
     uint32_t     slot;
     uint32_t     candidate_idx;
-    uint32_t     delete_mask;
+    union { uint32_t delete_mask; uint32_t check_generation; };
     uint32_t     card_index;
     p6_settings  settings;
     uint32_t     use_saved_settings;
@@ -91,14 +94,13 @@ typedef struct {
     uint64_t     active_generation;
     uint32_t     metadata_valid;    /* a verified snapshot, including a genuinely empty one */
     char         cached_names[P4L_SLOTS][sizeof(((p4l_identity *)0)->name)];
-#ifdef A9CLUT_NATIVE_SCALARS
-    uint32_t cached_generation;
-#else
+#ifndef A9CLUT_NATIVE_SCALARS
     uint8_t active_content_sha256[32];
     uint32_t active_strength;
     uint32_t active_revision;
     uint8_t active_uuid[16];
 #endif
+    uint32_t cached_generation;
 } a9clut_ap_state;
 
 a9clut_ap_state *a9clut_ap_get_state(void);

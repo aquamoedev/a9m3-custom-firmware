@@ -425,6 +425,7 @@ static int upload_replaced(uint32_t ticket, uint32_t slot, const p6_settings *se
      * the same row and settings. No other worker can mutate the library. */
     if (replaced && g_a9clut_ap.req_pending && next->session == session &&
         (next->kind == A9CLUT_REQ_COMMIT || next->kind == A9CLUT_REQ_PREVIEW) &&
+        (!next->check_generation || next->candidate_idx == g_a9clut_ap.lib_ctx->current.generation) &&
         next->slot == slot && slot < P4L_SLOTS) {
         const p6_settings *s = next->use_saved_settings ?
             &g_a9clut_ap.lib_ctx->current.settings[slot] : &next->settings;
@@ -575,9 +576,7 @@ static int32_t sync_meta_from(p4l_context *ctx) {
     int32_t rc = ctx->ready ? p4_library_snapshot_defaults(ctx, &g_ap_snap_buf, defaults) : P4L_UNCERTAIN;
     ap_lock();
     if (rc == P4L_OK) {
-#ifdef A9CLUT_NATIVE_SCALARS
         g_a9clut_ap.cached_generation = g_ap_snap_buf.generation;
-#endif
         for (uint32_t i = 0u; i < P4L_SLOTS; i++) {
             g_a9clut_ap.cached_settings[i] = g_ap_snap_buf.settings[i];
             cache_copy(g_a9clut_ap.cached_defaults[i], defaults[i], sizeof(defaults[i]));
@@ -596,9 +595,7 @@ static int32_t sync_meta_from(p4l_context *ctx) {
 
 /* Copy one published UI row together. No storage calls and no CP traffic. */
 static void copy_slot_locked(a9clut_ui_state *ui, uint32_t slot) {
-#ifdef A9CLUT_NATIVE_SCALARS
     ui->shown_generation = g_a9clut_ap.cached_generation;
-#endif
     ui->occupied_mask = g_a9clut_ap.cached_mask;
     if (slot < P4L_SLOTS && (ui->occupied_mask & (1u << slot))) {
         ui->edit_settings = g_a9clut_ap.cached_settings[slot];
@@ -915,6 +912,10 @@ static int32_t apply_slot(uint32_t slot, const p6_settings *st, int is_commit, u
 
 uint32_t a9clut_worker_submit(uint32_t kind, uint32_t slot, uint32_t cand_or_mask,
                               uint32_t card_idx, const p6_settings *st) {
+    uint32_t checked = kind & A9CLUT_REQ_FROM_SELECTOR;
+    kind &= ~A9CLUT_REQ_FROM_SELECTOR;
+    if (checked && kind != A9CLUT_REQ_COMMIT && kind != A9CLUT_REQ_OFF &&
+        kind != A9CLUT_REQ_PREVIEW) return 0;
 #ifdef A9CLUT_NATIVE_SCALARS
     if (kind == A9CLUT_REQ_QUIESCE) return 0;
 #endif
@@ -975,7 +976,8 @@ uint32_t a9clut_worker_submit(uint32_t kind, uint32_t slot, uint32_t cand_or_mas
     g_a9clut_ap.pending_req.gen           = gen;
     g_a9clut_ap.pending_req.slot          = slot;
     g_a9clut_ap.pending_req.candidate_idx = cand_or_mask;
-    g_a9clut_ap.pending_req.delete_mask   = cand_or_mask;
+    if (kind == A9CLUT_REQ_DELETE) g_a9clut_ap.pending_req.delete_mask = cand_or_mask;
+    else g_a9clut_ap.pending_req.check_generation = checked;
     g_a9clut_ap.pending_req.card_index    = card_idx;
     g_a9clut_ap.pending_req.use_saved_settings = !st;
     if (st) g_a9clut_ap.pending_req.settings = *st;
@@ -1077,6 +1079,10 @@ static int32_t run_request(a9clut_worker_req req) {
     }
 #ifdef A9CLUT_NATIVE_SCALARS
     if ((req.kind == A9CLUT_REQ_COMMIT || req.kind == A9CLUT_REQ_OFF) &&
+        req.candidate_idx != ctx->current.generation) return P4L_CHANGED;
+#else
+    if ((req.kind == A9CLUT_REQ_COMMIT || req.kind == A9CLUT_REQ_OFF ||
+         req.kind == A9CLUT_REQ_PREVIEW) && req.check_generation &&
         req.candidate_idx != ctx->current.generation) return P4L_CHANGED;
 #endif
     uint32_t native_slot = P4L_OFF_SLOT;
