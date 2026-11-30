@@ -774,21 +774,48 @@ static uint32_t new_ticket(void) {
     uint32_t id = ++g_a9clut_ap.req_gen_counter;
     return id ? id : ++g_a9clut_ap.req_gen_counter;
 }
+/* Caller holds the state lock. Expiring a save must not discard MENU's
+ * already-recorded request to leave the preview. A newer user selection
+ * takes precedence. Never register a native callback under this lock. */
+static uint32_t expire_pending(uint64_t now, int allow_restore) {
+    a9clut_worker_req req = g_a9clut_ap.pending_req;
+    int restore = allow_restore && now && !detached && req.gen &&
+        revert_if_save_fails == req.gen && req.session == power_session() &&
+        (req.kind == A9CLUT_REQ_COMMIT || req.kind == A9CLUT_REQ_OFF);
+    record_result(&req, P4L_CANCELED);
+    revert_if_save_fails = 0;
+    if (restore) {
+        uint32_t next = new_ticket();
+        g_a9clut_ap.pending_req = (a9clut_worker_req){ .kind = A9CLUT_REQ_REVERT,
+            .session = req.session, .gen = next, .slot = P4L_OFF_SLOT };
+        queued_at = now;
+        /* A running request will dispatch this at its usual queue boundary. */
+        if (executing) return 0;
+        owner = next;
+        return next;
+    }
+    g_a9clut_ap.req_pending = 0;
+    if (!executing) release_job();
+    return 0;
+}
 static void clut_job_execute(a9clut_seq_job *j) {
     if (!j || j->magic != A9CLUT_JOB_MAGIC) return;
     uint32_t id = j->owner;
     uint64_t now = now_seconds();
     ap_lock();
     if (owner != id || executing) { ap_unlock(); return; }
-    executing = 1;
     {
         a9clut_worker_req req = g_a9clut_ap.pending_req;
+        if (req.session != power_session() || !now || (now >= queued_at && now - queued_at >= 15u)) {
+            uint32_t next = expire_pending(now, 1);
+            ap_unlock();
+            if (next) schedule(next);
+            return;
+        }
+        executing = 1;
         int revert_on_failure = req.gen == revert_if_save_fails;
         revert_if_save_fails = 0;
         g_a9clut_ap.req_pending = 0;
-        if (req.session != power_session() || !now || (now >= queued_at && now - queued_at >= 15u)) {
-            record_result(&req, P4L_CANCELED); release_job(); ap_unlock(); return;
-        }
         running_ticket = req.gen; started_at = now;
         g_a9clut_ap.selected_card = req.card_index;
         ap_unlock();
@@ -1010,8 +1037,13 @@ uint32_t a9clut_worker_submit(uint32_t kind, uint32_t slot, uint32_t cand_or_mas
      * an operation whose native I/O may never return, or queue edits during storage. */
     /* Preview has no UI waiter. A lost callback must not strand later work. */
     if (owner && !executing && now && now >= queued_at && now - queued_at >= 15u) {
-        record_result(&g_a9clut_ap.pending_req, P4L_CANCELED);
-        g_a9clut_ap.req_pending = 0; release_job();
+        int new_choice = kind == A9CLUT_REQ_PREVIEW || kind == A9CLUT_REQ_COMMIT ||
+                         kind == A9CLUT_REQ_OFF || kind == A9CLUT_REQ_QUIESCE;
+        uint32_t restore = expire_pending(now, !new_choice);
+        if (restore) {
+            ap_unlock(); schedule(restore);
+            return kind == A9CLUT_REQ_REVERT ? restore : 0; /* not the requested metadata/storage */
+        }
     }
     if (kind == A9CLUT_REQ_METADATA && owner) {
         /* Reopening during an in-flight read can follow the same ticket.
@@ -1131,8 +1163,11 @@ int32_t a9clut_library_poll(uint32_t ticket, int32_t *result) {
         }
     } else if (g_a9clut_ap.req_pending && ticket == g_a9clut_ap.pending_req.gen) {
         if (now && (now < queued_at || now - queued_at < 15u)) { ap_unlock(); return 1; }
-        *result = P4L_CANCELED; record_result(&g_a9clut_ap.pending_req, *result);
-        g_a9clut_ap.req_pending = 0; if (!executing) release_job();
+        *result = P4L_CANCELED;
+        uint32_t next = expire_pending(now, 1);
+        ap_unlock();
+        if (next) schedule(next);
+        return 0;
     } else if (ticket == last_save_ticket) *result = last_save_result;
     else if (ticket == storage_ticket) *result = storage_result;
     else if (ticket == metadata_ticket) *result = metadata_result;
