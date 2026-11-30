@@ -65,11 +65,13 @@ def package(commit, with_cp_staging=False):
                 raise ValueError('unexpected CP staging member')
             if not unchanged:
                 subprocess.run(['mcopy','-o','-i',str(stage),str(src/'cp/cpapp-b.bin'),'::/cpapp-b.bin'],check=True)
-                subprocess.run(['mcopy','-o','-i',str(stage),'::/cpapp-b.bin',str(extracted)],check=True)
+                extracted=work/'readback-cp.bin'
+                subprocess.run(['mcopy','-i',str(stage),'::/cpapp-b.bin',str(extracted)],check=True)
             if sha(extracted)!=cp['sha256_out'] or stage.stat().st_size!=prior.stat().st_size:
                 raise ValueError('CP staging readback mismatch')
             meta['images'].append(dict(file=name,partition='nflasha8',bytes=stage.stat().st_size,sha256=sha(stage)))
             meta['cp_partition_role']='FAT staging only; not physical NOR'
+        meta['packager_sha256']=sha(Path(__file__))
         (release/'images.json').write_text(json.dumps(meta,indent=2)+'\n')
         (release/'SHA256SUMS.txt').write_text(''.join(f"{r['sha256']}  {r['file']}\n" for r in meta['images']))
         shutil.copyfile(src/'build-manifest.json',release/'component-manifest.json')
