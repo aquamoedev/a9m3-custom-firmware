@@ -789,6 +789,7 @@ def main(cp_elf=None):
             raw = struct.unpack('1215b',looks[1]['grids']['photo'])
             scaled = bytes((((abs(x)*choice.strength+50)//100)*(1 if x>=0 else -1)) & 255 for x in raw)
             assert bytes(peer.mu.mem_read(grid,len(scaled))) == scaled
+            check_direct_photo_gamma(peer,book,task,ref,docs[1],choice.strength)
             pool.release_native(task,registered=True)
             task_selection(ref,task,None)
             grid_source(None,task)
@@ -806,6 +807,42 @@ def main(cp_elf=None):
           'once and keep the historical result after native memory changes')
     print('[PASS] Snapshot look: A survives selection of B before creation or Image; B survives Off; '
           'Off, missing, non-ST and mismatched identities never use the active look')
+
+
+def check_direct_photo_gamma(peer, book, task, ticket, doc, strength):
+    from test_calibrated_strength import expected_gamma
+    # One explicitly supplied native weak endpoint. Photo column is the
+    # request, not the column from which stock eventually found a record.
+    from factory_still_task_handoff import STOCK, BASE
+    row = json.loads((ROOT/'docs/cn2-mode0-color-candidates.json').read_text())['gamma'][0]
+    with STOCK.open('rb') as f:
+        va = row['record_va']
+        f.seek((int(va,0) if isinstance(va,str) else va)-BASE)
+        stock = f.read(576)
+    assert hashlib.sha256(stock[:572]).hexdigest() == row['sha256_first_572']
+    record, y, seg, inp, out = (book+n for n in (0x4000,0x4300,0x4600,0x4640,0x4800))
+    mem = peer.mu
+    mem.mem_write(record, stock)
+    mem.mem_write(y, stock[:516])
+    divisions = struct.pack('<12I', *stock[516:528])
+    mem.mem_write(seg, divisions)
+    def invoke(column, owner=task):
+        mem.mem_write(inp,struct.pack('<4I',record,y,seg,column))
+        return peer.call(peer.syms['a9photo_direct_gamma'],book,ticket,owner,inp,stack_words=(out,))
+    curves = doc['parameters']['photo']['gamma']['records']
+    for i,curve in enumerate(curves):
+        assert invoke(i)
+        mixed = expected_gamma(curve,row['y'],row['divisions'],strength)
+        assert bytes(mem.mem_read(out,516)) == struct.pack('<129I',*mixed)
+        assert bytes(mem.mem_read(out+576,48)) == struct.pack('<12I',*curve[516:528])
+    before = bytes(mem.mem_read(out,624))
+    assert not invoke(0,task+STRIDE) and not invoke(7)
+    mem.mem_write(seg,struct.pack('<I',256+stock[516]))
+    assert not invoke(0)
+    mem.mem_write(seg,divisions)
+    mem.mem_write(y+4,bytes(b^1 for b in stock[4:8]))
+    assert not invoke(0)
+    assert bytes(mem.mem_read(out,624)) == before
 
 
 if __name__ == '__main__':

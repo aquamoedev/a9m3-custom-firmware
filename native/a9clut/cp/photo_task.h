@@ -134,4 +134,21 @@ int a9photo_develop_grid(const a9photo_book *book, const uint32_t *a,
  * Return the owner's seven source records, without touching the native slots. */
 int a9photo_pqd_sources(const a9photo_book *book, uint32_t ticket, uint32_t p,
                         const uint8_t *sources[7]);
+/* Only for a direct photo invocation already traced to this held task.
+ * The caller supplies the resolved stock record, the originally requested
+ * column, and the actual consumer's Y/segment pointers. Equal bytes alone
+ * do not identify a task, output, or direct path. The caller owns the result
+ * through the native read; it must not alias any input or native working
+ * area. On rejection the result is left untouched. */
+typedef struct {
+    const uint8_t *record;
+    const uint32_t *y, *segments;
+    uint32_t column;
+} a9photo_direct_input;
+typedef struct {
+    _Alignas(4) uint8_t curve[A9CLUT_CP_GAMMA_REC_BYTES];
+    uint32_t segments[12];
+} a9photo_direct_output;
+int a9photo_direct_gamma(const a9photo_book *book, uint32_t ticket, uint32_t task,
+                         const a9photo_direct_input *in, a9photo_direct_output *out);
 #endif

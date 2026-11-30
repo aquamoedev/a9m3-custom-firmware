@@ -242,6 +242,22 @@ int a9photo_pqd_sources(const a9photo_book *b, uint32_t t, uint32_t p, const uin
     return 1;
 }
 
+int a9photo_direct_gamma(const a9photo_book *b, uint32_t t, uint32_t task,
+                         const a9photo_direct_input *in, a9photo_direct_output *out) {
+    if (!out || !in || !in->record || !in->y || !in->segments || in->column >= 7 ||
+        !matches(b,t,task,0)) return 0;
+    const a9clut_bank_payload *bp = endpoint(b,t);
+    /* A globally premixed partial bank no longer holds the author endpoint. */
+    if (!bp || (!bp->deferred_strength && bp->strength != 100u)) return 0;
+    if (!cache_equal(in->record,in->y,129u*sizeof(*in->y))) return 0;
+    for (unsigned i=0; i<12; ++i)
+        if (in->segments[i] != in->record[516u+i]) return 0;
+    if (!a9clut_mix_photo_gamma_record(out->curve,in->record,bp->photo_gamma[in->column],
+                                       bp->strength,in->column)) return 0;
+    for (unsigned i=0; i<12; ++i) out->segments[i] = out->curve[516u+i];
+    return 1;
+}
+
 int a9photo_before_final_return(a9photo_book *b, uint32_t task) {
     uint32_t i;
     if (!b || !slot_index(b->base, b->count, task, &i) ||
