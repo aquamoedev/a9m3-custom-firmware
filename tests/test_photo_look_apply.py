@@ -257,7 +257,7 @@ def exercise_all_slots(ap_elf, cp_elf):
     assert select(0) == identities[0]
     old_frame = host.scratch + 0x6200
     next_frame = old_frame + 72
-    assert host.call('a9clut_ap_frame_look', old_frame)
+    assert host.call('a9clut_ap_frame_selection', old_frame, 0)
     bank, gen = identities[0]
     header = (gen, bank, 0xc0 + bank)
     defaults = (2,-3,4,1,-2,5,3,2)
@@ -268,7 +268,7 @@ def exercise_all_slots(ap_elf, cp_elf):
         contrast, highlights = i % 9 - 6, i // 9 - 3
         assert select(0, contrast, highlights) == identities[0], 'native edits consumed a new color bank'
         assert host.rpc_log == [cp.OP_SELECT], 'native edits uploaded a duplicate color table'
-        assert host.call('a9clut_ap_frame_look', next_frame)
+        assert host.call('a9clut_ap_frame_selection', next_frame, 0)
         expected = (2+contrast, -3+highlights, *defaults[2:])
         assert struct.unpack('<QII8h', host.mu.mem_read(next_frame,32)) == (*header,*expected)
     assert bytes(host.mu.mem_read(old_frame,72)) == original
@@ -306,7 +306,6 @@ def exercise_all_slots(ap_elf, cp_elf):
         # Force a real upload: AP standby by itself may now leave a valid
         # table on the CP, in which case the transport would only SELECT.
         peer.call(peer.syms['a9clut_cp_boot_init'])
-        saved_files = dict(host.internal_fs)
         host.rpc_log.clear()
         ticket = host.call('a9clut_worker_submit', ap.REQ_COMMIT, 3, 0, 0, settings)
         obj = host.registered_jobs[-1][1]
@@ -320,6 +319,9 @@ def exercise_all_slots(ap_elf, cp_elf):
         mu.emu_start(execute, host.ret_sentinel, timeout=60_000_000)
         assert host.pause_after_op is None and host.rpc_log[-1] == pause_op
         delivered = list(host.rpc_log)
+        # The explicit choice may have been persisted before contacting CP.
+        # Verify standby and the old callback never write it a second time.
+        saved_files = dict(host.internal_fs)
         ctx = mu.context_save(); host.stack_top -= 0x20000
         host.call('a9clut_hook_pcm_process_event', 0, event)
         host.stack_top += 0x20000; mu.context_restore(ctx)
@@ -327,7 +329,7 @@ def exercise_all_slots(ap_elf, cp_elf):
         mu.emu_start(mu.reg_read(ap.A64.UC_ARM64_REG_X30), host.ret_sentinel, timeout=60_000_000)
         assert mu.reg_read(ap.A64.UC_ARM64_REG_PC) == host.ret_sentinel
         assert host.poll(ticket) == -1412 and host.rpc_log == delivered
-        assert host.internal_fs == saved_files and host.call('a9clut_ap_frame_look', host.scratch+0x6000) == 0
+        assert host.internal_fs == saved_files and not host.call('a9clut_ap_frame_selection', host.scratch+0x6000,0)
         host.call('a9clut_hook_power_resume')
     select(3)
     assert cp.OP_COMMIT in host.rpc_log
