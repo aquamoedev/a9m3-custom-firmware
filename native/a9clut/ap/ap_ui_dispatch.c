@@ -1270,8 +1270,11 @@ int a9clut_hook_file_confirm(void *controller, const void *msg) {
     if (!a9clut_ui_scr7246_is_active()) return clut_chain_file_confirm(controller, msg);
     if (ui->mode != A9CLUT_UIM_SCR_FILES) return 1;
     if (ui->scr_cand_count == 0u) return 1;
-    ui->scr_file_row = *clut_0004_selected_row();
-    if (ui->scr_file_row >= ui->scr_cand_count) ui->scr_file_row = 0u;
+    /* The native row may be stale. Never substitute the first file for an
+     * invalid choice: stay editable until the picker supplies a valid row. */
+    uint32_t row = *clut_0004_selected_row();
+    if (row >= ui->scr_cand_count) return 1;
+    ui->scr_file_row = row;
     ui->scr_action_delete = 0u;
     ui->scene = A9CLUT_SCENE_IMPORT_CONFIRM;
     __atomic_store_n(&ui->mode, A9CLUT_UIM_SCR_CONFIRM, __ATOMIC_RELEASE);
