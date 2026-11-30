@@ -4,6 +4,7 @@
  * dispatch, lookup, epoch negotiation or permission to forward is implied. */
 #include "cache_common.h"
 #include "p4_json.h"
+#include "photo_inline_codec.h"
 
 enum { BATCH=2640, ID=72, KEY=16, PREFIX=23, TAG=27 };
 /* Wire order is part of the research format, not the UI parameter order. */
@@ -19,12 +20,15 @@ static int eligible(const uint8_t *b,uint32_t n){
     return 1;
 }
 static unsigned offset(unsigned i){return record[i/3]+9+i%3;}
-static void make_prefix(uint8_t *t,uint32_t epoch,const uint8_t *id){
+void photo_inline_key(const uint8_t id[ID],uint8_t key[KEY]){
     static const uint8_t domain[]="A9M3:photo-source:v1";
     uint8_t src[sizeof(domain)+ID],sha[32];
     cache_copy(src,domain,sizeof(domain)); cache_copy(src+sizeof(domain),id,ID);
     p4_json_sha256(src,sizeof(src),sha);
-    t[0]='P';t[1]='S';t[2]=1;put(t+3,epoch);cache_copy(t+7,sha,KEY);
+    cache_copy(key,sha,KEY);
+}
+static void make_prefix(uint8_t *t,uint32_t epoch,const uint8_t *id){
+    t[0]='P';t[1]='S';t[2]=1;put(t+3,epoch);photo_inline_key(id,t+7);
 }
 static uint32_t checksum(const uint8_t *b,const uint8_t *t){
     static const uint8_t zeros[3]={0};
@@ -43,6 +47,17 @@ int photo_inline_encode(uint8_t *b,uint32_t n,uint32_t epoch,const uint8_t *id){
     uint8_t t[TAG];make_prefix(t,epoch,id);put(t+PREFIX,checksum(b,t));
     for(unsigned i=0;i<TAG;i++)b[offset(i)]=t[i];
     return 1;
+}
+/* Inspect only. A returned key is a lookup hint until restore verifies the
+ * entire packet and the independently published identity. */
+int photo_inline_packet_key(const uint8_t *b,uint32_t n,uint32_t epoch,uint8_t key[KEY]){
+    if(!eligible(b,n) || !epoch || !key)return -1;
+    uint8_t t[TAG],expect[7]={'P','S',1},any=0;
+    for(unsigned i=0;i<TAG;i++){t[i]=b[offset(i)];any|=t[i];}
+    if(!any)return 0;
+    put(expect+3,epoch);
+    if(!cache_equal(t,expect,7))return -1;
+    cache_copy(key,t+7,KEY);return 1;
 }
 /* Caller has already resolved a unique candidate; NULL means absent or ambiguous.
  * On failure preserve the entire input. Never dispatch an unverified tagged buffer. */
