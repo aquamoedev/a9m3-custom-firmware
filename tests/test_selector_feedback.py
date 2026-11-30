@@ -53,13 +53,14 @@ def verify(folder):
         h.paint()
         fallback='a9clut_ap_read_native_preview' in elf[1]
         observed='a9clut_ap_cached_cp_id' in elf[1]
-        assert h.labels[-1]==('Native only. No CP ID' if observed else
+        no_id = 'No CP ID' if '--legacy-id-label' in sys.argv[2:] else 'No ID reply'
+        assert h.labels[-1]==('Native only. '+no_id if observed else
                               'Native only. LUT unconfirmed' if fallback else 'Preview unavailable')
         assert h.rpc_log==['no reply']
         h.key(ok)
         h.callback(h.registered_jobs[-1][1],2)
         h.paint()
-        assert h.labels[-1]==('Saved. No CP ID' if observed else
+        assert h.labels[-1]==('Saved. '+no_id if observed else
                               'Saved. LUT unconfirmed' if fallback else 'Save unconfirmed. Reopen.')
         assert 1<=len(h.rpc_log)<=2 and h.elapsed_sleeps==len(h.rpc_log)
         count=len(h.rpc_log)

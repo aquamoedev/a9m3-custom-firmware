@@ -232,20 +232,30 @@ static int32_t selection_rpc(const a9clut_rpc_req_hdr *req, size_t len,
 
 /* ---------- Synchronous RPC Primitives ---------- */
 
-static int32_t request_build_id(uint32_t session, uint8_t out[16]) {
+static int32_t request_build_id(uint32_t session, uint8_t out[16], unsigned *reason) {
     a9clut_rpc_req_hdr req = {0};
-    a9clut_rpc_reply rep;
+    a9clut_rpc_reply rep = {0};
+    if (reason) *reason = A9CP_ID_UNAVAILABLE;
     req.msg_type = 5;
     req.op = A9CLUT_OP_BUILD_ID;
     req.api_id = A9CLUT_IPC_API_ID;
     req.magic = A9CLUT_RPC_MAGIC;
     req.seq = next_seq();
     int32_t rc = rpc_call(&req, sizeof(req), &rep, session);
-    if (rc != A9CLUT_ST_OK) return rc;
+    if (rc != A9CLUT_ST_OK) {
+        /* Only mb_take populates this local copy. Never interpret a local
+         * session/clock error as a negative response from the camera peer. */
+        if (reason && rep.magic == A9CLUT_RPC_MAGIC && session == power_session())
+            *reason = rep.status == A9CLUT_ST_NOT_READY ? A9CP_ID_NOT_READY : A9CP_ID_REJECTED;
+        return rc;
+    }
     const uint8_t *bytes = (const uint8_t *)&rep + offsetof(a9clut_rpc_reply, bank);
     uint8_t nonzero = 0;
     for (unsigned i = 0; i < 16; i++) nonzero |= bytes[i];
-    if (!nonzero) return AP_REPLY_UNCERTAIN;
+    if (!nonzero) {
+        if (reason) *reason = A9CP_ID_EMPTY;
+        return AP_REPLY_UNCERTAIN;
+    }
     cache_copy(out, bytes, 16);
     return A9CLUT_ST_OK;
 }
@@ -256,7 +266,7 @@ const volatile uint8_t a9clut_expected_cp_id[16] = {0};
 
 __attribute__((retain)) int32_t a9clut_ap_read_cp_build_id(uint8_t out[16]) {
     if (!out) return A9CLUT_ST_BAD_ARG;
-    int32_t rc = request_build_id(power_session(), out);
+    int32_t rc = request_build_id(power_session(), out, NULL);
     return rc == AP_MAILBOX_BUSY ? A9CLUT_ST_BUSY : rc;
 }
 
@@ -291,7 +301,8 @@ static int peer_can_apply(uint32_t session, int user_selection) {
     if (!cp_peer.probed || (user_selection && cp_peer.retry_after_ms &&
                             rpc_millis() >= cp_peer.retry_after_ms)) {
         uint8_t id[16];
-        int32_t rc = request_build_id(session, id);
+        unsigned reason;
+        int32_t rc = request_build_id(session, id, &reason);
         /* A concurrent diagnostic may own the mailbox. No probe was sent. */
         if (rc == AP_MAILBOX_BUSY) return 0;
         /* One late identity check per session after an uncertain startup.
@@ -312,7 +323,7 @@ static int peer_can_apply(uint32_t session, int user_selection) {
         }
         ap_lock();
         observed_peer.session=session;
-        observed_peer.status=A9CP_ID_UNAVAILABLE;
+        observed_peer.status=reason;
         if (rc==A9CLUT_ST_OK) {
             cache_copy(observed_peer.id,id,sizeof(id));
             observed_peer.status=cp_peer.compatible ? A9CP_ID_MATCH : A9CP_ID_OTHER;

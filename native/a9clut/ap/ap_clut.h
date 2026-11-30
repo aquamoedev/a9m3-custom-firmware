@@ -142,7 +142,8 @@ int32_t a9clut_ap_ipc_ping(uint32_t *out_active_marker);
 int32_t a9clut_ap_read_cp_build_id(uint8_t out[16]);
 /* Last identity check by the look worker during this power session.
  * Never sends a request or waits for a writer. Only valid IDs fill out. */
-enum { A9CP_ID_UNKNOWN, A9CP_ID_UNAVAILABLE, A9CP_ID_MATCH, A9CP_ID_OTHER };
+enum { A9CP_ID_UNKNOWN, A9CP_ID_UNAVAILABLE, A9CP_ID_MATCH, A9CP_ID_OTHER,
+       A9CP_ID_NOT_READY, A9CP_ID_REJECTED, A9CP_ID_EMPTY };
 unsigned a9clut_ap_cached_cp_id(uint8_t out[16]);
 extern const volatile uint8_t a9clut_expected_cp_id[16];
 int32_t a9clut_ap_ipc_upload(const p4_json_result *res, const p6_settings *st,

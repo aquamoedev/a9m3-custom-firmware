@@ -373,8 +373,12 @@ static const char *peer_label(char out[129], int saved, int partial, const char 
 #if !defined(A9CLUT_NATIVE_SCALARS) && !defined(A9CLUT_LIBRARY_ONLY)
     uint8_t id[16];
     unsigned state=a9clut_ap_cached_cp_id(id);
-    if (state==A9CP_ID_UNAVAILABLE && partial)
-        return saved ? "Saved. No CP ID" : "Native only. No CP ID";
+    if (partial) {
+        if (state==A9CP_ID_UNAVAILABLE) return saved ? "Saved. No ID reply" : "Native only. No ID reply";
+        if (state==A9CP_ID_NOT_READY) return saved ? "Saved. CP not ready" : "Native only. CP not ready";
+        if (state==A9CP_ID_REJECTED) return saved ? "Saved. ID request rejected" : "Native only. ID request rejected";
+        if (state==A9CP_ID_EMPTY) return saved ? "Saved. Empty CP ID" : "Native only. Empty CP ID";
+    }
     if (state==A9CP_ID_MATCH && partial)
         return saved ? "Saved. CP OK; LUT unconfirmed" : "CP OK; LUT unconfirmed";
     const char *prefix=state==A9CP_ID_OTHER ? (saved ? "Saved. Other CP: " : "Other CP: ") :
