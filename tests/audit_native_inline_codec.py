@@ -216,6 +216,14 @@ def run(folder,tmp,*,tasks=False):
         assert encode(w,epoch,ids[i])==(-1,w)
         assert encode(b,0,ids[i])==(-1,b)
         assert encode(b,epoch,None)==restore(b,epoch,None)==(0,b)
+    from factory_batch_header_inventory import check as header_inventory
+    full_headers,_=header_inventory()
+    rc,w=encode(full_headers,epoch,ids[0]);assert rc==1
+    assert resolve(w)==(1,full_headers,ids[0])
+    assert all(w[i]==full_headers[i] for i in range(len(w)) if i not in OFFSETS)
+    changed=bytearray(w);changed[0x144]^=1
+    assert resolve(changed)==(0xffffffff,changed,b'\xfe'*72)
+    print('PASS codec retains all initialized factory headers/constants; non-color corruption is rejected by whole-batch CRC.')
     fl3=bytearray(tagged[0][0]);fl3[0x1c8]=0x14;fl3=bytes(fl3)
     assert encode(fl3,0,None)==restore(fl3,0,None)==(0,fl3)
     assert encode(fl3,epoch,ids[0])==(-1,fl3)
