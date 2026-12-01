@@ -30,7 +30,7 @@ def decode(blob,ident):
  assert start+length<=len(blob)
  return blob[start:start+length]
 
-def check(blob_path=BLOB_PATH,blob_sha=BLOB_SHA):
+def check(blob_path=BLOB_PATH,blob_sha=BLOB_SHA,*,extra_spans=(),probe=None):
  raw=STOCK.read_bytes();assert hashlib.sha256(raw).hexdigest()==CP_SHA
  blob=blob_path.read_bytes();assert hashlib.sha256(blob).hexdigest()==blob_sha and blob[12:15]==b'BK4'
  ids=struct.unpack_from('<40I',raw,0x13bff00-VA_BASE);values={i:decode(blob,i) for i in ids}
@@ -39,7 +39,7 @@ def check(blob_path=BLOB_PATH,blob_sha=BLOB_SHA):
  def mapping(lo,hi):
   for page in range(lo&~4095,(hi+4095)&~4095,4096):
    if page not in pages:vm.mem_map(page,4096);pages.add(page)
- spans=(*READER_SPANS,*HELPER_SPANS,*EXTRA)
+ spans=(*READER_SPANS,*HELPER_SPANS,*EXTRA,*extra_spans)
  for lo,hi,sha in (*spans,*TABLES):
   data=raw[lo-VA_BASE:hi-VA_BASE];assert hashlib.sha256(data).hexdigest()==sha
   mapping(lo,hi);vm.mem_write(lo,data)
@@ -79,5 +79,7 @@ def check(blob_path=BLOB_PATH,blob_sha=BLOB_SHA):
     assert bytes(vm.mem_read(WORK,12))==b'\xcd'*4+values[ident][:4]+b'\xcd'*4
     assert events==['lock','unlock'] and providers==[ident];count+=1
  print(f'PASS archived {blob_path.name} BK4: all 40 referenced IDs exist with length8; native binder/provider matches independent parser, {count} helper choices produce exact archived halfwords with A5 stack. Semaphore is stubbed; runtime loading/current values and pixels remain unobserved.')
+
+ if probe:probe(vm,call,mapping,ids,values,events,providers)
 
 if __name__=='__main__':check()
