@@ -57,7 +57,7 @@ def environment(p,extra_spans=()):
         for page in sorted(added):m.mem_unmap(page,4096)
 
 
-def check(p,wire,expected,*,source=SRC,length=None,color_trace=False,direct=False):
+def check(p,wire,expected,*,source=SRC,length=None,color_trace=False,direct=False,stack_fill=0):
     length=len(wire) if length is None else length
     if direct:assert expected is not None and bytes(wire)==bytes(expected) and source==SRC and length==2640
     body=MESSAGE if direct else RECEIPT+80
@@ -72,6 +72,8 @@ def check(p,wire,expected,*,source=SRC,length=None,color_trace=False,direct=Fals
     with environment(p,extra):
         m=p.mu;m.mem_write(MESSAGE-12,struct.pack('<II',source,length));m.mem_write(MESSAGE,bytes(wire))
         m.mem_write(RECEIPT,b'\xa5'*2720);m.mem_write(SETTINGS,bytes(0xef4))
+        assert 0<=stack_fill<=255
+        m.mem_write(STACK-4096,bytes([stack_fill])*4096)
         m.mem_write(0x1b03048,bytes(0x100));m.mem_write(0x1bc83b0,bytes(1))
         table_rows={}
         for i in range(0x166):

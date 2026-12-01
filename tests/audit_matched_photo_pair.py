@@ -163,6 +163,8 @@ def run(folder,tmp):
     from receiver_prepared_batch import check as receiver_check,compare_native
     for original,wire in relayed:compare_native(p,wire,original)
     compare_native(p,relayed[0][1],relayed[0][0],color_trace=True)
+    from receiver_415f_differential import run as check_415f
+    check_415f(p,relayed[0][0],epoch,ids[0])
     damaged=bytearray(relayed[0][1]);damaged[-1]^=1
     receiver_check(p,bytes(damaged),None)
     receiver_check(p,relayed[0][1],None,source=0x80020003)
