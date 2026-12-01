@@ -29,15 +29,17 @@ EXTRA=((0xba7e60,0xba7f1a,'327d145e913d87baa6dd3bba0cd6e41dd5ad01e5ec96b4cb4eaa8
 SPANS=(*ACTION_SPANS,*COMPARE_SPANS,*LOCK_SPANS,*EXTRA)
 
 
-def check(changed_state=None,*,pool_pressure=False):
+def check(changed_state=None,*,pool_pressure=False,send_result=None):
  assert changed_state in (None,1,2)
- if pool_pressure:assert changed_state==1
+ if pool_pressure:assert changed_state==1 and send_result is None
+ if send_result is not None:assert changed_state==1 and send_result in (0,0xfffffffb)
+ transport=pool_pressure or send_result is not None
  raw=STOCK.read_bytes();assert hashlib.sha256(raw).hexdigest()==CP_SHA
  vm=Uc(UC_ARCH_ARM,UC_MODE_ARM);vm.ctl_set_cpu_model(a.UC_CPU_ARM_CORTEX_A15);pages=set()
  def mapping(lo,hi):
   for page in range(lo&~4095,(hi+4095)&~4095,4096):
    if page not in pages:vm.mem_map(page,4096);pages.add(page)
- for lo,hi,sha in (*SPANS,TABLE,*(PRESSURE_SPANS if pool_pressure else ())):
+ for lo,hi,sha in (*SPANS,TABLE,*(PRESSURE_SPANS if transport else ()),*((MESSAGE_SPANS[6],) if send_result is not None else ())):
   data=raw[lo-VA_BASE:hi-VA_BASE];assert hashlib.sha256(data).hexdigest()==sha
   mapping(lo,hi);vm.mem_write(lo,data)
  for lo,n in ((RAM,65536),(CORE_TABLE,16),(MAX_ID,4),(NODE,20),(SPIN,4),(STATE,16),(SNAP,48),(CACHE,32),
@@ -46,6 +48,8 @@ def check(changed_state=None,*,pool_pressure=False):
  if pool_pressure:
   for lo,hi in POOL_CODE:mapping(lo,hi);vm.mem_write(lo,raw[lo-VA_BASE:hi-VA_BASE])
   for pc in (WAIT,0xc863b8,0x6487e0,0x64a0e4,0xbdf3e2,0xbba6e2,0x5b9c3c,0xc861fa,0xc86256,0x1bd4be5,0x1b1d6b4):mapping(pc,pc+4)
+ if send_result is not None:
+  for pc in (0x56906c,0x5bacd0,0x5bb498):mapping(pc,pc+4)
  def word(addr,value):vm.mem_write(addr,struct.pack('<I',value))
  def get(addr):return struct.unpack('<I',vm.mem_read(addr,4))[0]
  settings=RAM+0x1000
@@ -64,13 +68,27 @@ def check(changed_state=None,*,pool_pressure=False):
    b=bytearray(0xef4)
    for off,value in ((0x148,mode),(0xf4,0),(0xf8,0),(0x1d8,0x42)):struct.pack_into('<I',b,off,value)
    b[0x2c8]=0;vm.mem_write(settings,bytes(b));vm.mem_write(STACK-4096,b'\xa5'*4096)
-   events=[];attempts=[];policies=[]
+   events=[];attempts=[];policies=[];sent=[];freed=[]
+   output=RAM+0x6000
+   if send_result is not None:vm.mem_write(output-12,b'\xa5'*28)
    if pool_pressure:
     vm.mem_write(QUEUE,bytes(0x100));vm.mem_write(POOL,bytes(0x100))
     word(QUEUE+0x18,POOL);word(POOL+0x10,0x1000)
    expected=struct.pack('<4I',mode,0,0,0x42)+bytes([0,0xcd,0xcd,0xcd])+struct.pack('<I',scalar)
    def trace(m,pc,n,_):
     rd=m.reg_read;wr=m.reg_write
+    if send_result is not None:
+     if pc==0x56906c:
+      assert (rd(REG[0]),rd(REG[2]))==(0x90040193,16)
+      word(rd(REG[1]),output);wr(REG[0],0);events.append('allocated')
+      wr(a.UC_ARM_REG_PC,rd(a.UC_ARM_REG_LR));return
+     if pc==0x5bacd0:
+      assert (rd(REG[0]),rd(REG[1]))==(0x90040193,output)
+      assert get(output-12)==0x90030001 and get(NODE+12)==THREAD
+      sent.append(bytes(m.mem_read(output,16)));events.append('send-return')
+      wr(REG[0],send_result);wr(a.UC_ARM_REG_PC,rd(a.UC_ARM_REG_LR));return
+     if pc==0x5bb498:
+      freed.append((rd(REG[0]),rd(REG[1])));raise AssertionError('unexpected outgoing free')
     if pool_pressure:
      if pc==ALLOC:
       assert (rd(REG[0]),rd(REG[2]))==(0x90040193,16);policies.append(rd(REG[3]));return
@@ -94,14 +112,14 @@ def check(changed_state=None,*,pool_pressure=False):
     if pc==0xb7ae98:
      assert changed_state==1 and rd(REG[0])==0x2000000 and get(CACHE)==2
      events.append('outbound')
-     if not pool_pressure:m.emu_stop()
+     if not transport:m.emu_stop()
      return
     if pc==UNLOCK:
      assert rd(REG[0])==19 and bytes(m.mem_read(OLD,24))==(expected if changed_state is None else old_before)
      assert get(CACHE+8)==(mode if changed_state is None else 0xdeadbeef);events.append('unlock')
      if clear_request:word(CORE+12,0) # explicit external scheduling-state fixture
     if pc==0x64bfcc:events.append('scheduler');m.emu_stop();return
-    assert any(lo<=pc and pc+n<=hi for lo,hi,_ in SPANS) or (pool_pressure and any(lo<=pc and pc+n<=hi for lo,hi in (*POOL_CODE,*((x,y) for x,y,_ in PRESSURE_SPANS)))),hex(pc)
+    assert any(lo<=pc and pc+n<=hi for lo,hi,_ in SPANS) or (transport and any(lo<=pc and pc+n<=hi for lo,hi in (*POOL_CODE,*((x,y) for x,y,_ in (*PRESSURE_SPANS,MESSAGE_SPANS[6]))))),hex(pc)
    hook=vm.hook_add(UC_HOOK_CODE,trace)
    vm.reg_write(a.UC_ARM_REG_CPSR,0x13);vm.reg_write(REG[0],settings);vm.reg_write(a.UC_ARM_REG_SP,STACK);vm.reg_write(a.UC_ARM_REG_LR,END|1)
    try:vm.emu_start(0xba7527,END,count=5000)
@@ -110,7 +128,7 @@ def check(changed_state=None,*,pool_pressure=False):
    assert bytes(vm.mem_read(OLD,24))==(expected if changed_state is None else old_before)
    assert get(STATE+4)==2 and get(CACHE)==(0 if changed_state is None else 2)
    assert get(CACHE+8)==(mode if changed_state is None else 0xdeadbeef)
-   if changed_state==1:
+   if changed_state==1 and send_result is None:
     assert events==['diagnostic-before','lock','compare','outbound']+(['pool-wait'] if pool_pressure else [])
     if pool_pressure:assert policies==[0,1] and attempts==[0,0,1]
     assert get(NODE+12)==THREAD and get(THREAD+0x54)==NODE and get(SPIN)==0
@@ -118,15 +136,21 @@ def check(changed_state=None,*,pool_pressure=False):
     continue
    assert get(NODE+12)==0 and get(THREAD+0x54)==PREVIOUS and get(SPIN)==0
    assert bytes(vm.mem_read(settings,0xef4))==b
+   prefix=['diagnostic-before','lock','compare']
+   if send_result is not None:
+    assert sent==[struct.pack('<BBHII',5,0xa5,0x403d,0,0x2000000)+bytes([1,0xa5,0xa5,0xa5])]
+    assert not freed
+    prefix+=['outbound','allocated','send-return']
    if clear_request:
-    assert events==['diagnostic-before','lock','compare','unlock','diagnostic-after']
+    assert events==prefix+['unlock','diagnostic-after']
     assert vm.reg_read(a.UC_ARM_REG_PC)==END and vm.reg_read(a.UC_ARM_REG_SP)==STACK and vm.reg_read(REG[0])==1
     assert vm.reg_read(a.UC_ARM_REG_CPSR)&0x80==0
    else:
-    assert events==['diagnostic-before','lock','compare','unlock','scheduler']
+    assert events==prefix+['unlock','scheduler']
     assert vm.reg_read(a.UC_ARM_REG_PC)==0x64bfcc
- print('PASS 8 shared-action probes; changed_state=',changed_state,'pool_pressure=',pool_pressure,': pool wait retains native lock ownership and old record; otherwise prior no-change/state controls pass. Scheduler and delivery remain unexecuted.')
+ print('PASS 8 shared-action probes; changed_state=',changed_state,'pool_pressure=',pool_pressure,'injected_send_result=',send_result,': state/old-record/lock checks passed; injected send errors do not roll back state or invoke wrapper free. Scheduler and actual delivery remain unexecuted.')
 
 if __name__=='__main__':
  for state in (None,2,1):check(state)
  check(1,pool_pressure=True)
+ for rc in (0,0xfffffffb):check(1,send_result=rc)
