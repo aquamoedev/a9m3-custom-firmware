@@ -1,5 +1,7 @@
 """Source-linked AP owns the workspace. Native sender bytes come from a release.
-No patched call-site or device image; exact CP ID is paired in this temporary ELF.
+One BL is temporarily replaced in VM memory only; no device image is emitted.
+Exact CP ID is paired in this temporary ELF; original six sender args and X19
+settings provenance are tested with poisoned X6/X7.
 """
 import argparse
 from pathlib import Path
@@ -9,7 +11,7 @@ from elftools.elf.elffile import ELFFile
 from audit_inline_send_owner import Host
 from audit_id_factory_sender import install_sender,ENTRY
 from test_evf_selected_gamma import Scenario,component_modules,ap
-from still_send_scope import OrdinarySend,X,SP
+from still_send_scope import OrdinarySend,X,SP,SEND
 from factory_still_color_space import encode_record,RECORD_OFFSET
 from test_still_identity import DEFAULTS,SEQ
 from audit_native_inline_codec import attach
@@ -43,24 +45,37 @@ def run(folder,tmp):
                 # RPC uses the established APWithCP transport; the native
                 # sender installed below is scoped to 2640-byte batch probes.
                 entry_bytes=bytes(h.mu.mem_read(h.bias+ENTRY,4))
-                h.mu.mem_write(h.bias+ENTRY,bytes.fromhex('c0035fd6'))
+                h.mu.mem_write(h.bias+ENTRY,bytes.fromhex('c0035fd6'));h.mu.ctl_remove_cache(h.bias+ENTRY,h.bias+ENTRY+4)
                 try:assert h.request(ap.REQ_PREVIEW,0)==0
-                finally:h.mu.mem_write(h.bias+ENTRY,entry_bytes)
+                finally:
+                    h.mu.mem_write(h.bias+ENTRY,entry_bytes);h.mu.ctl_remove_cache(h.bias+ENTRY,h.bias+ENTRY+4)
         h.native_entries=[];packets.clear();events.clear()
         original=h.scratch+0x23000
         def send():
             settings=h.scratch+0x18000;raw=bytes(h.mu.mem_read(settings,0xd88))
             b=bytearray(sender.encode(raw));b[RECORD_OFFSET:RECORD_OFFSET+12]=encode_record(raw)
-            h.mu.mem_write(original,bytes(b));h.mu.reg_write(X[5],0);h.mu.reg_write(X[6],settings)
-            h.mu.reg_write(X[7],0xdeadbeef) # ignored; no workspace pointer argument
+            h.mu.mem_write(original,bytes(b));h.mu.reg_write(X[5],0);h.mu.reg_write(X[6],0xdead0006)
+            h.mu.reg_write(X[7],0xdead0007) # poisoned unused arguments
+            h.mu.reg_write(X[19],settings);h.mu.reg_write(X[20],original)
+            for i in range(21,30):h.mu.reg_write(X[i],0xabc00000+i)
+            expected_saved=[h.mu.reg_read(X[i]) for i in range(19,30)]
+            before_sp=h.stack_top-0x400
             h.inline_running=True
+            # Patch only this VM's single BL for the duration of the probe.
+            # Execute the caller branch, not a direct test call to the gate.
+            callsite=h.bias+SEND;saved_branch=bytes(h.mu.mem_read(callsite,4))
+            target=h.bias+h.syms['a9photo_still_send_gate']
+            h.mu.mem_write(callsite,struct.pack('<I',0x94000000|(((target-callsite)//4)&0x3ffffff)))
+            h.mu.ctl_remove_cache(callsite,callsite+4)
+            for r,v in zip(X[:5],(0x90030001,original,2640,0,0)):h.mu.reg_write(r,v)
+            h.mu.reg_write(SP,before_sp)
             try:
-                if epoch!=44:h.call('a9photo_send_owned',0x90030001,original,2640,0,0)
+                if epoch!=44:h.mu.emu_start(callsite,callsite+4,count=200000)
                 else:
                     hook=h.mu.hook_add(ap.uc.UC_HOOK_CODE,lambda m,*_:m.emu_stop(),begin=h.bias+ENTRY,end=h.bias+ENTRY)
                     for r,v in zip(X[:5],(0x90030001,original,2640,0,0)):h.mu.reg_write(r,v)
-                    h.mu.reg_write(SP,h.stack_top-0x400);h.mu.reg_write(X[30],h.ret_sentinel)
-                    try:h.mu.emu_start(h.bias+h.syms['a9photo_send_owned'],h.ret_sentinel,count=200000)
+                    h.mu.reg_write(SP,before_sp)
+                    try:h.mu.emu_start(callsite,callsite+4,count=200000)
                     finally:h.mu.hook_del(hook)
                     assert h.mu.reg_read(ap.A64.UC_ARM64_REG_PC)==h.bias+ENTRY
                     saved=h.mu.context_save();buf=bytes(h.mu.mem_read(work+4,2644))
@@ -74,11 +89,14 @@ def run(folder,tmp):
                     assert bytes(h.mu.mem_read(work+4,2644))==buf
                     assert (len(h.rpc_log),len(h.registered_jobs),h.internal_fs)==before
                     h.native_entries.clear() # resume re-observes entry; no instruction was executed there
-                    h.mu.emu_start(h.bias+ENTRY,h.ret_sentinel,count=200000)
-                    assert h.mu.reg_read(ap.A64.UC_ARM64_REG_PC)==h.ret_sentinel
+                    h.mu.emu_start(h.bias+ENTRY,callsite+4,count=200000)
+                    assert h.mu.reg_read(ap.A64.UC_ARM64_REG_PC)==callsite+4
                     assert bytes(h.mu.mem_read(work,8))==struct.pack('<II',3,44)
-            finally:h.inline_running=False
-            assert bytes(h.mu.mem_read(original,len(b)))==b and len(packets)==1
+            finally:
+                h.inline_running=False;h.mu.mem_write(callsite,saved_branch);h.mu.ctl_remove_cache(callsite,callsite+4)
+            assert h.mu.reg_read(ap.A64.UC_ARM64_REG_PC)==callsite+4
+            assert h.mu.reg_read(SP)==before_sp and [h.mu.reg_read(X[i]) for i in range(19,30)]==expected_saved
+            assert bytes(h.mu.mem_read(original,len(b)))==b and len(packets)==1,(epoch,want,h.native_entries,len(packets),events)
             assert h.native_entries==[work+8 if want else original]
             assert events==['alloc','source','copy','lock','send','unlock']
             if want:assert restore(packets[0],epoch,identity)==(1,bytes(b))
@@ -89,7 +107,7 @@ def run(folder,tmp):
     assert not h.call('a9photo_send_owned_open',46)
     h.call('a9photo_send_owned_retire');assert not h.call('a9photo_send_owned_open',43)
     assert not any(lo<=0x37000000<=hi for lo,hi,_ in h.mu.mem_regions())
-    print('PASS AP static workspace: real quiesce retires idle/busy work without RPC/storage/jobs; resume does not reopen; late send drains; new epoch required. No detached AP encoder module.')
+    print('PASS VM-only BL -> X19 bridge -> owned workspace -> one factory send: X19-X29/SP and caller return preserved; poisoned X6/X7 ignored. Quiesce retires idle/busy work, late send drains. No detached AP encoder module.')
 
 if __name__=='__main__':
     p=argparse.ArgumentParser(description=__doc__);p.add_argument('components',type=Path)

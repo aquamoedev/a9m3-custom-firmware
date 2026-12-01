@@ -37,6 +37,7 @@ def install_sender(folder,h,size,on_send,*,received_headers=True):
         ef,lib=ELFFile(f),ELFFile(g)
         for va,n,sha in [(ENTRY,0x3325b74-ENTRY,None),(0x338fe60,0x90,'0a81c83405b75b967aa28f46ce00f8d1ab5eb80d956e0ec1353305392d04716a')]:
             buf=file_bytes(f,ef,va,n); mapped(BIAS+va);m.mem_write(BIAS+va,buf)
+            m.ctl_remove_cache(BIAS+va,BIAS+va+n) # may replace an already executed RET stub
             if sha:assert hashlib.sha256(buf).hexdigest()==sha
         assert hashlib.sha256(file_bytes(f,ef,0x3325a48,60)).hexdigest()=='92443c6e37aff58ac1d00c6caa8c78554066d44e8882ee97cfd60bb236d29672'
         # Source-only: use the actual OSAL exported function, at its PLT boundary.

@@ -71,7 +71,7 @@ def build_ap_m3_elf(tmpdir: Path, *, library_only=False, native_scalars=False, c
         if library_only or native_scalars:
             lines = [s for s in lines if not s.strip().startswith('a9clut_ap_ipc_')]
         if inline_research:
-            lines.insert(0,'EXTERN(a9photo_send_owned a9photo_send_owned_open a9photo_send_owned_retire)')
+            lines.insert(0,'EXTERN(a9photo_send_owned a9photo_send_owned_open a9photo_send_owned_retire a9photo_still_send_gate)')
         layout = out_elf.with_suffix('.ld')
         layout.write_text('\n'.join([*(f'{name} = {addr:#x};' for name, addr in chain_stubs),
                                     *lines, '']), encoding='utf-8')

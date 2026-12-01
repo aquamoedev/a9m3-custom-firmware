@@ -230,6 +230,18 @@ a9clut_live_scalar_\index:
     LIVE_SCALAR 6
     LIVE_SCALAR 7
 
+#ifdef A9PHOTO_INLINE_RESEARCH
+    /* Uninstalled replacement for the BL target at the ordinary batch send.
+     * X19 belongs to the packer and carries settings; X6/X7 are not inputs.
+     * Tail-call preserves the packer's LR and its six original arguments. */
+    .global a9photo_still_send_gate
+    .type a9photo_still_send_gate, %function
+a9photo_still_send_gate:
+    mov     x6, x19
+    b       a9photo_send_owned
+    .size a9photo_still_send_gate, .-a9photo_still_send_gate
+#endif
+
     .global a9clut_still_batch_send
     .type a9clut_still_batch_send, %function
 a9clut_still_batch_send:
