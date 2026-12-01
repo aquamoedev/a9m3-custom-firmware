@@ -23,7 +23,7 @@ def attach(h,tmp,thumb,*,directory=False,projector=False):
     binding=''.join(f'{s} = {h.syms[s]:#x};\n' for s in ('a9clut_cp_read_selection','g_a9clut_cp','a9clut_cp_bank_endpoint')) if directory else ''
     if projector:
         assert not thumb
-        exports.extend(('a9photo_project_inline','a9photo_send_inline','a9photo_send_workspace_call'))
+        exports.extend(('a9photo_project_inline','a9photo_send_inline','a9photo_send_workspace_call','a9photo_send_workspace_open','a9photo_send_workspace_retire'))
         binding+=f'clut_exec_infra_cmd = {h.bias+h.syms["clut_exec_infra_cmd"]:#x};\n'
         binding+=f'a9clut_apply_still_send = {h.bias+h.syms["a9clut_apply_still_send"]:#x};\n'
     layout.write_text(binding+f'EXTERN({name} {" ".join(exports)})\nENTRY({name})\nSECTIONS {{ .text {addr:#x} : {{ *(.text*) *(.rodata*) }} /DISCARD/ : {{ *(.ARM.exidx*) *(.ARM.extab*) }} }}',encoding='ascii')

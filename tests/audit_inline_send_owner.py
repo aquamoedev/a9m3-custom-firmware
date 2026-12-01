@@ -42,12 +42,18 @@ def run(folder,tmp,*,workspace=False):
     h.syms['__inline_send']=h.syms['a9photo_send_workspace_call' if workspace else 'a9photo_send_inline']-h.bias
     packets=[];events=install_sender(folder,h,2640,lambda raw,src:packets.append((raw,src)))
     cases=[(43,True,0,0,True,0),(0,True,0,0,False,0),(43,True,11,11,False,0),(43,False,0,0,False,0)]
-    if workspace:cases.append((43,True,0,0,False,1))
+    if workspace:cases.extend((43,True,0,0,False,state) for state in (2,3,4))
+    for suffix in ('open','retire'):h.syms['__ws_'+suffix]=h.syms['a9photo_send_workspace_'+suffix]-h.bias
     for epoch,ordinary,selector,base,want_tag,busy in cases:
         h.mu.mem_write(ws-4,b'\xa5'*4+struct.pack('<II',busy,epoch)+b'\xcd'*2640+b'\xa5'*4)
+        if workspace and not busy:
+            h.mu.mem_write(ws,bytes(8))
+            assert h.call('__ws_open',ws,epoch)==int(epoch!=0)
+        state_at_end=busy if busy else int(epoch!=0)
         h.native_entries=[];packets.clear();events.clear()
         original=h.scratch+0x23000
         def send():
+            nonlocal state_at_end
             settings=h.scratch+0x18000;raw=bytes(h.mu.mem_read(settings,0xd88))
             batch=bytearray(sender.encode(raw));batch[RECORD_OFFSET:RECORD_OFFSET+12]=encode_record(raw)
             h.mu.mem_write(original,bytes(batch));h.inline_running=True
@@ -73,7 +79,7 @@ def run(folder,tmp,*,workspace=False):
                     h.mu.emu_start(h.bias+h.syms['__inline_send'],h.ret_sentinel,count=200000)
                     assert h.mu.reg_read(ap.A64.UC_ARM64_REG_PC)==h.bias+ENTRY
                     h.mu.hook_del(rh);rh=None
-                    assert bytes(h.mu.mem_read(ws,4))==struct.pack('<I',1)
+                    assert bytes(h.mu.mem_read(ws,4))==struct.pack('<I',2)
                     saved=h.mu.context_save();saved_raw=h.raw;saved_ptr=h.req_ptr
                     contents=bytes(h.mu.mem_read(ws,2648));inner=original+0x1000
                     h.mu.mem_write(inner,bytes(batch));h.stack_top-=0x10000;nested[0]=True
@@ -82,6 +88,14 @@ def run(folder,tmp,*,workspace=False):
                     finally:h.stack_top+=0x10000;h.mu.context_restore(saved);nested[0]=False
                     assert h.native_entries==[saved_ptr,inner] and packets==[(bytes(batch),0x80020002)]
                     assert events==['alloc','source','copy','lock','send','unlock'] and bytes(h.mu.mem_read(ws,2648))==contents
+                    h.stack_top-=0x10000;nested[0]=True
+                    try:
+                        h.call('__ws_retire',ws)
+                        assert bytes(h.mu.mem_read(ws,4))==struct.pack('<I',4)
+                        assert not h.call('__ws_open',ws,epoch+1)
+                        assert bytes(h.mu.mem_read(ws+4,2644))==contents[4:]
+                    finally:h.stack_top+=0x10000;h.mu.context_restore(saved);nested[0]=False
+                    state_at_end=3
                     h.req_ptr=saved_ptr;h.raw=saved_raw;h.native_entries.clear();packets.clear();events.clear()
                     h.mu.emu_start(h.bias+ENTRY,h.ret_sentinel,count=200000)
                     assert h.mu.reg_read(ap.A64.UC_ARM64_REG_PC)==h.ret_sentinel
@@ -93,7 +107,7 @@ def run(folder,tmp,*,workspace=False):
             assert depth%16==0
             if workspace:
                 assert depth<1536
-                assert bytes(h.mu.mem_read(ws,8))==struct.pack('<II',busy,epoch)
+                assert bytes(h.mu.mem_read(ws,8))==struct.pack('<II',state_at_end,epoch)
                 assert bytes(h.mu.mem_read(ws-4,4))==bytes(h.mu.mem_read(ws+2648,4))==b'\xa5'*4
                 if busy:assert bytes(h.mu.mem_read(ws+8,2640))==b'\xcd'*2640
             else:assert (depth<512) if not epoch else (depth>2644)
@@ -109,9 +123,15 @@ def run(folder,tmp,*,workspace=False):
                 assert restore(packets[0][0],epoch,identity)==(1,bytes(batch))
             else:assert packets[0][0]==batch
             assert events==['alloc','source','copy','lock','send','unlock']
+            if workspace and want_tag:
+                for old_epoch in (0,epoch-1,epoch):assert not h.call('__ws_open',ws,old_epoch)
+                assert h.call('__ws_open',ws,epoch+1)==1
+                assert not h.call('__ws_open',ws,epoch+2) # must explicitly retire first
+                h.call('__ws_retire',ws);h.call('__ws_retire',ws)
+                assert bytes(h.mu.mem_read(ws,8))==struct.pack('<II',3,epoch+1)
         sender.run(DEFAULTS,sequence=SEQ,native_values=DEFAULTS,ordinary=ordinary,selector=selector,base=base,
                    during=send,apply=ordinary and selector==0,receive=False)
-    print('PASS synchronous AP adapter:', 'workspace busy/reentrant fallback preserved the outer packet;' if workspace else 'stack copy isolated;', 'one factory send per invocation; native fallbacks keep original pointer; original bytes and SP preserved.')
+    print('PASS synchronous AP adapter:', 'workspace busy/reentrant fallback and retire/drain/reopen preserved the outer packet;' if workspace else 'stack copy isolated;', 'one factory send per invocation; native fallbacks keep original pointer; original bytes and SP preserved.')
 
 if __name__=='__main__':
     p=argparse.ArgumentParser(description=__doc__);p.add_argument('components',type=Path);p.add_argument('--workspace',action='store_true')

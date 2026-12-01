@@ -17,14 +17,18 @@ int a9photo_project_inline(uint32_t,const uint8_t *,size_t,uint32_t,void *,size_
  * Native allocation/locking may block. Do not retry on uncertain delivery. */
 void a9photo_send_inline(uint32_t,const uint8_t *,size_t,uint32_t,void *,size_t,
                        const uint8_t *,uint32_t);
-/* Workspace initialized before publication; epoch is immutable while callers
- * can access it. Caller owns storage and must quiesce all callers before
- * changing epoch or freeing it. Busy requests fall through without waiting. */
+/* Zero-init before publication. open/retire are serialized lifecycle calls;
+ * retire may overlap send, open requires the previous owning send returned.
+ * External callers must still be quiesced before freeing storage. Epochs must
+ * be negotiated and cold-boot unique; retained high-water alone is insufficient.
+ * Busy/retired requests fall through without waiting. */
 typedef struct {
-    uint32_t busy;
+    uint32_t state; /* 0 uninitialized; 1 open; 2 busy; 3 retired; 4 draining */
     a9photo_inline_output output;
 } a9photo_send_workspace;
 _Static_assert(sizeof(a9photo_send_workspace)==2648,"bounded send workspace");
+int a9photo_send_workspace_open(a9photo_send_workspace *,uint32_t);
+void a9photo_send_workspace_retire(a9photo_send_workspace *);
 void a9photo_send_workspace_call(uint32_t,const uint8_t *,size_t,uint32_t,void *,size_t,
                                  const uint8_t *,a9photo_send_workspace *);
 #endif
