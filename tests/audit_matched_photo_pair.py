@@ -162,6 +162,7 @@ def run(folder,tmp):
         assert result.batch_count==1 and result.writes[0].value==original[0x1c8]
     from receiver_prepared_batch import check as receiver_check
     for original,wire in relayed:receiver_check(p,wire,original)
+    receiver_check(p,relayed[0][1],relayed[0][0],color_trace=True)
     damaged=bytearray(relayed[0][1]);damaged[-1]^=1
     receiver_check(p,bytes(damaged),None)
     receiver_check(p,relayed[0][1],None,source=0x80020003)
