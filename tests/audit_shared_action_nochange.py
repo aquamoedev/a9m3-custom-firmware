@@ -1,0 +1,85 @@
+"""Join original acquire, derived compare, snapshot update and no-waiter release.
+Single-core objects/feature flags are seeded. Diagnostics are stubs. In one
+control an external fixture clears the reschedule request before release; the
+other stops at the actual scheduler entry. No claimed device scheduling.
+"""
+import hashlib
+import struct
+from unicorn import Uc,UC_ARCH_ARM,UC_MODE_ARM,UC_HOOK_CODE
+from unicorn import arm_const as a
+from factory_still_job_buffers import STOCK,CP_SHA,VA_BASE
+from audit_settings_lock_release import SPANS as LOCK_SPANS,UNLOCK
+from audit_settings_lock_acquire import CORE_TABLE,MAX_ID,CORE,THREAD,ATTR,PREVIOUS,NODE,SPIN,END
+from audit_settings_change_compare import SPANS as COMPARE_SPANS,TABLE,SNAP,OLD,CACHE
+from audit_shared_settings_action import SPANS as ACTION_SPANS,STATE,RAM,STACK,REG,LOCK
+
+EXTRA=((0xba7e60,0xba7f1a,'327d145e913d87baa6dd3bba0cd6e41dd5ad01e5ec96b4cb4eaa89246468437d'),
+ (0xba7fec,0xba8008,'bcaee72427e8cc217c8193f525270992a5fe3eafdbb4b2ece0954386660a524f'),
+ (0xba7e40,0xba7e60,'e34c67d49f88ca8623e83277a5f1f4157fee65f20e7a723bf5e7e650ca55c5f3'),
+ (0xba82d0,0xba8302,'0f57ab0ad87727116756d3fb5cc174a1cf0eaeaefebe34a6d8030c66d94354f4'))
+SPANS=(*ACTION_SPANS,*COMPARE_SPANS,*LOCK_SPANS,*EXTRA)
+
+
+def check():
+ raw=STOCK.read_bytes();assert hashlib.sha256(raw).hexdigest()==CP_SHA
+ vm=Uc(UC_ARCH_ARM,UC_MODE_ARM);vm.ctl_set_cpu_model(a.UC_CPU_ARM_CORTEX_A15);pages=set()
+ def mapping(lo,hi):
+  for page in range(lo&~4095,(hi+4095)&~4095,4096):
+   if page not in pages:vm.mem_map(page,4096);pages.add(page)
+ for lo,hi,sha in (*SPANS,TABLE):
+  data=raw[lo-VA_BASE:hi-VA_BASE];assert hashlib.sha256(data).hexdigest()==sha
+  mapping(lo,hi);vm.mem_write(lo,data)
+ for lo,n in ((RAM,65536),(CORE_TABLE,16),(MAX_ID,4),(NODE,20),(SPIN,4),(STATE,16),(SNAP,48),(CACHE,32),
+              (0x1b03000,4096),(0x1b02d00,4096),(0x1b7441c,4096),(0x1bd441c,4),(0xbdd000,4096),(0x64bfcc,4)):
+  mapping(lo,lo+n)
+ def word(addr,value):vm.mem_write(addr,struct.pack('<I',value))
+ def get(addr):return struct.unpack('<I',vm.mem_read(addr,4))[0]
+ settings=RAM+0x1000
+ for mode,scalar,first,second in ((3,1,1,1),(8,4,1,6),(9,3,1,5),(27,4,1,7)):
+  for clear_request in (False,True):
+   vm.mem_write(CORE,bytes(0x500));vm.mem_write(CORE_TABLE,struct.pack('<4I',*([CORE]*4)))
+   word(MAX_ID,19);word(CORE,THREAD);word(CORE+4,THREAD);word(CORE+12,1)
+   word(THREAD+0x54,PREVIOUS);word(ATTR,0);word(SPIN,0)
+   vm.mem_write(NODE,bytes(20));word(NODE,NODE);word(NODE+4,NODE);word(NODE+8,ATTR)
+   vm.mem_write(STATE,bytes(16));word(STATE+4,1)
+   vm.mem_write(CACHE,bytes(32));word(CACHE+12,first);word(CACHE+20,second)
+   vm.mem_write(SNAP,b'\xcd'*24);vm.mem_write(OLD,b'\xa5'*24);word(OLD+20,scalar)
+   b=bytearray(0xef4)
+   for off,value in ((0x148,mode),(0xf4,0),(0xf8,0),(0x1d8,0x42)):struct.pack_into('<I',b,off,value)
+   b[0x2c8]=0;vm.mem_write(settings,bytes(b));vm.mem_write(STACK-4096,b'\xa5'*4096)
+   events=[]
+   expected=struct.pack('<4I',mode,0,0,0x42)+bytes([0,0xcd,0xcd,0xcd])+struct.pack('<I',scalar)
+   def trace(m,pc,n,_):
+    rd=m.reg_read;wr=m.reg_write
+    if pc in (0xbddfc4,0xbddf74):
+     events.append('diagnostic-before' if pc==0xbddfc4 else 'diagnostic-after')
+     if pc==0xbddf74:assert tuple(rd(r) for r in REG[:3])==(4,0x6012,0)
+     wr(REG[0],0);wr(a.UC_ARM_REG_PC,rd(a.UC_ARM_REG_LR));return
+    if pc==LOCK:events.append('lock')
+    if pc==0xba8008:
+     assert get(NODE+12)==THREAD and get(THREAD+0x54)==NODE and get(SPIN)==0
+     events.append('compare')
+    if pc==UNLOCK:
+     assert rd(REG[0])==19 and bytes(m.mem_read(OLD,24))==expected
+     assert get(CACHE+8)==mode;events.append('unlock')
+     if clear_request:word(CORE+12,0) # explicit external scheduling-state fixture
+    if pc==0x64bfcc:events.append('scheduler');m.emu_stop();return
+    assert any(lo<=pc and pc+n<=hi for lo,hi,_ in SPANS),hex(pc)
+   hook=vm.hook_add(UC_HOOK_CODE,trace)
+   vm.reg_write(a.UC_ARM_REG_CPSR,0x13);vm.reg_write(REG[0],settings);vm.reg_write(a.UC_ARM_REG_SP,STACK);vm.reg_write(a.UC_ARM_REG_LR,END|1)
+   try:vm.emu_start(0xba7527,END,count=5000)
+   finally:vm.hook_del(hook)
+   assert bytes(vm.mem_read(SNAP,24))==bytes(vm.mem_read(OLD,24))==expected
+   assert get(STATE+4)==2 and get(CACHE)==0 and get(CACHE+8)==mode
+   assert get(NODE+12)==0 and get(THREAD+0x54)==PREVIOUS and get(SPIN)==0
+   assert bytes(vm.mem_read(settings,0xef4))==b
+   if clear_request:
+    assert events==['diagnostic-before','lock','compare','unlock','diagnostic-after']
+    assert vm.reg_read(a.UC_ARM_REG_PC)==END and vm.reg_read(a.UC_ARM_REG_SP)==STACK and vm.reg_read(REG[0])==1
+    assert vm.reg_read(a.UC_ARM_REG_CPSR)&0x80==0
+   else:
+    assert events==['diagnostic-before','lock','compare','unlock','scheduler']
+    assert vm.reg_read(a.UC_ARM_REG_PC)==0x64bfcc
+ print('PASS 8 shared no-change chains: actual acquire/derived compare/old snapshot copy/native release. Default reschedule stops at scheduler after unlink; explicit request-clear control returns 1 with balanced SP/IRQ. No changed-state async path or camera claim.')
+
+if __name__=='__main__':check()
