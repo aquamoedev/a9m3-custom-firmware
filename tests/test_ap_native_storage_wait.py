@@ -139,7 +139,7 @@ def refused_metadata(args, saved):
     h = Faults(args, saved)
     h.clock_error = True
     assert h.route() == 0x616 and not h.registered_jobs
-    assert h.rows() == ['(Unavailable)'] * 6
+    assert h.rows() == ['(Unavailable)'] * 16
     h.clock_error = False
     h.choose(0, SLOTS)  # explicit OK retries; paint doesn't enqueue jobs
     assert len(h.registered_jobs) == 1 and not h.file_calls and not h.sd_calls

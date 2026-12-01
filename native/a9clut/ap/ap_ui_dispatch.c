@@ -2,6 +2,7 @@
 #include "p6_blend.h"
 
 extern void *memset(void *dst, int c, size_t n);
+extern void *memcpy(void *dst, const void *src, size_t n);
 
 /* ============================================================================
  * Sony A9M3 (4.00) AP Creative Look 0xC6/0xC7 UI & Shared scr7246 Coordinator
@@ -19,6 +20,8 @@ extern void *memset(void *dst, int c, size_t n);
 
 static a9clut_ui_state g_a9clut_ui;
 static p4l_snapshot    g_ui_snap_buf; /* off-stack (5.7 KiB) */
+static p6_settings detail_entry_settings;
+static void ui_summary(uint8_t *view,unsigned index,const a9clut_ui_state *ui);
 #if !defined(A9CLUT_NATIVE_SCALARS) && !defined(A9CLUT_LIBRARY_ONLY)
 /* UI thread only. Retain a receipt, never the controller or borrowed msg. */
 static uint32_t exited_save, exited_slot, reopened_save;
@@ -105,6 +108,7 @@ static void fmt_slot_label(char out[129], uint32_t slot, const char *name) {
     out[i + n] = '\0';
 }
 
+#ifdef A9CLUT_NATIVE_SCALARS
 static void fmt_signed_int(char out[16], int32_t v) {
     uint32_t pos = 0u;
     uint32_t u;
@@ -117,6 +121,7 @@ static void fmt_signed_int(char out[16], int32_t v) {
     out[pos] = '\0';
 }
 
+#endif
 static void fmt_strength_pct(char out[16], uint32_t pct) {
     uint32_t pos = 0u;
     if (pct >= 100u) { out[pos++] = '1'; out[pos++] = '0'; out[pos++] = '0'; }
@@ -344,6 +349,7 @@ int32_t a9clut_ui_enter_detail(void) {
         ui->blocked_right_cnt++;
         return P4L_ARGUMENT;
     }
+    detail_entry_settings=ui->edit_settings;
     ui->detail_cell = 0u;
     ui->scene = A9CLUT_SCENE_CL_DETAIL;
     __atomic_store_n(&ui->mode, A9CLUT_UIM_CL_DETAIL, __ATOMIC_RELEASE);
@@ -448,6 +454,7 @@ void a9clut_hook_c6_pres_update(void *presenter) {
     if (painting && ui->transition == A9CLUT_UI_PRESENTING) ui->transition = A9CLUT_UI_IDLE;
     if (ui->mode != A9CLUT_UIM_CL_LIST || !presenter) return;
     view = *(uint8_t **)((uint8_t *)presenter + 0x20);
+    if(ui->focused_slot<P4L_SLOTS)ui_summary(view,13u,ui);
     if (ui->selector_status != A9CLUT_SEL_READY) {
         if (ui->selector_status >= A9CLUT_SEL_SAVING && ui->selector_status <= A9CLUT_SEL_SAVE_FAILED) {
             const char *text = ui->selector_status == A9CLUT_SEL_SAVING ? "Saving..." :
@@ -623,7 +630,152 @@ int32_t a9clut_hook_c6_dispatch(void *ctrl, const void *msg, uint32_t event) {
     return clut_orig_c6_dispatch(ctrl, msg, event);
 }
 
+/* A9M3 view entries are 24-byte {type, object, parameter} triples, not
+ * A7M4 No80..88 hitboxes. Fixed indices below are from 556F580/226D988. */
+static uint8_t *ui_param(uint8_t *view, unsigned index) {
+    return view ? *(uint8_t **)(view+24u*index+16u) : 0;
+}
+#ifndef A9CLUT_NATIVE_SCALARS
+static void ui_visible(uint8_t *view,unsigned index,int visible) {
+    uint8_t *p=ui_param(view,index);if(p)p[0x2c]=(uint8_t)visible;
+}
+#endif
+static void ui_summary(uint8_t *view,unsigned index,const a9clut_ui_state *ui) {
+    uint8_t *p=ui_param(view,index);if(!p)return;
+    int16_t eff[8];a9clut_compute_effective_adj(ui->slot_defaults,ui->edit_settings.delta,eff);
+    for(unsigned i=0;i<8;i++) {
+        *(uint32_t *)(p+0x34+12*i)=i;
+        *(int32_t *)(p+0x38+12*i)=eff[i];p[0x3c+12*i]=0;
+    }
+    *(uint32_t *)(p+0x94)=0; /* keep all eight native values */
+}
+static void ui_detail_repaint(void *ctrl) {
+#ifdef A9CLUT_NATIVE_SCALARS
+    (void)ctrl;return; /* legacy AP-only editor has no live presenter binding */
+#endif
+    uintptr_t base=a9clut_get_aslr_base();
+    uintptr_t delta=(uintptr_t)ctrl-(base+0x07358dc8u);
+    /* 1F34D04 initializes FIVE contiguous presenter pointers; 1E2D0C4
+     * uses LDR [base,Wslot,SXTW#3]. The controller pool starts immediately
+     * after them. Slot5 is NOT a presenter and would alias ctrl0's vtable. */
+    if(!ctrl || delta>=5u*0x5000u || delta%0x5000u)return;
+    void *p=((void **)(base+0x07358da0u))[delta/0x5000u];if(!p)return;
+    a9clut_ui_state *ui=&g_a9clut_ui;
+    if(ui->transition)return;
+    ui->transition=A9CLUT_UI_PRESENTING;
+    a9clut_hook_c7_pres_update(p);
+    void *view=*(void **)((uint8_t *)p+0x18);
+    uintptr_t *vt=view?*(uintptr_t **)view:0;
+    if(vt && vt[4])((void (*)(void *,uint32_t))vt[4])(view,1u);
+    if(ui->transition==A9CLUT_UI_PRESENTING)ui->transition=A9CLUT_UI_IDLE;
+}
+
+extern uint32_t clut_native_option_raw(uint32_t);
+uint32_t a9clut_c7_option_raw(uint32_t option) {
+    /* Three presenter-only calls index fixed stock arrays. LUT row16 must
+     * never be interpreted as native Off (-1 index); render ST underneath. */
+    if(g_a9clut_ui.mode==A9CLUT_UIM_CL_DETAIL && option>=A9CLUT_OPT_OFF &&
+       option<A9CLUT_OPT_OFF+A9CLUT_OPT_COUNT)return 0;
+    return clut_native_option_raw(option);
+}
+
+/* Strength-only ruler decoration. The stock gauge owns three image children:
+ * ruler +536, current marker +1400, default marker +2264 (1944EFC/1944FB8).
+ * Keep its 0..9 math and tick bitmap, crop off the numeric legend, and attach
+ * two genuine view_string children. Never change the global four-mode table.
+ * Five live display layers; children are detached/destroyed with their gauge. */
+extern void *clut_malloc(size_t);
+extern void clut_free(void *);
+extern void clut_native_image_render(void *);
+extern void clut_native_gauge_destroy(void *);
+extern void clut_native_string_construct(void *);
+extern void clut_native_string_init(void *);
+extern void clut_native_string_render(void *);
+extern void clut_native_string_destroy(void *);
+extern void clut_native_string_param(void *,const void *);
+extern void clut_native_widget_parent(void *,void *);
+typedef struct {
+    uint8_t *gauge, *labels, *view;
+    int32_t geometry[107][4];
+    uint8_t active;
+} strength_ruler;
+static strength_ruler strength_rulers[5];
+static strength_ruler *strength_ruler_for(uint8_t *gauge,int create) {
+    strength_ruler *empty=0;
+    for(unsigned i=0;i<5;i++) {
+        if(strength_rulers[i].gauge==gauge)return &strength_rulers[i];
+        if(!strength_rulers[i].gauge && !empty)empty=&strength_rulers[i];
+    }
+    if(create && empty)empty->gauge=gauge;
+    return create?empty:0;
+}
+void a9clut_strength_gauge_destroy(void *object) {
+    strength_ruler *r=strength_ruler_for(object,0);
+    if(r) {
+        if(r->labels) {
+            for(unsigned i=0;i<2;i++) {
+                void *label=r->labels+0xa50u*i;
+                /* Widget::~Widget unlinks its child, as in 1944EA0's
+                 * native image children. setParent takes a reference, never NULL. */
+                clut_native_string_destroy(label);
+            }
+            clut_free(r->labels);
+        }
+        memset(r,0,sizeof(*r));
+    }
+    clut_native_gauge_destroy(object);
+}
+void a9clut_strength_ruler_render(void *image) {
+    uint8_t *gauge=(uint8_t *)image-536;
+    strength_ruler *r=strength_ruler_for(gauge,0);
+    int active=r && r->active && g_a9clut_ui.mode==A9CLUT_UIM_CL_DETAIL;
+    if(active && !r->labels) {
+        r->labels=clut_malloc(2u*0xa50u); /* view_string ends at +0xa48 */
+        if(r->labels)for(unsigned i=0;i<2;i++) {
+            uint8_t *label=r->labels+0xa50u*i;
+            memset(label,0,0xa50u);clut_native_string_construct(label);
+            clut_native_widget_parent(label,gauge);
+            clut_native_string_init(label);
+        }
+    }
+    if(active && r->labels) {
+        uint8_t *p=(uint8_t *)image+472;
+        int portrait=gauge[3132]!=0;
+        /* Native image_render uses source offset at +34/+36 and crops to
+         * +20/+24 without scaling (194C98C). Preserve only the tick column;
+         * +30/+32 are the sprite's local position, NOT source coordinates. */
+        if(!portrait) {
+            *(int32_t *)(p+0x18)=24;*(int32_t *)(p+0x20)=24;
+            *(uint16_t *)(p+0x34)=24;
+        } else {
+            *(int32_t *)(p+0x1c)=20;*(int32_t *)(p+0x24)=24;
+            *(uint16_t *)(p+0x36)=20;
+        }
+    }
+    clut_native_image_render(image);
+    if(r && r->labels)for(unsigned i=0;i<2;i++) {
+        uint8_t *label=r->labels+0xa50u*i,*p=label+472;
+        /* Construct common/string parameters using the stock helper, as
+         * native compound widgets do (1932BB4). Literal pointers are static. */
+        uint64_t common[6]={0};
+        memcpy(common,gauge+472,24);
+        int portrait=gauge[3132]!=0;
+        ((int32_t *)common)[6]=portrait?(i?0:144):-64;
+        ((int32_t *)common)[7]=portrait?-30:(i?140:-4);
+        ((int32_t *)common)[8]=68;((int32_t *)common)[9]=32;
+        ((uint8_t *)common)[44]=(uint8_t)(active && gauge[516]);
+        clut_native_string_param(p,common);
+        *(const char **)(p+0x38)=i?"10%":"100%";
+        *(uint32_t *)(p+0x44)=0x0207a02du;
+        *(uint32_t *)(p+0x48)=0x0207a000u;
+        *(uint32_t *)(p+0x4c)=0x02066027u;
+        *(uint32_t *)(p+0x50)=1u;
+        clut_native_string_render(label);
+    }
+}
+
 /* 0xC7 (scr7036_0030) 8+1 DETAIL editor presenter post-update */
+#ifdef A9CLUT_NATIVE_SCALARS
 void a9clut_hook_c7_pres_update(void *presenter) {
     static const char *const param_names[9] = {
         "Contrast", "Highlights", "Shadows", "Fade",
@@ -664,6 +816,94 @@ void a9clut_hook_c7_pres_update(void *presenter) {
     set_dialog_text(view, 0x108u, label);
 
 }
+#else
+void a9clut_hook_c7_pres_update(void *presenter) {
+    static const uint32_t param_names[9] = {
+        0x0200a021u,0x0200a306u,0x0200a30cu,0x0200a303u,
+        0x0200a022u,0x0200a023u,0x0200a305u,0x0200a301u,A9CLUT_TXT_STRENGTH
+    };
+    a9clut_ui_state *ui = &g_a9clut_ui;
+    uint8_t *view;
+    uint32_t cell;
+
+    view=presenter?*(uint8_t **)((uint8_t *)presenter+0x20):0;
+    uint8_t *gauge=view?*(uint8_t **)(view+24u*13u+8u):0;
+    strength_ruler *r=gauge?strength_ruler_for(gauge,ui->mode==A9CLUT_UIM_CL_DETAIL):0;
+    if (__atomic_load_n(&ui->mode, __ATOMIC_ACQUIRE) != A9CLUT_UIM_CL_DETAIL || !presenter) {
+        if(r && r->view==view) {
+            for(unsigned i=0;i<107;i++){uint8_t *p=ui_param(view,i);if(p)memcpy(p+0x18,r->geometry[i],16);}
+            uint8_t *text=ui_param(view,10);if(text){*(uint32_t *)(text+0x33c)=0;*(void **)(text+0x38)=0;}
+            r->active=0;r->view=0;
+        }
+        clut_orig_c7_pres_update(presenter);return;
+    }
+    if(r && !r->view) {
+        r->view=view;
+        for(unsigned i=0;i<107;i++){uint8_t *p=ui_param(view,i);if(p)memcpy(r->geometry[i],p+0x18,16);}
+    }
+    clut_orig_c7_pres_update(presenter);
+    view = *(uint8_t **)((uint8_t *)presenter + 0x20);
+    if (!view) return;
+    cell = (ui->detail_cell < A9CLUT_DETAIL_CELL_COUNT) ? ui->detail_cell : 0u;
+    if(r)r->active=(uint8_t)(cell==8);
+    /* Native localized parameter names; values live in the native strip. */
+    uint8_t *name=ui_param(view,11u);
+    if(name)*(uint32_t *)(name+0x30)=param_names[cell];
+    ui_summary(view,33u,ui);
+    /* Horizontal layout: move the eight native cells left into the old
+     * style gap; place strength at the far right. Vertical stock layout
+     * already puts the style box below the eight parameters. */
+    int portrait=(*(uint32_t *)((uint8_t *)presenter+8)-1u)<=1u;
+    static const uint8_t boxes[9]={22,21,20,19,18,25,24,23,15};
+    if(!portrait) {
+        static const int16_t xs[9]={14,84,154,224,294,364,426,488,550};
+        static const int16_t widths[9]={70,70,70,70,70,62,62,62,78};
+        for(unsigned i=0;i<9;i++) {uint8_t *p=ui_param(view,boxes[i]);if(p){
+            *(int32_t *)(p+0x18)=xs[i];*(int32_t *)(p+0x1c)=349;
+            *(int32_t *)(p+0x20)=widths[i];*(int32_t *)(p+0x24)=56;}}
+        uint8_t *summary=ui_param(view,33u);if(summary)*(int32_t *)(summary+0x18)=20;
+    }
+    /* Repurpose the stock style box as strength without extending Sony's
+     * eight-element compound widget. */
+    char strength[16];fmt_strength_pct(strength,ui->edit_settings.strength);
+    set_dialog_text(view,0xf0u,strength);
+    uint8_t *strength_text=ui_param(view,10u),*strength_box=ui_param(view,15u);
+    if(strength_text && strength_box) {
+        /* Native geometry is x/y/w/h at +18/+1c/+20/+24, verified in
+         * 1944A9C and 19873B8; +28 is NOT height. */
+        memcpy(strength_text+0x18,strength_box+0x18,16);
+        strength_text[0x2c]=1;
+    }
+    ui_visible(view,40u,0); /* old ST style icon */
+    for(unsigned i=0;i<9;i++) {
+        uint8_t *p=ui_param(view,boxes[i]);if(p){p[0x2c]=1;p[0x30]=(uint8_t)(i==cell);}
+    }
+    /* Hide native arrows belonging to other cells, then show this pair. */
+    for(unsigned i=41;i<107;i++)ui_visible(view,i,0);
+    int16_t eff[8];a9clut_compute_effective_adj(ui->slot_defaults,ui->edit_settings.delta,eff);
+    static const int8_t minimum[8]={-9,-9,-9,0,-9,0,1,0};
+    static const int8_t maximum[8]={9,9,9,9,9,9,5,9};
+    int value=cell<8?eff[cell]:(int)ui->edit_settings.strength/10;
+    int lo=cell<8?minimum[cell]:1,hi=cell<8?maximum[cell]:10;
+    static const uint8_t up[9]={56,54,52,50,48,46,44,42,58};
+    static const uint8_t down[9]={55,53,51,49,47,45,43,41,57};
+    unsigned up_idx=portrait?(cell==8?75u:92u-2u*cell):up[cell];
+    unsigned down_idx=portrait?(cell==8?76u:91u-2u*cell):down[cell];
+    ui_visible(view,up_idx,value<hi);ui_visible(view,down_idx,value>lo);
+    if(!portrait)for(unsigned j=0;j<2;j++) {
+        uint8_t *arrow=ui_param(view,j?down_idx:up_idx),*box=ui_param(view,boxes[cell]);
+        if(arrow && box)*(int32_t *)(arrow+0x18)=*(int32_t *)(box+0x18)+(*(int32_t *)(box+0x20)-34)/2;
+    }
+    for(unsigned i=36;i<=39;i++)ui_visible(view,i,1);
+    uint8_t *plus=ui_param(view,38u),*minus=ui_param(view,36u);
+    if(plus)*(uint32_t *)(plus+0x34)=0x02010000u;
+    if(minus)*(uint32_t *)(minus+0x34)=0x02010003u;
+    uint8_t *g=ui_param(view,13u);
+    if(g){g[0x2c]=1;*(uint32_t *)(g+0x30)=cell==6?3u:(lo<0?0u:2u);
+        *(int32_t *)(g+0x34)=cell==8?value-1:value;
+        *(int32_t *)(g+0x38)=cell==8?9:ui->slot_defaults[cell];}
+}
+#endif
 
 static void adjust_detail_cell(a9clut_ui_state *ui, int32_t dir) {
     uint32_t c = ui->detail_cell;
@@ -693,15 +933,25 @@ int32_t a9clut_hook_c7_dispatch(void *ctrl, const void *msg, uint32_t event) {
     }
     if (ui->transition) return 1;
 
-    if ((event == A9CLUT_EVT_TOUCH_WIDGET || event == A9CLUT_EVT_TOUCH_WIDGET_2) && msg) {
+    if ((event == 0x03010000u || event == A9CLUT_EVT_TOUCH_WIDGET || event == A9CLUT_EVT_TOUCH_WIDGET_2) && msg) {
         const uint32_t *m = (const uint32_t *)msg;
         uint32_t widx = (m[4] >= A9CLUT_DETAIL_HITBOX_FIRST && m[4] <= A9CLUT_DETAIL_HITBOX_LAST)
                             ? m[4] : m[3];
-        if (widx >= A9CLUT_DETAIL_HITBOX_FIRST && widx <= A9CLUT_DETAIL_HITBOX_LAST) {
-            ui->detail_cell = widx - A9CLUT_DETAIL_HITBOX_FIRST;
+        /* Native touch payload uses the view-entry index, not its NoXX
+         * display name (556F580 + 72*i, uint16 at +58). */
+        static const uint8_t hit[9]={22,21,20,19,18,25,24,23,15};
+        uint32_t native_idx=m[3];
+        for(unsigned i=0;i<9;i++)if(native_idx==hit[i]) {
+            ui->detail_cell=i;ui_detail_repaint(ctrl);return 1;
+        }
+        if(native_idx==38u || native_idx==36u) {
+            /* Native +/- buttons emit the configured UP/DOWN event. Their
+             * pointer press/release notifications must not double-step it. */
             return 1;
         }
-        if (widx == A9CLUT_DETAIL_WIDGET_BACK || widx == 3u || m[4] == 3u) {
+        if (native_idx==16u || widx == A9CLUT_DETAIL_WIDGET_BACK || widx == 3u || m[4] == 3u) {
+            ui->edit_settings=detail_entry_settings;
+            a9clut_ui_queue_preview(ui);ui->cancel_count++;
             ui->scene = A9CLUT_SCENE_CL_LIST;
             __atomic_store_n(&ui->mode, A9CLUT_UIM_CL_LIST, __ATOMIC_RELEASE);
             ui_route_back(ctrl);
@@ -709,6 +959,13 @@ int32_t a9clut_hook_c7_dispatch(void *ctrl, const void *msg, uint32_t event) {
         }
     }
 
+    /* Native C7 0x02030000 routes to reset confirmation (226A228). Our
+     * isolated controls reset directly without mutating stock style models. */
+    if(event==0x02030000u) {
+        memset(ui->edit_settings.delta,0,sizeof(ui->edit_settings.delta));
+        ui->edit_settings.strength=100;
+        a9clut_ui_queue_preview(ui);ui_detail_repaint(ctrl);return 1;
+    }
     /* Keep the separately shipped native-controls editor's key layout.
      * The full-look editor follows the A7M4 horizontal parameter strip. */
 #ifdef A9CLUT_NATIVE_SCALARS
@@ -721,18 +978,22 @@ int32_t a9clut_hook_c7_dispatch(void *ctrl, const void *msg, uint32_t event) {
     if (previous) {
         ui->detail_cell = (ui->detail_cell == 0u) ? (A9CLUT_DETAIL_CELL_COUNT - 1u)
                                                   : (ui->detail_cell - 1u);
+        ui_detail_repaint(ctrl);
         return 1;
     }
     if (next) {
         ui->detail_cell = (ui->detail_cell + 1u) % A9CLUT_DETAIL_CELL_COUNT;
+        ui_detail_repaint(ctrl);
         return 1;
     }
     if (decrease || is_evt_dccw(event)) {
         adjust_detail_cell(ui, -1);
+        ui_detail_repaint(ctrl);
         return 1;
     }
     if (increase || is_evt_dcw(event)) {
         adjust_detail_cell(ui, +1);
+        ui_detail_repaint(ctrl);
         return 1;
     }
     if (event == A9CLUT_EVT_KEY_OK) {
@@ -743,8 +1004,9 @@ int32_t a9clut_hook_c7_dispatch(void *ctrl, const void *msg, uint32_t event) {
         return 1;
     }
     if (event == A9CLUT_EVT_KEY_MENU) {
-        ui_load_slot_settings(ui, ui->focused_slot);
-        ui_restore_saved(ui);
+        ui->edit_settings=detail_entry_settings;
+        a9clut_ui_queue_preview(ui);
+        ui->cancel_count++;
         ui->scene = A9CLUT_SCENE_CL_LIST;
         __atomic_store_n(&ui->mode, A9CLUT_UIM_CL_LIST, __ATOMIC_RELEASE);
         ui_route_back(ctrl);
@@ -992,7 +1254,7 @@ void a9clut_hook_slot_list_pres_update(void *presenter) {
     a9clut_ui_state *ui = &g_a9clut_ui;
     uint8_t *view, *table;
     void *ref;
-    uint32_t row, sel, first_row;
+    uint32_t row, sel;
 
     if (!a9clut_ui_scr7246_is_active()) {
         clut_chain_slot_list_pres_update(presenter);
@@ -1013,14 +1275,14 @@ void a9clut_hook_slot_list_pres_update(void *presenter) {
     if (sel >= P4L_SLOTS) sel = ui->scr_slot;
     if (sel >= P4L_SLOTS) sel = 0u;
     ui->scr_slot = sel;
-    first_row = (sel >= 6u) ? (sel - 5u) : 0u;
+    /* Native scr7246 indexes all rows; six is only the viewport height. */
     *(uint32_t *)(table + 0x219e98) = P4L_SLOTS;
     *(uint32_t *)(table + 0x219e9c) = 6u;
-    *(uint32_t *)(table + 0x30)     = sel - first_row;
+    *(uint32_t *)(table + 0x30)     = sel;
 
-    for (row = 0u; row < 6u; ++row) {
+    for (row = 0u; row < P4L_SLOTS; ++row) {
         uint8_t *r = table + row * 0x990u;
-        uint32_t idx = first_row + row;
+        uint32_t idx = row;
         char col1[129];
         const char *nm = rows == P4L_BUSY ? "(Busy)" : "(Unavailable)";
         if (rows == P4L_OK)
@@ -1210,8 +1472,8 @@ int a9clut_hook_card_cancel(void *controller, const void *msg) {
 
 void a9clut_hook_file_pres_update(void *presenter) {
     a9clut_ui_state *ui = &g_a9clut_ui;
-    p4l_candidate cands[6];
-    uint32_t total = 0u, row, sel, first_row;
+    p4l_candidate candidate;
+    uint32_t total = 0u, row, sel;
     uint8_t *view, *table;
     void *ref;
 
@@ -1227,20 +1489,19 @@ void a9clut_hook_file_pres_update(void *presenter) {
     table = (uint8_t *)clut_native_text_item(&ref);
     if (!table) return;
 
+    memset(&candidate, 0, sizeof(candidate));
+    (void)a9clut_ap_get_candidates(0u, 1u, &candidate, &total);
+    if (total > P4L_CANDIDATES) total = P4L_CANDIDATES;
     sel = *clut_0004_selected_row();
-    if (ui->scr_cand_count > 0u && sel >= ui->scr_cand_count) sel = ui->scr_cand_count - 1u;
-    first_row = (sel >= 6u) ? (sel - 5u) : 0u;
-    memset(cands, 0, sizeof(cands));
-    (void)a9clut_ap_get_candidates(first_row, 6u, cands, &total);
+    if (sel >= total) sel = total ? total - 1u : 0u;
     ui->scr_cand_count = total;
 
     *(uint32_t *)(table + 0x219e98) = total;
-    *(uint32_t *)(table + 0x219e9c) = (total < 6u) ? total : 6u;
-    *(uint32_t *)(table + 0x30)     = sel - first_row;
-    for (row = 0u; row < 6u; ++row) {
+    *(uint32_t *)(table + 0x219e9c) = 6u;
+    *(uint32_t *)(table + 0x30)     = sel;
+    for (row = 0u; row < (total > 6u ? total : 6u); ++row) {
         uint8_t *r = table + row * 0x990u;
-        uint32_t idx = first_row + row;
-        if (idx >= total) {
+        if (row >= total) {
             memset(r, 0, 0x990u);
             *(uint32_t *)(r + 0x40)  = 0xffffffffu;
             *(uint32_t *)(r + 0x344) = A9CLUT_TXT_EMPTY;
@@ -1253,7 +1514,10 @@ void a9clut_hook_file_pres_update(void *presenter) {
         *(uint32_t *)(r + 0x328) = 0u;
         *(uint32_t *)(r + 0x344) = 0x0207a029u;
         clut_native_init_text_slot(r + 0x34c);
-        clut_native_assign_text(r + 0x34c, cands[row].filename);
+        uint32_t observed_total = 0;
+        memset(&candidate, 0, sizeof(candidate));
+        (void)a9clut_ap_get_candidates(row, 1u, &candidate, &observed_total);
+        clut_native_assign_text(r + 0x34c, candidate.filename);
         *(uint32_t *)(r + 0x630) = 1u;
         *(uint32_t *)(r + 0x650) = 0xffffffffu;
         *(uint32_t *)(r + 0x938) = 0u;

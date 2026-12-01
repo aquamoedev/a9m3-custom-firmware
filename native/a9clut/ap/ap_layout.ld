@@ -48,6 +48,9 @@ EXTERN(
     a9clut_hook_c7_dispatch
     a9clut_hook_c6_pres_update
     a9clut_hook_c7_pres_update
+    a9clut_c7_option_raw
+    a9clut_strength_ruler_render
+    a9clut_strength_gauge_destroy
     a9clut_hook_menu_route
     a9clut_hook_pcm_process_event
     a9clut_hook_slot_list_pres_update
@@ -128,6 +131,15 @@ SECTIONS {
 }
 
 /* --- Verified ILCE-9M3 4.00 stock appFw.so symbols --- */
+clut_native_option_raw       = 0x01c9c44c;
+clut_native_image_render     = 0x0194c98c;
+clut_native_gauge_destroy    = 0x01944ea0;
+clut_native_string_construct = 0x019869e8;
+clut_native_string_init      = 0x0198669c;
+clut_native_string_render    = 0x019873b8;
+clut_native_string_destroy   = 0x01987328;
+clut_native_string_param     = 0x0192e658;
+clut_native_widget_parent    = 0x017bdb80;
 clut_malloc                  = 0x017bb250;
 clut_free                    = 0x017bd4b0;
 clut_usleep                  = 0x017bc730;

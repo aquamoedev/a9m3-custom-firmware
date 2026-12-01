@@ -14,6 +14,9 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 # User-confirmed AP filesystem: normal framing, shooting and playback.
 BASE = ROOT/'output/a9m3-ap-library/nflasha15_ap_library.bin'
+if not BASE.is_file():
+    # Workspace hygiene archives legacy outputs; retain the exact SHA gate.
+    BASE = ROOT/'tmp/archived-builds/legacy-output/a9m3-ap-library/nflasha15_ap_library.bin'
 BASE_SHA = 'e422f4ba456285a5a9de74b0190af6b98876e2ae80b3821c23bedf8b18b6423b'
 BASE_SO = 'fa34509a158b97d5d5ec48043fca6a8b44633a06155e3063fd8ffd9ded777dc4'
 

@@ -190,7 +190,7 @@ DEFINE_SLOT_PROHIB(12) DEFINE_SLOT_PROHIB(13) DEFINE_SLOT_PROHIB(14) DEFINE_SLOT
         .flags18     = { 0x0001000100010101ULL, 0x0001000100010001ULL, \
                          0x0001000100010001ULL, 0x0001000100010001ULL, \
                          0x0001000100010001ULL }, \
-        .pad40       = 0x0200094502000713ULL, /* valid stock ST icon IDs for No4_Verticallist */ \
+        .pad40       = 0xffffffffffffffffULL, /* native No4 text path: no icon -> label_id */ \
         .pad48       = 0xffffffffffffffffULL, \
         .avail_cb    = (uintptr_t)a9clut_menu_always_avail, \
         .raw_val     = (raw), \

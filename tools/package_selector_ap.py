@@ -20,7 +20,8 @@ def package(commit, with_cp_staging=False, reuse_cp=None):
     # build with a similar ID. Keep the original baseline for new CP builds.
     baseline = reuse_cp or '4b8069e'
     stage_digest = {'4b8069e':'5d0e64b411cb38bfd6a09bc0e5b7059fd8931ee0ba0732fddf73e70d1cb3caaf',
-                    'c42461a':'c9fe43b5a8e065e826fd53741def4cfddea35a67581c89f42a4fcb1e3a3613ba'}[baseline]
+                    'c42461a':'c9fe43b5a8e065e826fd53741def4cfddea35a67581c89f42a4fcb1e3a3613ba',
+                    'a0eb855':'ae7c2c86a580764d4990bf0a6e651669d372518917e9ae3066e791b0f15897cf'}[baseline]
     paired = json.loads((parent/baseline/'images.json').read_text())
     manifest = json.loads((src/'build-manifest.json').read_text())
     dst = parent/commit[:7]
@@ -28,10 +29,16 @@ def package(commit, with_cp_staging=False, reuse_cp=None):
     unchanged=cp['build_id']==paired['cp_build_id'] and cp['sha256_out']==paired['cpapp_sha256']
     if (dst.exists() or manifest['source_commit']!=commit or len(commit)!=40
         or manifest['lens_unlock'] is not False or manifest['target']!='ILCE-9M3 4.00'
-        or (reuse_cp is not None and (not with_cp_staging or not unchanged))
+        or (reuse_cp is not None and not unchanged)
         or (not unchanged and not with_cp_staging)
         or sha(src/'cp/cpapp-b.bin')!=cp['sha256_out']):
         raise ValueError('unexpected target, source, peer or destination')
+    if reuse_cp == 'a0eb855':
+        prior_cp=ROOT/'output/research/photo-look-components/a0eb855/cp/cpapp-b.bin'
+        if (cp['build_id']!='8297acd13001a7bcc79b83b643d14a11' or
+            sha(prior_cp)!='32d4395e125b421913316fadd834719fbc13016cc2bdbd9e0c15f32790b55a1c' or
+            prior_cp.read_bytes()!=(src/'cp/cpapp-b.bin').read_bytes()):
+            raise ValueError('AP-only release requires byte-identical a0eb855 CP')
     if (FACTORY.stat().st_size!=738551808 or sha(FACTORY)!=FACTORY_SHA or
         BASE.stat().st_size!=847249408 or sha(BASE)!=BASE_SHA):
         raise ValueError('AP baseline changed')
@@ -51,6 +58,10 @@ def package(commit, with_cp_staging=False, reuse_cp=None):
         path=release/'nflasha15_photo_look.bin'
         img.rename(path)
         if path.stat().st_size!=BASE.stat().st_size: raise ValueError('full partition length')
+        # Check the final full-partition file too, including the preserved suffix.
+        checked=subprocess.run(['/usr/sbin/e2fsck','-fn',str(path)],check=True,
+                               stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True)
+        (release/'e2fsck-fn.log').write_text(checked.stdout)
         row=dict(file=path.name,partition='nflasha15',bytes=path.stat().st_size,sha256=sha(path))
         meta=dict(target=manifest['target'],source_commit=commit,images=[row],
                   filesystem_base_sha256=FACTORY_SHA,partition_suffix_source_sha256=BASE_SHA,
@@ -80,6 +91,8 @@ def package(commit, with_cp_staging=False, reuse_cp=None):
                 raise ValueError('unchanged CP staging image copy mismatch')
             meta['images'].append(dict(file=name,partition='nflasha8',bytes=stage.stat().st_size,sha256=digest))
             meta['cp_partition_role']='FAT staging only; not physical NOR'
+        meta['e2fsck_fn_exit']=checked.returncode
+        meta['required_partitions']=['nflasha15'] if unchanged and not with_cp_staging else [r['partition'] for r in meta['images']]
         meta['packager_sha256']=sha(Path(__file__))
         (release/'images.json').write_text(json.dumps(meta,indent=2)+'\n')
         (release/'SHA256SUMS.txt').write_text(''.join(f"{r['sha256']}  {r['file']}\n" for r in meta['images']))
@@ -92,7 +105,6 @@ if __name__=='__main__':
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('commit')
     parser.add_argument('--with-cp-staging',action='store_true')
-    parser.add_argument('--reuse-cp', choices=('c42461a',), help='copy a verified unchanged staged CP into the pair')
+    parser.add_argument('--reuse-cp', choices=('c42461a','a0eb855'), help='require an unchanged audited CP peer; AP-only unless --with-cp-staging')
     args=parser.parse_args()
-    if args.reuse_cp and not args.with_cp_staging: parser.error('--reuse-cp requires --with-cp-staging')
     package(args.commit,args.with_cp_staging,args.reuse_cp)

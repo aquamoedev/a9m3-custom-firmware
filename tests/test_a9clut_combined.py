@@ -195,6 +195,11 @@ def audit_uxc_and_libobj() -> None:
 
     zh_bank = (app_dir / "string_simplifiedchinese_horizontal.uxc").read_bytes()
     en_bank = (app_dir / "string_english_horizontal.uxc").read_bytes()
+    assert lookup(zh_bank, 0x1E00A00F) == '关'
+    assert lookup(en_bank, 0x1E00A00F) == 'Off'
+    for i in range(16):
+        assert lookup(zh_bank, 0x1E00AB70+i) == str(i+1)
+        assert lookup(en_bank, 0x1E00AB70+i) == str(i+1)
     # Verify BOTH a9csnd and a9clut strings resolve identically through real libObj.so!
     for sid, zh_exp, en_exp in builder.UXC_STRINGS_ALL:
         assert lookup(zh_bank, sid) == zh_exp, f"ZH mismatch for {hex(sid)}"
@@ -825,8 +830,8 @@ def run_m4_ui_unicorn(load_bias: int) -> None:
     after_nav = read_ui_state()
     assert all(after_nav[k] == st[k] for k in ("detail_cell", "edit_delta", "edit_strength", "preview_count"))
 
-    # Touch widget 88 -> focuses cell 8 (Effect Strength)
-    mu.mem_write(msg_va, struct.pack("<7I", 4, 0, EVT_TOUCH_WIDGET, 0, 88, 0xC7, 0))
+    # Actual A9M3 view-entry15 (stock style box) is the private strength cell.
+    mu.mem_write(msg_va, struct.pack("<7I", 4, 0, EVT_TOUCH_WIDGET, 15, 0, 0xC7, 0))
     call_fn("a9clut_hook_c7_dispatch", SCRATCH + 0x1000, msg_va, EVT_TOUCH_WIDGET)
     assert read_ui_state()["detail_cell"] == 8
     # Step strength 100 -> 90 -> 80 -> 70%
@@ -835,7 +840,7 @@ def run_m4_ui_unicorn(load_bias: int) -> None:
         assert read_ui_state()["edit_strength"] == expected_s
         assert read_ui_state()["detail_cell"] == 8
     # Step contrast (cell 0) +2
-    mu.mem_write(msg_va, struct.pack("<7I", 4, 0, EVT_TOUCH_WIDGET, 0, 80, 0xC7, 0))
+    mu.mem_write(msg_va, struct.pack("<7I", 4, 0, EVT_TOUCH_WIDGET, 22, 0, 0xC7, 0))
     call_fn("a9clut_hook_c7_dispatch", SCRATCH + 0x1000, msg_va, EVT_TOUCH_WIDGET)
     call_fn("a9clut_hook_c7_dispatch", ctrl, 0, EVT_KEY_UP)
     call_fn("a9clut_hook_c7_dispatch", ctrl, 0, EVT_KEY_UP)

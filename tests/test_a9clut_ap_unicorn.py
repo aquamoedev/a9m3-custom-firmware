@@ -222,6 +222,14 @@ class ApUnicornHarness:
             bias + 0x03332244: "orig_leaf_402f",
             bias + 0x03325BF0: "orig_capture_cmd",
         }
+        # Source-only AP unit fixtures need a nonzero paired identity; built
+        # component harnesses retain the exact ID already embedded in their ELF.
+        self.fixture_cp_id=bytes.fromhex('112233445566778899aabbccddeeff00')
+        if 'a9clut_expected_cp_id' in syms:
+            ident_addr=bias+syms['a9clut_expected_cp_id']
+            existing=bytes(self.mu.mem_read(ident_addr,16))
+            if existing==bytes(16):self.mu.mem_write(ident_addr,self.fixture_cp_id)
+            else:self.fixture_cp_id=existing
         self.async_reply = 'a9clut_recv_imaging' in syms
         self.refresh_requests = []
         if 'clut_native_queue_refresh' in syms:
@@ -470,6 +478,7 @@ class ApUnicornHarness:
             reply = struct.pack("<BBHIIiIIII", 1, op, A9CLUT_IPC_API_ID, A9CLUT_RPC_MAGIC,
                                 seq, st_code, bank, marker,
                                 gen & 0xFFFFFFFF, gen >> 32)
+            if op==11:reply=struct.pack('<BBHIIi',1,op,A9CLUT_IPC_API_ID,A9CLUT_RPC_MAGIC,seq,0)+self.fixture_cp_id
             mu.mem_write(rep_p, reply)
         elif nm == "orig_leaf_402f":
             p = mu.reg_read(A64.UC_ARM64_REG_X0)

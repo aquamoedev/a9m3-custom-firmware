@@ -66,8 +66,8 @@ class Manager(ap.SelectorHarness):
     def rows(self):
         self.labels.clear()
         self.call('a9clut_hook_slot_list_pres_update', self.presenter)
-        assert len(self.labels) == 12
-        return self.labels[1::2]  # second column, six visible rows
+        assert len(self.labels) == 32
+        return self.labels[1::2]  # all16 backing rows; native viewport selects six
 
     def finish(self):
         self.callback(self.registered_jobs[-1][1], 2)
@@ -93,7 +93,7 @@ class Manager(ap.SelectorHarness):
 
 def occupied_and_busy(args, saved):
     h = Manager(args, saved)
-    assert h.route() == 0x616 and h.rows() == ['(Busy)'] * 6
+    assert h.route() == 0x616 and h.rows() == ['(Busy)'] * 16
     h.choose(0, SLOTS)
     assert len(h.registered_jobs) == 1 and not h.file_calls and not h.rpc_log and not h.sd_calls
     h.finish()
@@ -116,7 +116,7 @@ def occupied_and_busy(args, saved):
     suspended = mu.context_save()
     h.stack_top -= 0x20000
     before = len(h.file_calls)
-    assert h.rows() == ['(Busy)'] * 6
+    assert h.rows() == ['(Busy)'] * 16
     h.choose(0, SLOTS)
     h.choose(1, SLOTS)
     assert len(h.file_calls) == before and len(h.registered_jobs) == 2 and not h.sd_calls
@@ -141,7 +141,7 @@ def corrupt_cancel_retry(args, saved):
     h.callback(old, 1)
     assert not h.file_calls and len(h.registered_jobs) == 2
     h.finish()
-    assert h.rows() == ['(Unavailable)'] * 6
+    assert h.rows() == ['(Unavailable)'] * 16
     h.choose(0, SLOTS)
     for name, state in [('slot_action_confirm', 5), ('card_confirm', 8), ('confirm_ok', 7)]:
         h.hook(name, state)

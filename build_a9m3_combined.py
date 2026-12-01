@@ -156,7 +156,7 @@ UXC_STRINGS_CLUT = [
     (0x1E00AB6D, "色彩方案文件格式无效。",            "Invalid custom LUT JSON file."),
     (0x1E00AB6E, "相机正忙，请稍后再试。",            "Camera is busy. Please try again."),
     (0x1E00AB6F, "存储卡或读写错误。",               "Media card or storage I/O error."),
-    *[(0x1E00AB70 + i, f"色彩 {i + 1:02d}", f"LUT {i + 1:02d}") for i in range(16)],
+    *[(0x1E00AB70 + i, str(i + 1), str(i + 1)) for i in range(16)],
     (0x1E00AB80, "未确认操作结果，请检查色彩库。", "Result unconfirmed. Check the look library."),
     (0x1E00AB81, "操作已取消。", "Operation canceled."),
 ]
@@ -623,6 +623,21 @@ def patch_appfw_combined(
                 0x1F61B94, 0x1EC4598, 0x1EC4F34}
         text_hooks = [h for h in text_hooks if h[0] not in omit]
     if not library_only:
+        # Scope the ruler decoration to registered C7 gauge instances. Other
+        # screens take the native image renderer unchanged; both destructor
+        # vtable entries release the optional string children before stock.
+        if stock[0x1944fa4:0x1944fa8] != bytes.fromhex('7a1e0094'):
+            raise ValueError('unexpected gauge ruler render call')
+        text_hooks.append((0x1944fa4,clut_syms['a9clut_strength_ruler_render'],True))
+        for site,expected in ((0x509a9f8,0x1944ea0),(0x509aa00,0x1944ef8)):
+            if struct.unpack_from('<Q',stock,va_to_file_off(site))[0]!=expected:
+                raise ValueError('unexpected gauge destructor')
+            target=clut_syms['a9clut_strength_gauge_destroy']
+            struct.pack_into('<Q',out,va_to_file_off(site),target)
+            new_relocs[site]=target
+        for site,expected in ((0x226d0e4,'dabce897'),(0x226d2e0,'5bbce897'),(0x226d4d4,'debbe897')):
+            if stock[site:site+4]!=bytes.fromhex(expected):raise ValueError('unexpected C7 option lookup')
+            text_hooks.append((site,clut_syms['a9clut_c7_option_raw'],True))
         # Only ordinary still-mode entry registers its private source object.
         if stock[0x31C9590:0x31C9594] != bytes.fromhex("07 f9 03 94"):
             raise ValueError("unexpected factory still-mode settings call")
