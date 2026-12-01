@@ -54,7 +54,7 @@ def attach(h,tmp,thumb,*,directory=False,projector=False):
     return invoke
 
 
-def task_handoff(tmp,p,sender,resolve,tagged,ids,*,linked_tasks=False):
+def task_handoff(tmp,p,sender,resolve,tagged,ids,*,linked_tasks=False,partial=()):
     # No 2728-byte side channel and no test-provided per-task identity. Only
     # the CP directory's output accompanies the restored original batch.
     from audit_photo_source_flow import attach_tasks, SourceFlow, TaskHandoff, CapturePoolReplay
@@ -123,6 +123,38 @@ def task_handoff(tmp,p,sender,resolve,tagged,ids,*,linked_tasks=False):
     assert not stage(damaged) and flow.current is None
     model.mode_copy(0,0);task,ticket=flow.capture(pool);assert not ticket
     pool.release_native(task,registered=False)
+    if partial:
+        from test_photo_task_binding import stock_color_observations,check_observed_cc1,check_observed_matrix,check_direct_photo_gamma,DESC
+        held=[]
+        for strength,wire,identity in partial:
+            assert stage(wire);model.mode_copy(0,0)
+            task,ticket=flow.capture(pool);assert ticket;held.append((strength,identity,task,ticket))
+        observation,matrices=stock_color_observations()
+        recipe=json.loads((ap.ROOT/'build/a7m4-public-looks/filters_fuji_velvia.json').read_bytes())
+        author=ap.m1.look_v2.compile_native(recipe)
+        for strength,identity,task,ticket in reversed(held):
+            assert pool.call('read_selection',ticket,task,out) and bytes(p.mu.mem_read(out,72))==identity
+            # No globally premixed table can substitute for the per-invocation
+            # native endpoint at partial strength.
+            assert not pool.call('lookup',ticket,task+DESC)
+            p.mu.mem_write(out,b'\xa5'*28);assert not pool.call('pqd_sources',ticket,task+0x20,out)
+            assert bytes(p.mu.mem_read(out,28))==b'\xa5'*28
+            ctx=scratch+0x1400;choice=ctx+0x40
+            p.mu.mem_write(ctx,struct.pack('<II',0,task+DESC));pool.put(choice+8,task+DESC+0x24)
+            guard=b'\xa5'*54;p.mu.mem_write(out,guard)
+            assert not p.call(p.syms['a9photo_write_cc1'],book,ticket,ctx,choice,stack_words=(out,))
+            assert not p.call(p.syms['a9photo_write_matrix'],book,ticket,ctx,0,stack_words=(out,))
+            assert bytes(p.mu.mem_read(out,54))==guard
+            check_observed_cc1(p,book,task,author['photo'][:48],strength,observation,work=scratch)
+            for matrix in matrices:check_observed_matrix(p,book,task,author['photo'][48:624],strength,matrix,work=scratch)
+            check_direct_photo_gamma(p,book,task,ticket,recipe,strength,work=scratch)
+            ctx=scratch+0x1400;p.mu.mem_write(ctx,struct.pack('<II',0,task+DESC))
+            assert pool.call('grid_source',ticket,ctx,out)
+            grid=pool.word(out);raw=struct.unpack('1215b',author['grids']['photo'])
+            scaled=bytes((((abs(v)*strength+50)//100)*(1 if v>=0 else -1))&255 for v in raw)
+            assert bytes(p.mu.mem_read(grid,1215))==scaled
+            pool.release_native(task,registered=True)
+        print('PASS 50/80 percent from tagged AP batches: frozen identity, observed CC1/matrix endpoints, seven Gamma columns and scaled grid; stale observations rejected.')
     if linked_tasks:
         from unicorn import UC_HOOK_CODE,arm_const
         freed=[]

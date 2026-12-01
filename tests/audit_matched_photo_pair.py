@@ -131,6 +131,16 @@ def run(folder,tmp):
                          inline_epoch=epoch,receive=False)
     assert sum(x!=y for x,y in zip(projected,sender.native_batch,strict=True))==8
     assert resolve(sender.inline_wire)==(1,projected,ids[0])
+    import struct
+    partial=[]
+    for strength in (50,80):
+        edit=h.scratch+0x2100;h.mu.mem_write(edit,struct.pack('<8hHH',*([0]*8),strength,0))
+        assert h.request(ap.REQ_PREVIEW,1,settings=edit)==0
+        addr=p.SCRATCH+0x4100;assert p.call(p.syms['a9clut_cp_read_selection'],addr)
+        identity=bytes(p.mu.mem_read(addr,72));assert struct.unpack_from('<I',identity,12)[0]==strength
+        body=sender.run(DEFAULTS,sequence=SEQ,native_values=DEFAULTS,job_projector=projector,inline_epoch=epoch,receive=False)
+        assert resolve(sender.inline_wire)==(1,body,identity)
+        partial.append((strength,sender.inline_wire,identity))
     assert h.request(ap.REQ_OFF)==0
     # Isolate the sender-side lifetime boundary: the transfer VM receives the
     # adapter's bytes, not its address. Exercise the actual factory copy, then
@@ -152,7 +162,7 @@ def run(folder,tmp):
         assert resolve(wire)==(0,original,b'\xfe'*72)
         result=sender.native.receive(wire)
         assert result.batch_count==1 and result.writes[0].value==original[0x1c8]
-    task_handoff(tmp,p,sender,resolve,relayed[:2],ids,linked_tasks=True)
+    task_handoff(tmp,p,sender,resolve,relayed[:2],ids,linked_tasks=True,partial=partial)
     assert not any(lo<=0x4300000<=hi for lo,hi,_ in p.mu.mem_regions()),'unexpected separate task extension'
     # Re-enter CP color initialization without zero-filling RAM in the VM.
     # Re-publishing the same recipe first may reproduce all 72 identity bytes.

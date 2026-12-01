@@ -865,7 +865,7 @@ def observe_matrix(stock, factory, diagonal, mode):
     return bytes(stock.vm.mem_read(family,groups*36)),matrices,diagonal,family_id
 
 
-def check_observed_matrix(peer, book, task, authored, strength, observation):
+def check_observed_matrix(peer, book, task, authored, strength, observation, *, work=None):
     family, observed, diagonal, family_id = observation
     terms=len(family)//2
     src=struct.unpack(f'<{terms}h',family)
@@ -874,7 +874,7 @@ def check_observed_matrix(peer, book, task, authored, strength, observation):
     authored = struct.unpack('<288h',authored)
     nums = [p*(100-strength)+q*strength for p,q in zip(src,authored,strict=True)]
     mixed = [(1 if n>=0 else -1)*((abs(n)+50)//100) for n in nums]
-    a,e,arg,out=(book+n for n in (0x5400,0x5700,0x5750,0x5780))
+    a,e,arg,out=((book if work is None else work)+n for n in (0x5400,0x5700,0x5750,0x5780))
     m=peer.mu
     f=peer.SCRATCH+0x20000-len(family)  # an overread would cross the mapped region
     m.mem_write(a,struct.pack('<II',0,task+DESC))
@@ -900,13 +900,13 @@ def check_observed_matrix(peer, book, task, authored, strength, observation):
     print(f'[PASS] Held photo {strength}%: native family {family_id} ({terms} terms), 432 matrix values match')
 
 
-def check_observed_cc1(peer, book, task, author, strength, observation):
+def check_observed_cc1(peer, book, task, author, strength, observation, *, work=None):
     raw,expanded = observation
     src = struct.unpack('<24h',raw)
     target = struct.unpack('<24h',author)
     # This ordinary stock case has zero dynamic correction.
     assert struct.unpack('<24h',expanded) == tuple(src[i%8]+(src[i] if i>=8 else 0) for i in range(24))
-    a,b,r,d,e,arg,out = (book+n for n in (0x5000,0x5020,0x5080,0x5100,0x5140,0x5180,0x5200))
+    a,b,r,d,e,arg,out = ((book if work is None else work)+n for n in (0x5000,0x5020,0x5080,0x5100,0x5140,0x5180,0x5200))
     m = peer.mu
     m.mem_write(a,struct.pack('<II',0,task+DESC))
     m.mem_write(b,struct.pack('<III',0,0,task+DESC+0x24))
@@ -929,7 +929,7 @@ def check_observed_cc1(peer, book, task, author, strength, observation):
     print(f'[PASS] Held photo {strength}%: stock main CC1 observation -> 24 mixed halfwords; stale output rejected')
 
 
-def check_direct_photo_gamma(peer, book, task, ticket, doc, strength):
+def check_direct_photo_gamma(peer, book, task, ticket, doc, strength, *, work=None):
     from test_calibrated_strength import expected_gamma
     # One explicitly supplied native weak endpoint. Photo column is the
     # request, not the column from which stock eventually found a record.
@@ -940,7 +940,7 @@ def check_direct_photo_gamma(peer, book, task, ticket, doc, strength):
         f.seek((int(va,0) if isinstance(va,str) else va)-BASE)
         stock = f.read(576)
     assert hashlib.sha256(stock[:572]).hexdigest() == row['sha256_first_572']
-    record, y, seg, inp, out = (book+n for n in (0x4000,0x4300,0x4600,0x4640,0x4800))
+    record, y, seg, inp, out = ((book if work is None else work)+n for n in (0x4000,0x4300,0x4600,0x4640,0x4800))
     mem = peer.mu
     mem.mem_write(record, stock)
     mem.mem_write(y, stock[:516])
