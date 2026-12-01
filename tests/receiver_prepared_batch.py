@@ -2,7 +2,7 @@
 Stop at dispatcher entry to invoke preparation on another stack, then resume
 factory dispatch with a private pointer or return without dispatch on rejection.
 No installed interception. All 196 pre-callbacks execute in original order;
-189 main handlers execute; 7 explicit context/external-call exceptions remain
+190 main handlers execute; 6 explicit context/external-call exceptions remain
 skipped. Diagnostic logger,
 OSAL and sync are stubs. Private-copy lifetime after
 those omitted consumers is NOT established.
@@ -14,6 +14,7 @@ import struct
 from unicorn import UC_HOOK_CODE,UC_HOOK_MEM_WRITE,UC_HOOK_MEM_READ
 from factory_color_pre_callbacks import ROWS,GETTER
 from audit_batch_pre_callbacks import inventory
+from receiver_archived_parameters import bound as bound_parameters,CODE as PARAMETER_CODE,LOCK as PARAMETER_LOCK,UNLOCK as PARAMETER_UNLOCK
 from factory_4103_virtual import OBJ,TABLE as VTABLE,FLAG,VIRTUAL,INIT,bind_factory_object,DIGESTS
 from audit_4022_4023_context import SPANS as CONTEXT_SPANS,CONTEXT
 OPTIONS=0x07609000
@@ -31,7 +32,7 @@ SPANS+=tuple((lo,hi) for _,lo,hi,_ in ROWS)+((GETTER[0],GETTER[1]),)
 PRE={command:lo for command,lo,_,_ in ROWS}
 # Conservative union of exceptions from the independent two-input audit.
 # Context/virtual-dependent handlers remain omitted here rather than seeded.
-OMITTED={0x4008,0x4023,0x4097,0x40a2,0x40ac,0x4155,0x4178}
+OMITTED={0x4008,0x4023,0x4097,0x40a2,0x4155,0x4178}
 STUBS=(RX,RELEASE,0x659a2c,0x638c70,0x638814,0xbba6cc,0xbdf3e2)
 
 @contextmanager
@@ -78,7 +79,7 @@ def check(p,wire,expected,*,source=SRC,length=None,color_trace=False,direct=Fals
     extra=tuple((pre,pre+0x800) for pre in sorted(set(all_pre.values())))
     extra+=tuple((v,v+0x400) for k,v in main.items() if k not in OMITTED)+((0x95aa54,0x95aaea),(0xbc8008,0xbc8012))
     extra+=(*VIRTUAL,*INIT,(VTABLE+0x16c,VTABLE+0x170))
-    with environment(p,extra):
+    with environment(p,extra), bound_parameters(p):
         m=p.mu
         m.reg_write(SP,STACK);bind_factory_object(m)
         assert 0<=virtual_flag<=255;m.mem_write(FLAG,bytes([virtual_flag]))
@@ -97,17 +98,25 @@ def check(p,wire,expected,*,source=SRC,length=None,color_trace=False,direct=Fals
         events=[];handlers=[];writes=[];input_writes=[];phase=['before'];selected=[];pre_callbacks=[]
         executed=[];pre_reads=[];logs=[];active_pre=[None];pre_writes=[]
         active_main=[None];main_return=[0];main_executed=[];skipped=[];main_stores=[]
+        parameter_events=[];parameter_ids=[];parameter_held=[False]
         def trace(vm,pc,n,_):
             r=vm.reg_read;put=vm.reg_write
+            if pc in (PARAMETER_LOCK,PARAMETER_UNLOCK):
+                assert active_main[0]==0x40ac and r(R0)==0x1234
+                assert parameter_held[0]==(pc==PARAMETER_UNLOCK)
+                parameter_held[0]=pc==PARAMETER_LOCK;parameter_events.append(pc)
+                put(R0,0);put(PC,r(LR));return
+            if pc==0xc83c08:
+                assert active_main[0]==0x40ac;parameter_ids.append(r(R0))
             if active_main[0] is not None:
                 if pc==main_return[0]:active_main[0]=None
                 else:
                     command=active_main[0];entry=main[command]
-                    assert entry<=pc<entry+0x400 or (command in (0x407e,0x407f,0x4080) and 0x95aa54<=pc<0x95aaea) or (command==0x4022 and 0xbc8008<=pc<0xbc8012) or (command==0x4103 and any(lo<=pc and pc+n<=hi for lo,hi in VIRTUAL)),('new handler path',hex(command),hex(pc))
+                    assert entry<=pc<entry+0x400 or (command in (0x407e,0x407f,0x4080) and 0x95aa54<=pc<0x95aaea) or (command==0x4022 and 0xbc8008<=pc<0xbc8012) or (command==0x4103 and any(lo<=pc and pc+n<=hi for lo,hi in VIRTUAL)) or (command==0x40ac and any(lo<=pc and pc+n<=hi for lo,hi in PARAMETER_CODE)),('new handler path',hex(command),hex(pc))
                     if pc not in decoded:decoded[pc]=next(md.disasm(raw[pc-VA_BASE:pc-VA_BASE+n],pc))
                     ins=decoded[pc]
                     if ins.mnemonic in ('bl','blx'):
-                        assert (command in (0x407e,0x407f,0x4080) and ins.op_str=='#0x95aa54') or (command==0x4022 and ins.op_str=='#0xbc8008') or (command==0x4103 and ins.op_str in ('#0x844fd4','#0x8916ce')),('new call',hex(command),hex(pc),ins.op_str)
+                        assert (command in (0x407e,0x407f,0x4080) and ins.op_str=='#0x95aa54') or (command==0x4022 and ins.op_str=='#0xbc8008') or (command==0x4103 and ins.op_str in ('#0x844fd4','#0x8916ce')) or (command==0x40ac and ins.op_str in ('#0x384dfc','#0x4f8b70','#0x566c70','#0xc83c08','#0xc83b4e','#0xc842e4','#0xc8437a','#0xc843ae','#0x6750c0','#0x64b8f8','#0x64bc40')),('new call',hex(command),hex(pc),ins.op_str)
                     return
             if pc==RX:
                 assert r(R0)==Q and r(a.UC_ARM_REG_R2)==0xffffffff
@@ -190,7 +199,9 @@ def check(p,wire,expected,*,source=SRC,length=None,color_trace=False,direct=Fals
                 assert len(logs)==(sum(expected[row[2]+8]!=0 for row in COLORS) if color_trace else 0)
                 for at in table_rows.values():assert bytes(m.mem_read(at+12,4))==bytes(4)
                 assert main_executed==[r.command for r,_,_ in pre_rows if r.command not in OMITTED]
-                assert set(skipped)==OMITTED and len(main_executed)==189
+                assert set(skipped)==OMITTED and len(main_executed)==190
+                assert not parameter_held[0] and parameter_events==[PARAMETER_LOCK,PARAMETER_UNLOCK]*len(parameter_ids)
+                assert len(parameter_ids)>=2
                 assert all(SETTINGS<=addr and addr+n<=SETTINGS+0xef4 for _,addr,n,_ in main_stores)
                 color_writes=[w for w in writes if any(lo<=w[0]<hi for _,_,_,lo,hi,_,_ in COLORS)]
                 assert len(color_writes)==9 and struct.unpack('<I',m.mem_read(SETTINGS+COUNT,4))==(1,)
@@ -203,15 +214,15 @@ def check(p,wire,expected,*,source=SRC,length=None,color_trace=False,direct=Fals
             result=(bytes(m.mem_read(SETTINGS,0xef4)),tuple(main_stores),tuple(writes),
                     tuple(executed),tuple(handlers),tuple(logs),tuple(events),
                     tuple((target,ptr-body) for target,ptr in pre_callbacks),
-                    tuple((ptr-body,n) for ptr,n in pre_reads),tuple(skipped))
+                    tuple((ptr-body,n) for ptr,n in pre_reads),tuple(skipped),tuple(parameter_ids),tuple(parameter_events))
         finally:
             if hook is not None:m.hook_del(hook)
             m.hook_del(wh);m.hook_del(ih);m.hook_del(ph);m.hook_del(pw)
-    print('PASS receiver -> direct native ->' if direct else 'PASS receiver -> private preparation ->', 'rejected' if expected is None else f'196 pre-callbacks + 189 main handlers ({len(main_stores)} settings stores); 7 explicit skips', '-> release original once; color pre-callbacks:', 'none' if expected is None else 'diagnostic comparison' if color_trace else 'disabled comparison')
+    print('PASS receiver -> direct native ->' if direct else 'PASS receiver -> private preparation ->', 'rejected' if expected is None else f'196 pre-callbacks + 190 main handlers ({len(main_stores)} settings stores); 6 explicit skips', '-> release original once; color pre-callbacks:', 'none' if expected is None else 'diagnostic comparison' if color_trace else 'disabled comparison')
     return result
 
 def compare_native(p,wire,clean,*,color_trace=False):
     native=check(p,clean,clean,direct=True,color_trace=color_trace)
     restored=check(p,wire,clean,color_trace=color_trace)
     assert restored==native,'direct and private-copy receiver observations differ'
-    print('PASS direct versus prepared: all 3828 settings bytes and ordered writes/callbacks match; only input pointer bases normalized; 7 handlers still omitted.')
+    print('PASS direct versus prepared: all 3828 settings bytes and ordered writes/callbacks match; only input pointer bases normalized; 6 handlers still omitted.')
