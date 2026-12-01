@@ -160,6 +160,12 @@ def run(folder,tmp):
         assert resolve(wire)==(0,original,b'\xfe'*72)
         result=sender.native.receive(wire)
         assert result.batch_count==1 and result.writes[0].value==original[0x1c8]
+    from receiver_prepared_batch import check as receiver_check
+    for original,wire in relayed:receiver_check(p,wire,original)
+    damaged=bytearray(relayed[0][1]);damaged[-1]^=1
+    receiver_check(p,bytes(damaged),None)
+    receiver_check(p,relayed[0][1],None,source=0x80020003)
+    receiver_check(p,relayed[0][1],None,length=2639)
     task_handoff(tmp,p,sender,resolve,relayed[:2],ids,linked_tasks=True,partial=partial)
     assert not any(lo<=0x4300000<=hi for lo,hi,_ in p.mu.mem_regions()),'unexpected separate task extension'
     # Re-enter CP color initialization without zero-filling RAM in the VM.
