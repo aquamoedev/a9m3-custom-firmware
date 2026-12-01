@@ -3,6 +3,9 @@ Factory sender/create_msg/libc memcpy execute; OSAL allocation/locks/transport
 and C++ setup are stubs. The native formatter body and scheduling remain fixtures.
 """
 import argparse
+import hashlib
+from elftools.elf.elffile import ELFFile
+from audit_build_id_osal_headers import file_bytes
 from pathlib import Path
 import struct
 import tempfile
@@ -24,6 +27,11 @@ def run(folder,tmp):
     s=Scenario(*component_modules(folder),ap_type=Host);h=s.ap
     assert h.request(ap.REQ_PREVIEW,0)==0
     with (folder/'lib/appFw.so').open('rb') as f:
+        elf=ELFFile(f)
+        for va,n,digest in ((0x31c771c,12,'f5eea4903ecd392928c36ff93495c3957c95713f6b3ae8ab0f22669cb035d020'),
+                            (0x3325bf0,48,'f49c75ee00bd96a2c5be69253453373d0b6e110bd0ebec1236ce7463b116d7f9'),
+                            (0x32c79ac,8,'2b12ab9a1e9c54524d1eab81d59bda06f1e5800f6ac655731ba3d88de58f0c85')):
+            assert hashlib.sha256(file_bytes(f,elf,va,n)).hexdigest()==digest
         f.seek(SEND);gate=f.read(4);f.seek(0x31c9590);entry=f.read(4)
     sender=OrdinarySend(h,gate,entry);attach(h,tmp,False,projector=True)
     restore=attach(s.cp,tmp,True)
@@ -41,8 +49,18 @@ def run(folder,tmp):
             h.mu.mem_write(original,bytes(batch));h.inline_running=True
             h.mu.reg_write(X[5],0);h.mu.reg_write(X[6],settings);h.mu.reg_write(X[7],epoch)
             before_sp=h.stack_top-0x400
+            low=[before_sp];at=[0]
+            def stack_sample(vm,pc,n,_):
+                sp=vm.reg_read(SP)
+                if sp<low[0]:low[0]=sp;at[0]=pc
+            trace=h.mu.hook_add(ap.uc.UC_HOOK_CODE,stack_sample)
             try:h.call('__inline_send',0x90030001,original,2640,0,0)
-            finally:h.inline_running=False
+            finally:
+                h.mu.hook_del(trace);h.inline_running=False
+            depth=before_sp-low[0]
+            assert depth%16==0
+            assert (depth<512) if not epoch else (depth>2644)
+            print(f'Observed stack below adapter entry: {depth} B; epoch={epoch}, ordinary={ordinary}, selector={selector}; low PC={at[0]:#x}')
             assert h.mu.reg_read(SP)==before_sp and bytes(h.mu.mem_read(original,2640))==batch
             assert len(h.native_entries)==len(packets)==1 and packets[0][1]==0x80020002
             ptr=h.native_entries[0]
