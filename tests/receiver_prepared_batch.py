@@ -2,11 +2,13 @@
 Stop at dispatcher entry to invoke preparation on another stack, then resume
 factory dispatch with a private pointer or return without dispatch on rejection.
 No installed interception. All 196 pre-callbacks execute in original order;
-187 non-color handler bodies are still skipped. Diagnostic logger,
+186 main handlers execute; 10 explicit context/external-call exceptions remain
+skipped. Diagnostic logger,
 OSAL and sync are stubs. Private-copy lifetime after
 those omitted consumers is NOT established.
 """
 from contextlib import contextmanager
+from capstone import Cs,CS_ARCH_ARM,CS_MODE_THUMB
 import hashlib
 import struct
 from unicorn import UC_HOOK_CODE,UC_HOOK_MEM_WRITE,UC_HOOK_MEM_READ
@@ -24,6 +26,9 @@ SPANS=(*CODE,(0x38e3b8,0x38e3cc),(START,0x504e58),(0xc86a48,0xc86a4e),
        (0xa1e4de,0xa1e4ec),(0x95b876,0x95b878))
 SPANS+=tuple((lo,hi) for _,lo,hi,_ in ROWS)+((GETTER[0],GETTER[1]),)
 PRE={command:lo for command,lo,_,_ in ROWS}
+# Conservative union of exceptions from the independent two-input audit.
+# Context/virtual-dependent handlers remain omitted here rather than seeded.
+OMITTED={0x4008,0x4022,0x4023,0x4097,0x40a2,0x40ac,0x4103,0x4155,0x415f,0x4178}
 STUBS=(RX,RELEASE,0x659a2c,0x638c70,0x638814,0xbba6cc,0xbdf3e2)
 
 @contextmanager
@@ -54,11 +59,14 @@ def environment(p,extra_spans=()):
 
 def check(p,wire,expected,*,source=SRC,length=None,color_trace=False):
     length=len(wire) if length is None else length
-    _,pre_rows=inventory()
+    raw,pre_rows=inventory()
+    main={r.command:r.handler for r,_,_ in pre_rows}
+    md=Cs(CS_ARCH_ARM,CS_MODE_THUMB);decoded={}
     all_pre={r.command:pre&~1 for r,pre,_ in pre_rows}
     # Windows are admission bounds, not asserted function extents. Unknown
     # execution inside them is still constrained to the current callback.
     extra=tuple((pre,pre+0x800) for pre in sorted(set(all_pre.values())))
+    extra+=tuple((v,v+0x400) for k,v in main.items() if k not in OMITTED)+((0x95aa54,0x95aaea),)
     with environment(p,extra):
         m=p.mu;m.mem_write(MESSAGE-12,struct.pack('<II',source,length));m.mem_write(MESSAGE,bytes(wire))
         m.mem_write(RECEIPT,b'\xa5'*2720);m.mem_write(SETTINGS,bytes(0xef4))
@@ -72,8 +80,19 @@ def check(p,wire,expected,*,source=SRC,length=None,color_trace=False):
                 if color_trace:m.mem_write(at+12,struct.pack('<I',1)) # diagnostic comparison input
         events=[];handlers=[];writes=[];input_writes=[];phase=['before'];selected=[];pre_callbacks=[]
         executed=[];pre_reads=[];logs=[];active_pre=[None];pre_writes=[]
+        active_main=[None];main_return=[0];main_executed=[];skipped=[];main_stores=[]
         def trace(vm,pc,n,_):
             r=vm.reg_read;put=vm.reg_write
+            if active_main[0] is not None:
+                if pc==main_return[0]:active_main[0]=None
+                else:
+                    command=active_main[0];entry=main[command]
+                    assert entry<=pc<entry+0x400 or (command in (0x407e,0x407f,0x4080) and 0x95aa54<=pc<0x95aaea),('new handler path',hex(command),hex(pc))
+                    if pc not in decoded:decoded[pc]=next(md.disasm(raw[pc-VA_BASE:pc-VA_BASE+n],pc))
+                    ins=decoded[pc]
+                    if ins.mnemonic in ('bl','blx'):
+                        assert command in (0x407e,0x407f,0x4080) and ins.op_str=='#0x95aa54',('new call',hex(command),hex(pc),ins.op_str)
+                    return
             if pc==RX:
                 assert r(R0)==Q and r(a.UC_ARM_REG_R2)==0xffffffff
                 if events:events.append('next');vm.emu_stop();return
@@ -94,8 +113,10 @@ def check(p,wire,expected,*,source=SRC,length=None,color_trace=False):
             elif pc==HANDOFF:
                 ptr=r(R0);handler=r(R1)&~1;handlers.append(handler)
                 assert RECEIPT+80<=ptr<RECEIPT+2720
-                if handler in {row[3] for row in COLORS}:return
-                put(R0,1);put(PC,r(LR));return
+                command=executed[-1];assert handler==main[command]
+                if command not in OMITTED:
+                    active_main[0]=command;main_return[0]=r(LR)&~1;main_executed.append(command);return
+                skipped.append(command);put(R0,1);put(PC,r(LR));return
             elif pc==RELEASE:
                 assert (r(R0),r(R1))==(Q,MESSAGE);events.append('release')
             elif pc in (0x95b876,0x38e10c,0x95a11a):
@@ -114,6 +135,7 @@ def check(p,wire,expected,*,source=SRC,length=None,color_trace=False):
             pc=vm.reg_read(PC)
             if active_pre[0] is not None:pre_reads.append((addr,n))
         def pre_write(vm,t,addr,n,value,u):
+            if active_main[0] is not None and not RAM+0xe000<=addr<STACK:main_stores.append((active_main[0],addr,n,value))
             if active_pre[0] is not None and not RAM+0xe000<=addr<STACK:pre_writes.append((addr,n,value))
         pw=m.hook_add(UC_HOOK_MEM_WRITE,pre_write)
         ph=m.hook_add(UC_HOOK_MEM_READ,on_read,begin=RECEIPT+80,end=RECEIPT+2719)
@@ -148,11 +170,15 @@ def check(p,wire,expected,*,source=SRC,length=None,color_trace=False):
                 assert pre_reads==([(RECEIPT+80+row[2]+8,1) for row in COLORS] if color_trace else [])
                 assert len(logs)==(sum(expected[row[2]+8]!=0 for row in COLORS) if color_trace else 0)
                 for at in table_rows.values():assert bytes(m.mem_read(at+12,4))==bytes(4)
-                assert len(writes)==10 and struct.unpack('<I',m.mem_read(SETTINGS+COUNT,4))==(1,)
+                assert main_executed==[r.command for r,_,_ in pre_rows if r.command not in OMITTED]
+                assert set(skipped)==OMITTED and len(main_executed)==186
+                assert all(SETTINGS<=addr and addr+n<=SETTINGS+0xef4 for _,addr,n,_ in main_stores)
+                color_writes=[w for w in writes if any(lo<=w[0]<hi for _,_,_,lo,hi,_,_ in COLORS)]
+                assert len(color_writes)==9 and struct.unpack('<I',m.mem_read(SETTINGS+COUNT,4))==(1,)
                 for _,_,off,_,_,dest,width in COLORS:
                     assert bytes(m.mem_read(SETTINGS+dest,width))==bytes([expected[off+8]])+bytes(width-1)
                 assert m.mem_read(0x1bc83b0,1)==b'\1'
         finally:
             if hook is not None:m.hook_del(hook)
             m.hook_del(wh);m.hook_del(ih);m.hook_del(ph);m.hook_del(pw)
-    print('PASS receiver -> private preparation ->', 'rejected' if expected is None else '196 pre-callbacks + 196 dispatches/9 native color writes', '-> release original once; color pre-callbacks:', 'none' if expected is None else 'diagnostic comparison' if color_trace else 'disabled comparison')
+    print('PASS receiver -> private preparation ->', 'rejected' if expected is None else f'196 pre-callbacks + 186 main handlers ({len(main_stores)} settings stores); 10 explicit skips', '-> release original once; color pre-callbacks:', 'none' if expected is None else 'diagnostic comparison' if color_trace else 'disabled comparison')
