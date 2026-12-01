@@ -223,7 +223,12 @@ def run(folder,tmp,*,tasks=False):
     assert all(w[i]==full_headers[i] for i in range(len(w)) if i not in OFFSETS)
     changed=bytearray(w);changed[0x144]^=1
     assert resolve(changed)==(0xffffffff,changed,b'\xfe'*72)
-    print('PASS codec retains all initialized factory headers/constants; non-color corruption is rejected by whole-batch CRC.')
+    from factory_batch_unheaded_records import check as late_values
+    for packet in late_values():
+        rc,wire=encode(packet,epoch,ids[0]);assert rc==1 and resolve(wire)==(1,packet,ids[0])
+        changed=bytearray(wire);changed[0xa30]^=1
+        assert resolve(changed)==(0xffffffff,changed,b'\xfe'*72)
+    print('PASS codec retains initialized headers/constants and late unheaded payloads; non-color corruption is rejected by whole-batch CRC.')
     fl3=bytearray(tagged[0][0]);fl3[0x1c8]=0x14;fl3=bytes(fl3)
     assert encode(fl3,0,None)==restore(fl3,0,None)==(0,fl3)
     assert encode(fl3,epoch,ids[0])==(-1,fl3)

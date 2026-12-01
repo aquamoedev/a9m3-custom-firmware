@@ -1,5 +1,6 @@
 """Run the whole factory AP initialization up to its first value encoder.
-This produces ALL native record headers, not only the nine color records.
+This covers the whole header-initialization phase, not only nine color records.
+Two CP-dispatched records have zero embedded headers at this phase.
 No claim that zero-valued records form a valid full settings invocation.
 """
 from pathlib import Path
