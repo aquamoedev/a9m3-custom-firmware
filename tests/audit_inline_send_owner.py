@@ -23,7 +23,7 @@ class Host(APWithCP):
             self.native_entries.append(self.req_ptr);return
         return super()._on_code(m,addr,n,data)
 
-def run(folder,tmp):
+def run(folder,tmp,*,workspace=False):
     s=Scenario(*component_modules(folder),ap_type=Host);h=s.ap
     assert h.request(ap.REQ_PREVIEW,0)==0
     with (folder/'lib/appFw.so').open('rb') as f:
@@ -38,35 +38,72 @@ def run(folder,tmp):
     identity_at=s.cp.SCRATCH+0x4100
     assert s.cp.call(s.cp.syms['a9clut_cp_read_selection'],identity_at)
     identity=bytes(s.cp.mu.mem_read(identity_at,72))
-    h.syms['__inline_send']=h.syms['a9photo_send_inline']-h.bias
+    ws=h.scratch+0x26000
+    h.syms['__inline_send']=h.syms['a9photo_send_workspace_call' if workspace else 'a9photo_send_inline']-h.bias
     packets=[];events=install_sender(folder,h,2640,lambda raw,src:packets.append((raw,src)))
-    for epoch,ordinary,selector,base,want_tag in ((43,True,0,0,True),(0,True,0,0,False),(43,True,11,11,False),(43,False,0,0,False)):
+    cases=[(43,True,0,0,True,0),(0,True,0,0,False,0),(43,True,11,11,False,0),(43,False,0,0,False,0)]
+    if workspace:cases.append((43,True,0,0,False,1))
+    for epoch,ordinary,selector,base,want_tag,busy in cases:
+        h.mu.mem_write(ws-4,b'\xa5'*4+struct.pack('<II',busy,epoch)+b'\xcd'*2640+b'\xa5'*4)
         h.native_entries=[];packets.clear();events.clear()
         original=h.scratch+0x23000
         def send():
             settings=h.scratch+0x18000;raw=bytes(h.mu.mem_read(settings,0xd88))
             batch=bytearray(sender.encode(raw));batch[RECORD_OFFSET:RECORD_OFFSET+12]=encode_record(raw)
             h.mu.mem_write(original,bytes(batch));h.inline_running=True
-            h.mu.reg_write(X[5],0);h.mu.reg_write(X[6],settings);h.mu.reg_write(X[7],epoch)
+            h.mu.reg_write(X[5],0);h.mu.reg_write(X[6],settings);h.mu.reg_write(X[7],ws if workspace else epoch)
             before_sp=h.stack_top-0x400
             low=[before_sp];at=[0]
             def stack_sample(vm,pc,n,_):
+                if nested[0]:return
                 sp=vm.reg_read(SP)
                 if sp<low[0]:low[0]=sp;at[0]=pc
             trace=h.mu.hook_add(ap.uc.UC_HOOK_CODE,stack_sample)
-            try:h.call('__inline_send',0x90030001,original,2640,0,0)
+            reentered=[];nested=[False]
+            def pause(vm,pc,n,_):
+                reentered.append(True);vm.emu_stop()
+            rh=h.mu.hook_add(ap.uc.UC_HOOK_CODE,pause,begin=h.bias+ENTRY,end=h.bias+ENTRY) if workspace and want_tag else None
+            try:
+                if rh is None:h.call('__inline_send',0x90030001,original,2640,0,0)
+                else:
+                    # Stop/resume at an instruction boundary, never recursively
+                    # call emu_start from a Unicorn C callback.
+                    for reg,value in zip(X[:5],(0x90030001,original,2640,0,0)):h.mu.reg_write(reg,value)
+                    h.mu.reg_write(SP,before_sp);h.mu.reg_write(X[30],h.ret_sentinel)
+                    h.mu.emu_start(h.bias+h.syms['__inline_send'],h.ret_sentinel,count=200000)
+                    assert h.mu.reg_read(ap.A64.UC_ARM64_REG_PC)==h.bias+ENTRY
+                    h.mu.hook_del(rh);rh=None
+                    assert bytes(h.mu.mem_read(ws,4))==struct.pack('<I',1)
+                    saved=h.mu.context_save();saved_raw=h.raw;saved_ptr=h.req_ptr
+                    contents=bytes(h.mu.mem_read(ws,2648));inner=original+0x1000
+                    h.mu.mem_write(inner,bytes(batch));h.stack_top-=0x10000;nested[0]=True
+                    h.mu.reg_write(X[5],0);h.mu.reg_write(X[6],settings);h.mu.reg_write(X[7],ws)
+                    try:h.call('__inline_send',0x90030001,inner,2640,0,0)
+                    finally:h.stack_top+=0x10000;h.mu.context_restore(saved);nested[0]=False
+                    assert h.native_entries==[saved_ptr,inner] and packets==[(bytes(batch),0x80020002)]
+                    assert events==['alloc','source','copy','lock','send','unlock'] and bytes(h.mu.mem_read(ws,2648))==contents
+                    h.req_ptr=saved_ptr;h.raw=saved_raw;h.native_entries.clear();packets.clear();events.clear()
+                    h.mu.emu_start(h.bias+ENTRY,h.ret_sentinel,count=200000)
+                    assert h.mu.reg_read(ap.A64.UC_ARM64_REG_PC)==h.ret_sentinel
             finally:
                 h.mu.hook_del(trace);h.inline_running=False
+                if rh is not None:h.mu.hook_del(rh)
+            if workspace and want_tag:assert reentered==[True]
             depth=before_sp-low[0]
             assert depth%16==0
-            assert (depth<512) if not epoch else (depth>2644)
+            if workspace:
+                assert depth<1536
+                assert bytes(h.mu.mem_read(ws,8))==struct.pack('<II',busy,epoch)
+                assert bytes(h.mu.mem_read(ws-4,4))==bytes(h.mu.mem_read(ws+2648,4))==b'\xa5'*4
+                if busy:assert bytes(h.mu.mem_read(ws+8,2640))==b'\xcd'*2640
+            else:assert (depth<512) if not epoch else (depth>2644)
             print(f'Observed stack below adapter entry: {depth} B; epoch={epoch}, ordinary={ordinary}, selector={selector}; low PC={at[0]:#x}')
             assert h.mu.reg_read(SP)==before_sp and bytes(h.mu.mem_read(original,2640))==batch
             assert len(h.native_entries)==len(packets)==1 and packets[0][1]==0x80020002
             ptr=h.native_entries[0]
             assert (ptr!=original)==want_tag
             if want_tag:
-                assert before_sp-4096<=ptr<before_sp and packets[0][0]!=batch
+                assert (ptr==ws+8 if workspace else before_sp-4096<=ptr<before_sp) and packets[0][0]!=batch
                 # Actual Thumb codec verifies identity and CRC; just stripping
                 # marker bytes could hide a mismatched or corrupt tag.
                 assert restore(packets[0][0],epoch,identity)==(1,bytes(batch))
@@ -74,8 +111,9 @@ def run(folder,tmp):
             assert events==['alloc','source','copy','lock','send','unlock']
         sender.run(DEFAULTS,sequence=SEQ,native_values=DEFAULTS,ordinary=ordinary,selector=selector,base=base,
                    during=send,apply=ordinary and selector==0,receive=False)
-    print('PASS synchronous AP adapter: one factory send, stack copy only for eligible source, native fallbacks keep original pointer; original bytes and SP preserved.')
+    print('PASS synchronous AP adapter:', 'workspace busy/reentrant fallback preserved the outer packet;' if workspace else 'stack copy isolated;', 'one factory send per invocation; native fallbacks keep original pointer; original bytes and SP preserved.')
 
 if __name__=='__main__':
-    p=argparse.ArgumentParser(description=__doc__);p.add_argument('components',type=Path)
-    with tempfile.TemporaryDirectory() as d:run(p.parse_args().components,Path(d))
+    p=argparse.ArgumentParser(description=__doc__);p.add_argument('components',type=Path);p.add_argument('--workspace',action='store_true')
+    args=p.parse_args()
+    with tempfile.TemporaryDirectory() as d:run(args.components,Path(d),workspace=args.workspace)

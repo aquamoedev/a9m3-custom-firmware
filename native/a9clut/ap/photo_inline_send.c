@@ -21,3 +21,16 @@ void a9photo_send_inline(uint32_t queue,const uint8_t *packet,size_t n,uint32_t 
     }
     send_candidate(queue,packet,n,api,reply,reply_n,settings,epoch);
 }
+
+void a9photo_send_workspace_call(uint32_t queue,const uint8_t *packet,size_t n,uint32_t api,
+                                void *reply,size_t reply_n,const uint8_t *settings,a9photo_send_workspace *ws){
+    uint32_t expected=0;
+    if(!ws || !settings || !packet || n!=0xa50u || queue!=0x90030001u || api || reply || reply_n ||
+       !ws->output.epoch || !__atomic_compare_exchange_n(&ws->busy,&expected,1u,0,__ATOMIC_ACQUIRE,__ATOMIC_RELAXED)){
+        clut_exec_infra_cmd(queue,packet,n,api,reply,reply_n);
+        return;
+    }
+    int result=a9photo_project_inline(queue,packet,n,api,reply,reply_n,settings,&ws->output);
+    clut_exec_infra_cmd(queue,result==1 ? ws->output.wire : packet,n,api,reply,reply_n);
+    __atomic_store_n(&ws->busy,0u,__ATOMIC_RELEASE);
+}
