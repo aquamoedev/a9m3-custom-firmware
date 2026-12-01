@@ -21,6 +21,8 @@ static void cp_zero(void *dst, uint32_t n) {
 
 /* Boot initialization (called once from ARM boot_mmu_wrapper after mapping CLUT_RW/RX) */
 void a9clut_cp_boot_init(void) {
+    extern void a9clut_unified_reset(void);
+    a9clut_unified_reset();
 #ifdef A9PHOTO_INLINE_RESEARCH
     a9photo_dir_retire();
 #ifdef A9CLUT_PHOTO_TASKS

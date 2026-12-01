@@ -1,9 +1,9 @@
 """Execute factory CP boot table construction + SOLID RTOS MMU init (loc_6679D8)
 + SOLID_HEAP allocation (sub_66835C), keeping the candidate's real hooks.
 Verifies BOTH DRAM mode (0) and OSPI-NOR XIP mode (1):
-  - CLUT_RW (0x0010A000..0x0010FFFF) maps to PA 0x0010A000 (RW, XN=1)
-  - CLUT_RX (0x00110000..0x00127FFF) maps to PA 0x00110000 (mode 0) or
-    PA 0xD0208000 (mode 1) (RO, XN=0 EXECUTABLE)
+  - CLUT_RW (0x0010A000..0x00111FFF) maps to PA 0x0010A000 (RW, XN=1)
+  - CLUT_RX (0x00112000..0x00127FFF) maps to PA 0x00112000 (mode 0) or
+    PA 0xD020A000 (mode 1) (RO, XN=0 EXECUTABLE)
   - SOLID sub_670A08 + loc_6679D8 BOOT mapping + SOLID_HEAP preserve all 30 PTEs!
 Bounded flat-memory replay: MMU enable/cache instructions and intermediate
 startup functions are not executed. BSS clearing and L1/L2 alias copies are
@@ -20,7 +20,7 @@ from factory_still_job_buffers import STOCK,CP_SHA,VA_BASE
 
 START,STOP,MAP,CONFIG=0x108398,0x108728,0x108768,0x128000
 POST_MMU_SITE,POST_MMU_NEXT=0x108758,0x10875C
-RW,RX=range(0x10a000,0x110000,4096),range(0x110000,0x128000,4096)
+RW,RX=range(0x10a000,0x112000,4096),range(0x112000,0x128000,4096)
 
 
 def build(image,mode,run_solid=False):
@@ -91,14 +91,14 @@ def run(folder):
             off=site-VA_BASE;reverted[off:off+4]=stock[off:off+4]
         old=build(bytes(reverted),mode,run_solid=True)
         assert all(old[5](va)&1==0 and old[6](va)&1==1 for va in RX)
-        print(f'mode={mode}: negative control without SOLID retention makes all 24 RX pages XN=1')
+        print(f'mode={mode}: negative control without SOLID retention makes all 22 RX pages XN=1')
         rw_attr=b[5](0x1374000)&4095;rx_attr=b[5](CONFIG)&4095
         assert (rx_attr&1)==0 and (rw_attr&1)==1  # RX executable (XN=0), RW non-exec (XN=1)
         diffs={i for i,(x,y) in enumerate(zip(struct.iter_unpack('<I',a[4]),struct.iter_unpack('<I',b[4]),strict=True)) if x!=y}
         changed=set()
-        rx_pa_base=0xd0208000 if mode else 0x00110000
+        rx_pa_base=0xd020a000 if mode else 0x00112000
         for va in (*RW,*RX):
-            want_pa=va if va in RW else rx_pa_base+(va-0x110000)
+            want_pa=va if va in RW else rx_pa_base+(va-0x112000)
             want_desc=want_pa|(rw_attr if va in RW else rx_attr)
             assert b[5](va)==want_desc, f'pre-SOLID mismatch @ {va:#x}: {b[5](va):#x} != {want_desc:#x}'
             assert b[6](va)==want_desc, f'post-SOLID mismatch @ {va:#x}: {b[6](va):#x} != {want_desc:#x}'
@@ -107,7 +107,7 @@ def run(folder):
         assert diffs==changed and len(diffs)==30 and rw_attr!=rx_attr
         text=b[5](CONFIG)&~4095
         assert text==(0xd0220000 if mode else CONFIG)
-        print(f'mode={mode}: PASS! text PA={text:#x}, CLUT_RX PA={rx_pa_base:#x}, ALL 6 RW + 24 RX (XN=0) PTEs retained after SOLID loc_6679D8 + SOLID_HEAP!')
+        print(f'mode={mode}: PASS! text PA={text:#x}, CLUT_RX PA={rx_pa_base:#x}, ALL 8 RW + 22 RX (XN=0) PTEs retained after SOLID loc_6679D8 + SOLID_HEAP!')
 
 if __name__=='__main__':
     p=argparse.ArgumentParser(description=__doc__);p.add_argument('components',type=Path);run(p.parse_args().components)

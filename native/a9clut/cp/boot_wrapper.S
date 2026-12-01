@@ -7,9 +7,9 @@
  * - 0x001086D0: `bl 0x108768` (last stock MMU map_region BEFORE 0x108708 freezes
  *   L2 count [0x108d9c] into SOLID boot info and 0x108728 enables MMU+caches!).
  *   Patched to `bl a9clut_pre_mmu_map`: runs displaced 0x108768(r0..r3), maps
- *   CLUT_RW (0x0010A000, 24 KiB, PA=0x0010A000, flags=0xC), checks XIP mode
+ *   CLUT_RW (0x0010A000, 32 KiB, PA=0x0010A000, flags=0xC), checks XIP mode
  *   byte [0x03E42000] (identical to stock 0x1089E4), and maps CLUT_RX
- *   (0x00110000, 96 KiB, PA=0x00110000 if DRAM else 0xD0208000 if XIP,
+ *   (0x00112000, 88 KiB, PA=0x00112000 if DRAM else 0xD020A000 if XIP,
  *   flags=0xF) with MMU OFF so Core 0 & secondary cores share clean L1/L2.
  * - Paired with SOLID RTOS MMU retention patches in build_a9m3_combined.py:
  *   0x00670AAC/0x00670AC0 unmap [0, 0x0010A000) instead of [0, 0x00128000),
@@ -36,29 +36,29 @@ a9clut_pre_mmu_map:
     movt    r12, #0x0010
     blx     r12
 
-    /* 1. Map CLUT_RW: va=0x0010A000, size=0x6000, pa=0x0010A000, flags=0xC */
+    /* 1. Map CLUT_RW: va=0x0010A000, size=0x8000, pa=0x0010A000, flags=0xC */
     movw    r0, #0xA000
     movt    r0, #0x0010
-    movw    r1, #0x6000
+    movw    r1, #0x8000
     mov     r2, r0
     mov     r3, #0x0C
     movw    r12, #0x8768
     movt    r12, #0x0010
     blx     r12
 
-    /* 2. Map CLUT_RX: va=0x00110000, size=0x18000, flags=0xF.
-     * Match stock 0x1089E4 XIP check: PA=0x00110000 if [0x03E42000]==0,
-     * else OSPI-NOR XIP PA=0xD0208000 (= 0xD0200000 + 0x8000). */
+    /* 2. Map CLUT_RX: va=0x00112000, size=0x16000, flags=0xF.
+     * Match stock 0x1089E4 XIP check: PA=0x00112000 if [0x03E42000]==0,
+     * else OSPI-NOR XIP PA=0xD020A000 (= 0xD0200000 + 0xA000). */
     movw    r2, #0x2000
     movt    r2, #0x03E4
     ldrb    r2, [r2]
     cmp     r2, #0
-    movw    r0, #0x0000
+    movw    r0, #0x2000
     movt    r0, #0x0011
-    movw    r1, #0x8000
+    movw    r1, #0x6000
     movt    r1, #0x0001
     moveq   r2, r0
-    movwne  r2, #0x8000
+    movwne  r2, #0xA000
     movtne  r2, #0xD020
     mov     r3, #0x0F
     movw    r12, #0x8768

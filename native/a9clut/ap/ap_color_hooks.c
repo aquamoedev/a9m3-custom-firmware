@@ -1,4 +1,5 @@
 #include "ap_clut.h"
+#include "live_style_tag.h"
 
 /* ============================================================================
  * Sony A9M3 (4.00) AP Color Property & Power Lifecycle Hooks
@@ -249,6 +250,11 @@ int a9clut_apply_still_send(uint32_t queue, uint8_t *batch, size_t n, uint32_t a
     if (!a9clut_project_look(batch,n,A9CLUT_STILL_BATCH,&look,
                              table ? A9CLUT_CONTRAST_TABLE : A9CLUT_CONTRAST_DIRECT,
                              word_le(settings+0xf0),word_le(settings+0xf4))) return 0;
+    uint32_t serial_session=0;
+    uint32_t serial=a9clut_ap_live_serial(&serial_session);
+    if (serial && serial_session==look.session && batch[0x1c8]==0 &&
+        !batch[0x1c9] && !batch[0x1ca] && !batch[0x1cb])
+        live_tag_write(batch+0x1c9,serial);
     /* Describe the very copy used to format THIS batch, including when its
      * scalars equal native bytes. A later scope/global lookup can disagree.
      * Caller owns this result; it is not part of the stock transport. */

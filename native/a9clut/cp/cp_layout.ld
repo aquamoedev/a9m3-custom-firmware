@@ -3,8 +3,8 @@
  */
 MEMORY {
     SLACK   (rx)  : ORIGIN = 0x00108F20, LENGTH = 0x000000E0 /* 224 B boot-stub RX slack (0x108000..0x108FFF) */
-    CLUT_RW (rwx) : ORIGIN = 0x0010A000, LENGTH = 0x00006000 /* 24 KiB RW mapped at boot, retained by SOLID */
-    CLUT_RX (rx)  : ORIGIN = 0x00110000, LENGTH = 0x00018000 /* 96 KiB RX mapped at boot, retained by SOLID */
+    CLUT_RW (rwx) : ORIGIN = 0x0010A000, LENGTH = 0x00008000 /* 32 KiB RW mapped at boot, retained by SOLID */
+    CLUT_RX (rx)  : ORIGIN = 0x00112000, LENGTH = 0x00016000 /* 88 KiB RX mapped at boot, retained by SOLID */
 }
 
 /* Keep the ordinary-EVF data interface in the research component. Callers

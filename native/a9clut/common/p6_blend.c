@@ -68,7 +68,6 @@ static void materialize_cc1(const uint8_t *src, const int16_t *base, uint16_t st
  * [1024,2048]. For a pair of terms the diagonal entry is D + p + q. */
 enum { MIN_PAIR_SUM = INT16_MIN - 1024, MAX_PAIR_SUM = INT16_MAX - 2048 };
 
-#if defined(A9CLUT_PHOTO_TASKS) || defined(A9CLUT_EVF_CC1)
 int a9clut_mix_raw_cc1(int16_t out[24], const int16_t factory[24],
                          const int16_t authored[24], uint16_t strength) {
     if (!out || !factory || !authored || strength < 10 || strength > 100 || strength % 10)
@@ -78,7 +77,6 @@ int a9clut_mix_raw_cc1(int16_t out[24], const int16_t factory[24],
     materialize_cc1(src, factory, strength, out);
     return 1;
 }
-#endif
 
 #ifdef A9CLUT_PHOTO_TASKS
 int a9clut_mix_photo_cc1(int16_t out[24], const int16_t factory[24],
@@ -97,6 +95,26 @@ static inline int32_t rounded_matrix_q(int32_t p, int32_t q) {
     if (p+q > MAX_PAIR_SUM) return q-1;
     if (p+q < MIN_PAIR_SUM) return q+1;
     return q;
+}
+
+int a9clut_mix_observed_matrix(int16_t out[27], const int16_t observed[27],
+                               const int16_t authored[288], const uint16_t d[3],
+                               unsigned group, uint16_t strength) {
+    if (!out || !observed || !authored || !d || group>15 || !p6_strength_valid(strength)) return 0;
+    int16_t result[27];
+    for (unsigned e=0;e<3;e++) for(unsigned r=0;r<3;r++) {
+        unsigned base=9*e+3*r,c1=(r==0),c2=1+(r!=2),ai=(16*e+group)*6+2*r;
+        int p=-(int)observed[base+c1],q=-(int)observed[base+c2];
+        if(p<INT16_MIN || p>INT16_MAX || q<INT16_MIN || q>INT16_MAX ||
+           observed[base+r]!=(int16_t)(d[r]+p+q) || !matrix_pair_valid(authored[ai],authored[ai+1]))return 0;
+        p=blend_i16((int16_t)p,authored[ai],strength);
+        q=rounded_matrix_q(p,blend_i16((int16_t)q,authored[ai+1],strength));
+        int diagonal=d[r]+p+q;
+        if(p==INT16_MIN || q==INT16_MIN || diagonal<INT16_MIN || diagonal>INT16_MAX)return 0;
+        result[base+r]=(int16_t)diagonal;result[base+c1]=(int16_t)-p;result[base+c2]=(int16_t)-q;
+    }
+    for(unsigned i=0;i<27;i++)out[i]=result[i];
+    return 1;
 }
 
 static int32_t matrix_inputs(const uint8_t *src, const int16_t *base) {
@@ -323,19 +341,10 @@ static void blend_gamma_y(const uint8_t *src, const uint32_t *base_y, const uint
     cache_copy(dst + 0x220, dst + 512, 4);
 }
 
-#ifdef A9CLUT_PHOTO_TASKS
 static int mix_direct_record(uint8_t out[A9CLUT_CP_GAMMA_REC_BYTES],
                                  const uint8_t factory[A9CLUT_CP_GAMMA_REC_BYTES],
                                  const uint8_t authored[A9CLUT_CP_GAMMA_REC_BYTES],
                                  uint16_t strength, unsigned column, int live) {
-#else
-/* Preserve the shipped EVF-only CP when only AP scheduling changes. */
-int a9clut_mix_live_gamma_record(uint8_t out[A9CLUT_CP_GAMMA_REC_BYTES],
-                                 const uint8_t factory[A9CLUT_CP_GAMMA_REC_BYTES],
-                                 const uint8_t authored[A9CLUT_CP_GAMMA_REC_BYTES],
-                                 uint16_t strength) {
-    enum { column = 6, live = 1 };
-#endif
     if (!out || !authored || !p6_strength_valid(strength) ||
         look_gamma_word(authored + 0x23c) != A9CLUT_CP_GAMMA_TAIL_VALUE ||
         !look_gamma_valid(authored, column, live)) return 0;
@@ -356,7 +365,6 @@ int a9clut_mix_live_gamma_record(uint8_t out[A9CLUT_CP_GAMMA_REC_BYTES],
     return 1;
 }
 
-#ifdef A9CLUT_PHOTO_TASKS
 int a9clut_mix_live_gamma_record(uint8_t *out, const uint8_t *factory,
                                  const uint8_t *authored, uint16_t strength) {
     return mix_direct_record(out,factory,authored,strength,6,1);
@@ -366,7 +374,6 @@ int a9clut_mix_photo_gamma_record(uint8_t *out, const uint8_t *factory,
                                   const uint8_t *authored, uint16_t strength, unsigned column) {
     return mix_direct_record(out,factory,authored,strength,column,0);
 }
-#endif
 
 static void materialize_gamma_rec(const uint8_t src572[572],
                                   const uint32_t base_y[129],

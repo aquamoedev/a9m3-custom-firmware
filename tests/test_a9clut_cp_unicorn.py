@@ -63,6 +63,7 @@ def build_cp_elf(tmpdir: Path, *, st_source: Path | None = None, photo_tasks=Fal
     objs = []
     for src in [
         CP_DIR / "color_engine.c",
+        CP_DIR / "unified_color.c",
         CP_DIR / "evf_gamma.c",
         CP_DIR / "evf_runtime.c",
         CP_DIR / "live_origin.c",
@@ -137,8 +138,8 @@ def inspect_elf(elf_path: Path):
     # first boot page in both DRAM and XIP modes.
     slack_capacity = {0x108F20: 0xE0, 0xCCB840: 0x7C0, 0: 0}[slack_va]
     assert slack_sz <= slack_capacity, f"SLACK overflow at {slack_va:#x}: {slack_sz}"
-    assert text_sz <= 0x18000, f"CLUT_RX overflow: {text_sz}"
-    assert rw_sz <= 0x6000, f"CLUT_RW overflow: {rw_sz}"
+    assert text_sz <= 0x16000, f"CLUT_RX overflow: {text_sz}"
+    assert rw_sz <= 0x8000, f"CLUT_RW overflow: {rw_sz}"
     print(f"[PASS] Linked a9clut_cp.elf: SLACK={slack_sz} B, CLUT_RX={text_sz} B, CLUT_RW={rw_sz} B")
     return secs, syms
 
@@ -412,13 +413,13 @@ def main():
 
         # 1. Replay ARM pre-MMU map hook (0x1086D0) + post-MMU init hook (0x108758)
         assert secs['.slack'][0]==0x108F20 and secs['.slack'][1]<=0xE0
-        for mode,rx_pa in ((0,0x00110000),(1,0xD0208000)):
+        for mode,rx_pa in ((0,0x00112000),(1,0xD020A000)):
             h.mu.mem_write(0x03E42000,bytes([mode]));h.mmu_calls.clear()
             h.call(syms["a9clut_pre_mmu_map"], r0=0x01C44000, r1=0x00008000, r2=0x01C44000, r3=0x08, thumb=False)
             assert h.mmu_calls == [
                 (0x01C44000, 0x00008000, 0x01C44000, 0x08),
-                (0x0010A000, 0x00006000, 0x0010A000, 0x0C),
-                (0x00110000, 0x00018000, rx_pa, 0x0F),
+                (0x0010A000, 0x00008000, 0x0010A000, 0x0C),
+                (0x00112000, 0x00016000, rx_pa, 0x0F),
             ], f"Unexpected mode={mode} MMU calls: {h.mmu_calls}"
         h.mu.mem_write(0x03E42000,b'\0')
 

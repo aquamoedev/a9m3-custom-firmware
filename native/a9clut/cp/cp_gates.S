@@ -99,7 +99,9 @@ a9clut_gate_ipc:
     .type a9clut_gate_cc1_photo, %function
     .thumb_func
 a9clut_gate_cc1_photo:
-    cmp     r1, #0xC0
+    cbnz    r1, 3f
+    b.w     a9clut_unified_cc1
+3:  cmp     r1, #0xC0
     blo     1f
     cmp     r1, #0xFE
     bhi     1f
@@ -154,7 +156,9 @@ a9clut_gate_cc1_live:
     .type a9clut_gate_blk13, %function
     .thumb_func
 a9clut_gate_blk13:
-    cmp     r3, #0xC0
+    cbnz    r3, 3f
+    b.w     a9clut_unified_matrix
+3:  cmp     r3, #0xC0
     blo     1f
     cmp     r3, #0xFE
     bhi     1f
@@ -173,6 +177,48 @@ a9clut_gate_blk13:
     movw    r12, #0xB66B
     movt    r12, #0x007A
     bx      r12
+
+/* Unhooked originals: same prologues, resume beyond patched entry. */
+.global a9clut_stock_cc1
+.type a9clut_stock_cc1, %function
+.thumb_func
+a9clut_stock_cc1:
+    push {r4-r7,lr}
+    add r7,sp,#12
+    push.w {r8,r9,r11}
+    ldr.w pc, .Lstock_cc1
+.p2align 2
+.Lstock_cc1: .word 0x7ab8bd
+.global a9clut_stock_matrix
+.type a9clut_stock_matrix, %function
+.thumb_func
+a9clut_stock_matrix:
+    push {r4-r7,lr}
+    add r7,sp,#12
+    push.w {r8-r11}
+    ldr.w pc, .Lstock_matrix
+.p2align 2
+.Lstock_matrix: .word 0x7ab66b
+
+.global a9clut_gate_grid405_store
+.type a9clut_gate_grid405_store, %function
+.thumb_func
+a9clut_gate_grid405_store:
+    push.w {r0-r3,r12,lr}
+    sub sp,sp,#8
+    str r9,[sp]                    /* fifth C argument: buffer index */
+    add r0,sp,#8                  /* native saved r0/r1/r2 */
+    mov r1,r5
+    mov r2,r4
+    mov r3,r8
+    bl a9clut_unified_grid
+    add sp,sp,#8
+    pop.w {r0-r3,r12,lr}
+    cmp r2,#0                     /* displaced store must retain CMP semantics */
+    str.w r2,[r5,#0x184]
+    ldr.w pc,.Lgrid_store_return
+.p2align 2
+.Lgrid_store_return: .word 0x245ccf
 
 /* ---------- Hook 6: 405-Grid Producer @ 0x00245B78 ----------
  * Checks color_id = [[r1+8]+4] using r12 ONLY + pointer guards (zero reg clobber).

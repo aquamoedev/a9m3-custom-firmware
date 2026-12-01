@@ -82,10 +82,8 @@ int a9clut_mix_live_gamma_record(uint8_t out[A9CLUT_CP_GAMMA_REC_BYTES],
 int a9clut_mix_photo_gamma_record(uint8_t *out, const uint8_t *factory,
                                   const uint8_t *authored, uint16_t strength, unsigned column);
 
-#if defined(A9CLUT_PHOTO_TASKS) || defined(A9CLUT_EVF_CC1)
 int a9clut_mix_raw_cc1(int16_t out[24], const int16_t factory[24],
                          const int16_t authored[24], uint16_t strength);
-#endif
 #ifdef A9CLUT_PHOTO_TASKS
 int a9clut_mix_photo_cc1(int16_t out[24], const int16_t factory[24],
                          const int16_t authored[24], uint16_t strength);
@@ -94,6 +92,10 @@ int a9clut_mix_photo_matrix(const int16_t *factory, unsigned terms, const int16_
                             const uint16_t d[3], unsigned group, uint16_t strength,
                             const int16_t observed[27], int16_t out[27]);
 #endif
+
+int a9clut_mix_observed_matrix(int16_t out[27], const int16_t observed[27],
+                               const int16_t authored[288], const uint16_t diagonal[3],
+                               unsigned group, uint16_t strength);
 
 /* Expand all three endpoints only if the frame's actual diagonal is valid
  * for this family. A zero result leaves all 27 output halfwords untouched. */

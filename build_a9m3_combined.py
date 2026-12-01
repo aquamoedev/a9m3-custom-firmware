@@ -103,9 +103,9 @@ CP_CSND_CAVE_SZ   = 0x00002080
 CP_CLUT_SLACK_VA  = 0x00108F20
 CP_CLUT_SLACK_SZ  = 0x000000E0
 CP_CLUT_RW_VA     = 0x0010A000
-CP_CLUT_RW_SZ     = 0x00006000
-CP_CLUT_RX_VA     = 0x00110000
-CP_CLUT_RX_SZ     = 0x00018000
+CP_CLUT_RW_SZ     = 0x00008000
+CP_CLUT_RX_VA     = 0x00112000
+CP_CLUT_RX_SZ     = 0x00016000
 
 # ---------- Combined UXC Strings (a9csnd 0x1E00AB44..5D + a9clut 0x1E00AB5E..6F; EVEN!) ----------
 UXC_STRINGS_CSND = [
@@ -356,6 +356,7 @@ def compile_a9clut_cp() -> tuple[Path, dict[str, int]]:
         CLUT_DIR / "common" / "cache_core.c",
         CLUT_DIR / "common" / "p6_blend.c",
         CLUT_DIR / "cp" / "color_engine.c",
+        CLUT_DIR / "cp" / "unified_color.c",
         CLUT_DIR / "cp" / "evf_gamma.c",
         CLUT_DIR / "cp" / "evf_runtime.c",
         CLUT_DIR / "cp" / "live_origin.c",
@@ -865,7 +866,7 @@ def _render_cpapp_combined(
     out = bytearray(stock_cp)
     nop_w = struct.pack("<HH", 0xF3AF, 0x8000)
 
-    # --- A. Inject a9clut CP SLACK (0x00108F20) & CLUT_RX (0x00110000); verify CLUT_RW zero ---
+    # --- A. Inject a9clut CP SLACK (0x00108F20) & CLUT_RX (0x00112000); verify CLUT_RW zero ---
     slack_bytes_written = 0
     rx_bytes_written = 0
     rw_bytes_used = 0
@@ -912,7 +913,7 @@ def _render_cpapp_combined(
     # --- B2. SOLID RTOS MMU retention fix (sub_670A08 + memory map table [3] BOOT) ---
     # Stock sub_670A08 unmaps [0, 0x00128000) and loc_6679D8 remaps BOOT
     # [0x00108000, 0x00128000) with flags=12 (RW, XN=1), causing instant Prefetch Abort
-    # when any hook enters CLUT_RX (0x00110000..0x00127FFF)! Shrink both to 0x0010A000.
+    # when any hook enters CLUT_RX (0x00112000..0x00127FFF)! Shrink both to 0x0010A000.
     unmap_lo_off = 0x00670AAC - CP_LOAD_BASE
     unmap_hi_off = 0x00670AC0 - CP_LOAD_BASE
     boot_sz_off  = 0x0115114C - CP_LOAD_BASE
@@ -999,8 +1000,11 @@ def _render_cpapp_combined(
     mapping = slice(0x482C20-CP_LOAD_BASE, 0x482E54-CP_LOAD_BASE)
     # Stock owns the grid descriptor, packed slot and disable transitions.
     grid = slice(0x245B78-CP_LOAD_BASE, 0x246C40-CP_LOAD_BASE)
-    if out[grid] != stock_cp[grid]:
-        raise ValueError("factory grid producer and packer must be preserved")
+    store=0x245CCA-CP_LOAD_BASE
+    assert out[store:store+4]==bytes.fromhex('c5f88421')
+    out[store:store+4]=encode_thumb_bw(0x245CCA,clut_cp_syms['a9clut_gate_grid405_store'])
+    if out[grid.start:store]!=stock_cp[grid.start:store] or out[store+4:grid.stop]!=stock_cp[store+4:grid.stop]:
+        raise ValueError("only the four-byte grid pointer store may change")
     if out[mapping] != stock_cp[mapping]:
         raise ValueError("factory Gamma mapping, overrides and both row checks must be preserved")
     sha_in = hashlib.sha256(stock_cp).hexdigest()
@@ -1020,7 +1024,8 @@ def _render_cpapp_combined(
         "clut_rw_bytes": rw_bytes_used,
         "gamma_table_va": hex(gamma_tbl_va),
         "factory_gamma_mapper_preserved": True,
-        "gates_patched": len(cp_gate_specs) + len(live_sites) + 2,
+        "unified_st_consumers": {"cc1":"0x7ab8b4","matrix":"0x7ab662","grid_store":"0x245cca","photo_gamma":["0x482f70","0x4839b6"]},
+        "gates_patched": len(cp_gate_specs) + len(live_sites) + 3,
     }
 
 

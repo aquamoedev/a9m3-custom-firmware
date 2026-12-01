@@ -79,6 +79,16 @@ gate a9evf_runtime_factory
 .size a9evf_runtime_factory, .-a9evf_runtime_factory
 
 gate a9evf_runtime_main_gate             /* 482F70: cmp/str */
+    save
+    cmp r10,#1
+    bne .Lphoto_main_done
+    mov r0,r4
+    ldr r1,[sp,#(32+0x24)]
+    mov r2,r6
+    bl a9photo_gamma_main_override
+    mov r6,r0
+.Lphoto_main_done:
+    restore
     observe_enter 0xa8, 1f
     movs r1, #1
     mov r2, r6
@@ -156,6 +166,15 @@ gate a9evf_runtime_late_mode_gate        /* 48384E: mode-3 override path */
 
 gate a9evf_runtime_metadata_gate         /* 4839B6: raw companion table result */
     ldr.w r4, [r1, r3, lsl #2]
+    save
+    cmp r9,#1
+    bne .Lphoto_meta_done
+    mov r0,r5
+    mov r1,r4
+    bl a9photo_gamma_meta_override
+    mov r4,r0
+.Lphoto_meta_done:
+    restore
     observe_enter 0x28, 1f
     movs r1, #4
     mov r2, r4

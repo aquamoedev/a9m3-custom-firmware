@@ -147,6 +147,18 @@ class OrdinarySend:
         if apply:
             for i,(off,val) in enumerate(zip(OFFSETS,effective)):
                 if i or not (mode==1 and flag&1 and idx<6): expected[off]=val&255
+        # Production batch origin tag is independently derived from the AP
+        # session/serial, never copied from the packet under test.
+        if apply and not job_projector and 'a9clut_ap_live_serial' in h.syms:
+            serial_session=h.scratch+0x6300
+            # Another call must not destroy the suspended native register frame.
+            saved_regs=mu.context_save()
+            h.stack_top-=0x8000
+            try:serial=h.call('a9clut_ap_live_serial',serial_session)
+            finally:h.stack_top+=0x8000;mu.context_restore(saved_regs)
+            if serial and expected[0x1c8:0x1cc]==bytes(4):
+                value=0x800000|serial
+                expected[0x1c9:0x1cc]=value.to_bytes(3,'big')
         if job_projector:
             assert got==before  # the synchronous native buffer was never edited
             self.native_batch=got

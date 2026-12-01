@@ -74,15 +74,18 @@ __attribute__((retain)) uint32_t a9clut_cp_read_applied_look(a9clut_cp_selection
 
 extern uint32_t a9clut_cp_stock_live_style(const void *msg);
 
-/* Only this stock LR denotes the outer dispatcher's BLX at 0x38E3B6.
- * In particular, do not inspect the OSAL prefix of a 0x4063 batch record.
+/* Two fixed callsites: outer BLX at 0x38E3B6 and embedded 4063 BL at
+ * 0x95A290. Never inspect the OSAL prefix of the embedded batch record.
  * The ordinary receiver obtains its sender from payload-12 (0xC86A48);
  * OSAL stores the payload byte count at payload-8 (0xC86CAC). */
 static int has_direct_origin(const void *msg, uintptr_t lr) {
-    if (lr != 0x0038e3b9u || !msg || ((uintptr_t)msg & 3u)) return 0;
-    const uint32_t *prefix = (const uint32_t *)msg;
-    if (prefix[-3] != A9CLUT_IPC_AP_SRC_ID || prefix[-2] != A9CLUT_LIVE_ORIGIN_SIZE)
-        return 0;
+    if (!msg || ((uintptr_t)msg & 3u)) return 0;
+    if (lr==0x0038e3b9u) {
+        const uint32_t *prefix = (const uint32_t *)msg;
+        if (prefix[-3]!=A9CLUT_IPC_AP_SRC_ID || prefix[-2]!=A9CLUT_LIVE_ORIGIN_SIZE) return 0;
+    } else if (lr!=0x0095a295u) return 0;
+    /* The second site is the fixed 4063 subrecord dispatch. It has no OSAL
+     * prefix of its own; its tag still must match this activation's serial. */
     const uint8_t *p = (const uint8_t *)msg;
     if (p[0]!=5u || p[2]!=0x2fu || p[3]!=0x40u || p[8]!=0u) return 0;
     uint32_t serial=live_tag_read(p+9);

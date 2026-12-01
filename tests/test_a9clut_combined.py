@@ -246,6 +246,12 @@ def audit_cpapp(manifest: dict) -> None:
         f.seek(region.start)
         assert raw[region] == f.read(region.stop-region.start)
     assert manifest['cpapp']['factory_gamma_mapper_preserved']
+    assert (builder.CP_CLUT_RW_SZ,builder.CP_CLUT_RX_VA,builder.CP_CLUT_RX_SZ)==(0x8000,0x112000,0x16000)
+    stock=builder.STOCK_CPAPP.read_bytes()
+    ins=next(md_th.disasm(raw[0x245cca-BASE:0x245cce-BASE],0x245cca))
+    assert ins.mnemonic=='b.w' and int(ins.op_str.lstrip('#'),16)==clut_syms['a9clut_gate_grid405_store']
+    assert raw[0x245b78-BASE:0x245cca-BASE]==stock[0x245b78-BASE:0x245cca-BASE]
+    assert raw[0x245cce-BASE:0x246c40-BASE]==stock[0x245cce-BASE:0x246c40-BASE]
 
     # 3. Remaining a9clut Thumb-2 entry points
     gates = [
