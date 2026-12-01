@@ -167,6 +167,8 @@ def run(folder,tmp):
     check_415f(p,relayed[0][0],epoch,ids[0])
     from factory_4103_virtual import compare_cases
     compare_cases(p,relayed[0][0],epoch,ids[0])
+    from receiver_40ac_differential import run as check_40ac
+    check_40ac(p,relayed[0][0],epoch,ids[0])
     damaged=bytearray(relayed[0][1]);damaged[-1]^=1
     receiver_check(p,bytes(damaged),None)
     receiver_check(p,relayed[0][1],None,source=0x80020003)
