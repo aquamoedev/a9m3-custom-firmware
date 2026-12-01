@@ -100,8 +100,8 @@ COLOR_SCR_VA  = 0x049B4EE0  # Color/Tone (a9clut row 7)
 CP_LOAD_BASE      = 0x00108000
 CP_CSND_CAVE_VA   = 0x00D006A4
 CP_CSND_CAVE_SZ   = 0x00002080
-CP_CLUT_SLACK_VA  = 0x00CCB840
-CP_CLUT_SLACK_SZ  = 0x000007C0
+CP_CLUT_SLACK_VA  = 0x00108F20
+CP_CLUT_SLACK_SZ  = 0x000000E0
 CP_CLUT_RW_VA     = 0x0010A000
 CP_CLUT_RW_SZ     = 0x00006000
 CP_CLUT_RX_VA     = 0x00110000
@@ -865,7 +865,7 @@ def _render_cpapp_combined(
     out = bytearray(stock_cp)
     nop_w = struct.pack("<HH", 0xF3AF, 0x8000)
 
-    # --- A. Inject a9clut CP SLACK (0x00CCB840) & CLUT_RX (0x00110000); verify CLUT_RW zero ---
+    # --- A. Inject a9clut CP SLACK (0x00108F20) & CLUT_RX (0x00110000); verify CLUT_RW zero ---
     slack_bytes_written = 0
     rx_bytes_written = 0
     rw_bytes_used = 0
@@ -908,6 +908,20 @@ def _render_cpapp_combined(
     post_off = 0x00108758 - CP_LOAD_BASE
     assert out[post_off:post_off + 8] == bytes.fromhex("000094e530ff2fe1")
     out[post_off:post_off + 4] = encode_arm32_bl(0x00108758, clut_cp_syms["a9clut_post_mmu_init"])
+
+    # --- B2. SOLID RTOS MMU retention fix (sub_670A08 + memory map table [3] BOOT) ---
+    # Stock sub_670A08 unmaps [0, 0x00128000) and loc_6679D8 remaps BOOT
+    # [0x00108000, 0x00128000) with flags=12 (RW, XN=1), causing instant Prefetch Abort
+    # when any hook enters CLUT_RX (0x00110000..0x00127FFF)! Shrink both to 0x0010A000.
+    unmap_lo_off = 0x00670AAC - CP_LOAD_BASE
+    unmap_hi_off = 0x00670AC0 - CP_LOAD_BASE
+    boot_sz_off  = 0x0115114C - CP_LOAD_BASE
+    assert out[unmap_lo_off:unmap_lo_off + 4] == bytes.fromhex("002008e3"), "Unexpected sub_670A08 MOVW R2"
+    assert out[unmap_hi_off:unmap_hi_off + 4] == bytes.fromhex("122040e3"), "Unexpected sub_670A08 MOVT R2"
+    assert out[boot_sz_off:boot_sz_off + 4]   == bytes.fromhex("00000200"), "Unexpected SOLID BOOT.sz"
+    out[unmap_lo_off:unmap_lo_off + 4] = bytes.fromhex("00200ae3")  # MOVW R2, #0xA000
+    out[unmap_hi_off:unmap_hi_off + 4] = bytes.fromhex("102040e3")  # MOVT R2, #0x0010
+    out[boot_sz_off:boot_sz_off + 4]   = bytes.fromhex("00200000")  # BOOT.sz = 0x00002000 (0x108000..0x10A000)
 
     # Preserve the native color and Gamma row selectors and the capture copy.
     cp_gate_specs = [

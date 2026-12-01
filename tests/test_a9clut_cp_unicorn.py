@@ -132,7 +132,11 @@ def inspect_elf(elf_path: Path):
     slack_sz = secs.get(".slack", (0, 0, b""))[1]
     text_sz = secs.get(".text", (0, 0, b""))[1]
     rw_sz = secs.get(".data", (0, 0, b""))[1] + secs.get(".bss", (0, 0, b""))[1]
-    assert slack_sz <= 0x7C0, f"SLACK overflow: {slack_sz}"
+    slack_va = secs.get('.slack', (0, 0, b''))[0]
+    # Archived components used the later cave; new boot wrappers must fit the
+    # first boot page in both DRAM and XIP modes.
+    slack_capacity = {0x108F20: 0xE0, 0xCCB840: 0x7C0, 0: 0}[slack_va]
+    assert slack_sz <= slack_capacity, f"SLACK overflow at {slack_va:#x}: {slack_sz}"
     assert text_sz <= 0x18000, f"CLUT_RX overflow: {text_sz}"
     assert rw_sz <= 0x6000, f"CLUT_RW overflow: {rw_sz}"
     print(f"[PASS] Linked a9clut_cp.elf: SLACK={slack_sz} B, CLUT_RX={text_sz} B, CLUT_RW={rw_sz} B")
@@ -183,6 +187,7 @@ class CpUnicornHarness:
         self.mu.mem_map(0x00CC0000, 0x00010000)  # 0xCC0000..0xCD0000 (SLACK)
         self.mu.mem_map(0x01090000, 0x00020000)  # stock Gamma records (0x109ECA4..0x10A7000)
         self.mu.mem_map(0x013B0000, 0x00010000)  # stock Gamma ptr table 0x13B94A8
+        self.mu.mem_map(0x03E42000, 0x1000)  # factory DRAM/XIP boot-mode byte
         self.mu.mem_map(self.STACK_TOP - 0x10000, 0x10000)
         self.mu.mem_map(self.HEAP_BASE, self.HEAP_SIZE)
         self.mu.mem_map(self.SCRATCH, 0x20000)
@@ -406,12 +411,16 @@ def main():
         h = CpUnicornHarness(secs, syms, synthetic_gamma="--synthetic-gamma" in sys.argv)
 
         # 1. Replay ARM pre-MMU map hook (0x1086D0) + post-MMU init hook (0x108758)
-        h.call(syms["a9clut_pre_mmu_map"], r0=0x01C44000, r1=0x00008000, r2=0x01C44000, r3=0x08, thumb=False)
-        assert h.mmu_calls == [
-            (0x01C44000, 0x00008000, 0x01C44000, 0x08),  # displaced stock L2 table mapping
-            (0x0010A000, 0x00006000, 0x0010A000, 0x0C),  # CLUT_RW
-            (0x00110000, 0x00018000, 0x00110000, 0x0F),  # CLUT_RX
-        ], f"Unexpected MMU calls: {h.mmu_calls}"
+        assert secs['.slack'][0]==0x108F20 and secs['.slack'][1]<=0xE0
+        for mode,rx_pa in ((0,0x00110000),(1,0xD0208000)):
+            h.mu.mem_write(0x03E42000,bytes([mode]));h.mmu_calls.clear()
+            h.call(syms["a9clut_pre_mmu_map"], r0=0x01C44000, r1=0x00008000, r2=0x01C44000, r3=0x08, thumb=False)
+            assert h.mmu_calls == [
+                (0x01C44000, 0x00008000, 0x01C44000, 0x08),
+                (0x0010A000, 0x00006000, 0x0010A000, 0x0C),
+                (0x00110000, 0x00018000, rx_pa, 0x0F),
+            ], f"Unexpected mode={mode} MMU calls: {h.mmu_calls}"
+        h.mu.mem_write(0x03E42000,b'\0')
 
         r4_buf = h.SCRATCH + 0x40
         h.mu.mem_write(r4_buf, struct.pack("<I", 0xCAFEBABE))

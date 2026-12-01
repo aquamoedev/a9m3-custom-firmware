@@ -223,6 +223,12 @@ def audit_cpapp(manifest: dict) -> None:
     ins_post = list(md_arm.disasm(raw[0x108758 - BASE:0x108758 - BASE + 4], 0x108758))[0]
     assert ins_post.mnemonic == "bl" and int(ins_post.op_str.lstrip("#"), 16) == clut_syms["a9clut_post_mmu_init"]
 
+    assert builder.CP_CLUT_SLACK_VA==0x108f20 and builder.CP_CLUT_SLACK_SZ==0xe0
+    assert 0x108f20<=clut_syms['a9clut_pre_mmu_map']<0x109000
+    assert manifest['cpapp']['clut_slack_bytes']<=0xe0
+    for site,expected in ((0x670aac,'00200ae3'),(0x670ac0,'102040e3'),(0x115114c,'00200000')):
+        assert raw[site-BASE:site-BASE+4]==bytes.fromhex(expected)
+
     # 2. Verify deprecated a9csnd CP sites 0x2B7048 / 0x2B7B78 remain 100% untouched stock!
     stock_prolog = bytes.fromhex("f0b503af2de9000f")
     for site in (0x002B7048, 0x002B7B78):
@@ -459,6 +465,7 @@ def run_m4_ui_unicorn(load_bias: int) -> None:
     stubs: dict[int, object] = {}
     def reg_stub(rel_va: int, fn):
         va = load_bias + rel_va
+        if not any(lo<=va<=hi for lo,hi,_ in mu.mem_regions()):mu.mem_map(va&~0xfff,0x1000)
         mu.mem_write(va, struct.pack("<I", 0xD65F03C0))  # ret
         stubs[va] = fn
 
@@ -470,19 +477,35 @@ def run_m4_ui_unicorn(load_bias: int) -> None:
     def st_free(uc):
         pass
 
+    # The current AP uses unsolicited OSAL replies, not the historical inline
+    # response argument. Execute the exact paired CP and deliver its reply via
+    # the AP receive gate during the polling sleep (separate VM, no recursive
+    # execution on this AArch64 instance).
+    import test_a9clut_cp_unicorn as cp_test
+    peer = cp_test.CpUnicornHarness(*cp_test.inspect_elf(OUT_DIR/'replay-symbols/a9clut_cp.elf'))
+    peer.call(peer.syms['a9clut_cp_boot_init'])
+    reply_pending = []
+    reply_buf = SCRATCH+0x8000
     def st_exec_infra(uc):
         req_ptr = uc.reg_read(UC_ARM64_REG_X1)
-        api_id = uc.reg_read(UC_ARM64_REG_X3) & 0xFFFF
-        rep_ptr = uc.reg_read(UC_ARM64_REG_X4)
-        assert api_id == 0x41F0
-        mt, op, _api, magic, seq = struct.unpack_from("<BBHII", bytes(uc.mem_read(req_ptr, 12)), 0)
-        assert mt == 5 and magic == 0x41394C54
-        calls["ipc_ops"].append(op)
-        # Respond OK with bank=0, marker=0xC0 (or 0 for OP_OFF=6), gen=1
-        marker = 0 if op == 6 else 0xC0
-        rep = struct.pack("<BBHIIiIIII", 1, op, 0x41F0, 0x41394C54, seq, 0,
-                          0xffffffff if op == 6 else 0, marker, 0 if op == 6 else 1, 0)
-        uc.mem_write(rep_ptr, rep)
+        req_len = uc.reg_read(UC_ARM64_REG_X2)
+        assert uc.reg_read(UC_ARM64_REG_X0)==0x90030001
+        assert uc.reg_read(UC_ARM64_REG_X3)==uc.reg_read(UC_ARM64_REG_X4)==0
+        raw=bytes(uc.mem_read(req_ptr,req_len))
+        mt,op,api,magic,seq=struct.unpack_from('<BBHII',raw)
+        assert mt==5 and api==0x41f0 and magic==0x41394c54
+        calls['ipc_ops'].append(op)
+        assert peer.receive_ipc(raw)==1 and len(peer.replies)==1
+        dst,reply=peer.replies[0];assert dst==0x80020002 and len(reply)==32
+        assert not reply_pending;reply_pending.append(reply)
+    def deliver_reply(uc):
+        if not reply_pending:
+            uc.reg_write(UC_ARM64_REG_X0,0);return
+        uc.mem_write(reply_buf,reply_pending.pop());out=reply_buf+64
+        uc.mem_write(out,struct.pack('<Q',reply_buf))
+        uc.reg_write(UC_ARM64_REG_X0,0x80020002);uc.reg_write(UC_ARM64_REG_X1,out)
+        uc.reg_write(UC_ARM64_REG_X2,0xffffffff)
+        uc.reg_write(UC_ARM64_REG_PC,load_bias+syms['a9clut_recv_imaging'])
 
     def st_find_first(uc):
         fi = uc.reg_read(UC_ARM64_REG_X1)
@@ -540,6 +563,9 @@ def run_m4_ui_unicorn(load_bias: int) -> None:
     reg_stub(0x017bb250, st_malloc)
     reg_stub(0x017bd4b0, st_free)
     reg_stub(0x017bc900, lambda uc: None)
+    reg_stub(syms['clut_usleep'], deliver_reply)
+    for name,value in (('clut_recv_imaging',0),('clut_received_size',32),('clut_received_source',0x90030001)):
+        reg_stub(syms[name],lambda uc,v=value:uc.reg_write(UC_ARM64_REG_X0,v))
     registered_jobs = []
     reg_stub(0x02fd18f4, lambda uc: uc.reg_write(UC_ARM64_REG_X0, SCRATCH))
     reg_stub(0x02f01250, lambda uc: None)
@@ -548,6 +574,8 @@ def run_m4_ui_unicorn(load_bias: int) -> None:
     reg_stub(0x02effa1c, lambda uc: None)
     reg_stub(0x0307e230, lambda uc: registered_jobs.append(uc.reg_read(UC_ARM64_REG_X1)))
     reg_stub(0x033258d0, st_exec_infra)
+    refresh_requests=[]
+    reg_stub(syms['clut_native_queue_refresh'],lambda uc:refresh_requests.append(bytes(uc.mem_read(uc.reg_read(UC_ARM64_REG_X0),24))))
     reg_stub(0x02848fe4, lambda uc: uc.reg_write(UC_ARM64_REG_X0, mock_media_va))
     reg_stub(0x034559f4, st_find_first)
     reg_stub(0x03455a24, st_find_next)
@@ -605,8 +633,9 @@ def run_m4_ui_unicorn(load_bias: int) -> None:
         regs = [UC_ARM64_REG_X0, UC_ARM64_REG_X1, UC_ARM64_REG_X2, UC_ARM64_REG_X3, UC_ARM64_REG_X4]
         for r, v in zip(regs, args):
             mu.reg_write(r, v & 0xFFFFFFFFFFFFFFFF)
-        mu.emu_start(load_bias + syms[name], SENTINEL, timeout=60_000_000)
-        assert mu.reg_read(UC_ARM64_REG_PC) == SENTINEL, f"{name} did not return cleanly"
+        try:mu.emu_start(load_bias + syms[name], SENTINEL, timeout=60_000_000)
+        except Exception as exc:raise AssertionError(f"{name} PC={mu.reg_read(UC_ARM64_REG_PC):#x}, ops={calls['ipc_ops'][-12:]}") from exc
+        assert mu.reg_read(UC_ARM64_REG_PC) == SENTINEL, f"{name} did not return cleanly: PC={mu.reg_read(UC_ARM64_REG_PC):#x}, pending={len(reply_pending)}, ops={calls['ipc_ops'][-12:]}"
         return mu.reg_read(UC_ARM64_REG_X0)
 
     def drain_job():
@@ -737,8 +766,12 @@ def run_m4_ui_unicorn(load_bias: int) -> None:
     ipc_before = len(calls["ipc_ops"])
     call_fn("a9clut_hook_c6_dispatch", SCRATCH + 0x1000, 0, EVT_KEY_MENU)
     assert call_fn("a9clut_ui_cl_is_active") == 0
+    # MENU restoration is queued in current builds; drain it separately and
+    # verify it only emits at most one OFF and leaves no active CP selection.
+    if registered_jobs:drain_job()
     assert not registered_jobs
-    assert len(calls["ipc_ops"]) == ipc_before
+    assert calls['ipc_ops'][ipc_before:] in ([],[6]),calls['ipc_ops'][ipc_before:]
+    assert peer.call(peer.syms['a9clut_cp_read_selection'],peer.SCRATCH+0x1000)==0
     native_reports[0] = None
     # Re-open 0xC6 for remaining tests
     mu.mem_write(mock_menu_mid_va, struct.pack("<I", 0x5A4))
@@ -807,7 +840,12 @@ def run_m4_ui_unicorn(load_bias: int) -> None:
     st = read_ui_state()
     assert st["mode"] == 1 and st["scene"] == 0xC6 and st["commit_count"] == 1 and st["edit_strength"] == 70
 
-    # Touch Off (row 0) on 0xC6, then press MENU to cancel -> restores saved slot 0 (strength 70%)!
+    # Current save receipt is read-only until leaving/reopening the list.
+    call_fn('a9clut_hook_c6_dispatch',ctrl,0,EVT_KEY_MENU)
+    if registered_jobs:drain_job()
+    assert call_fn('a9clut_ui_open_selector')==0
+    if registered_jobs:drain_job()
+    # Touch Off (row 0) on fresh 0xC6, then MENU restores persisted selection.
     mu.mem_write(msg_va, struct.pack("<7I", 4, 0, EVT_TOUCH_LIST_SEL, 0, 9, 0xC6, 0))
     call_fn("a9clut_hook_c6_dispatch", SCRATCH + 0x1000, msg_va, EVT_TOUCH_LIST_SEL)
     assert read_ui_state()["focused_slot"] == 16
@@ -816,7 +854,11 @@ def run_m4_ui_unicorn(load_bias: int) -> None:
     assert call_fn("a9clut_ui_cl_is_active") == 0
     ap_ptr = call_fn("a9clut_ap_get_state")
     active_marker, active_slot, cp_synced = struct.unpack_from("<III", bytes(mu.mem_read(ap_ptr + 12, 12)), 0)
-    assert active_marker == 0xC0 and active_slot == 0 and cp_synced == 1
+    assert 0xC0<=active_marker<=0xFE and active_slot==0 and cp_synced==1,(active_marker,active_slot,cp_synced)
+    selected=peer.SCRATCH+0x1000
+    assert peer.call(peer.syms['a9clut_cp_read_selection'],selected)==1
+    selection=bytes(peer.mu.mem_read(selected,72))
+    assert struct.unpack_from('<I',selection,12)==(70,) and struct.unpack_from('<I',selection,48)==(0,)
 
     # --- Test 6: PCM Power-Off Event Quiesces Cleanly & Chains to Stock PCM ---
     evt_va = SCRATCH + 0x0480

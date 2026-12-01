@@ -45,7 +45,8 @@ def run(pair,case):
         assert h.labels[-1]=='Save unconfirmed. Reopen.' and len(h.registered_jobs)==n+2
         h.callback(h.registered_jobs[-1][1],2);assert backs==[True];return
     assert h.word(0)==1 and h.word(12)==h.word(16)==0 and h.internal_fs!=baseline
-    assert h.labels[-1]==('Saved. No ID reply' if case=='silent' else 'Saved. CP OK: 30710551'),h.labels[-1]
+    cp_id=bytes(s.cp.mu.mem_read(s.cp.syms['a9clut_cp_build_id'],16))
+    assert h.labels[-1]==('Saved. No ID reply' if case=='silent' else 'Saved. CP OK: '+cp_id.hex()[:8]),h.labels[-1]
     h.key(DOWN);assert h.word(12)==1 and len(h.registered_jobs)==n+2
     print(case,'one parent navigation, receipt retained, reopened list editable')
 

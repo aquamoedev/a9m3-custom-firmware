@@ -2,9 +2,9 @@
  * Zero overlap with a9csnd CP hooks (0x00D006A4..0x00D02724).
  */
 MEMORY {
-    SLACK   (rx)  : ORIGIN = 0x00CCB840, LENGTH = 0x000007C0 /* 1,984 B stock RX slack */
-    CLUT_RW (rwx) : ORIGIN = 0x0010A000, LENGTH = 0x00006000 /* 24 KiB RW mapped at boot */
-    CLUT_RX (rx)  : ORIGIN = 0x00110000, LENGTH = 0x00018000 /* 96 KiB RX mapped at boot */
+    SLACK   (rx)  : ORIGIN = 0x00108F20, LENGTH = 0x000000E0 /* 224 B boot-stub RX slack (0x108000..0x108FFF) */
+    CLUT_RW (rwx) : ORIGIN = 0x0010A000, LENGTH = 0x00006000 /* 24 KiB RW mapped at boot, retained by SOLID */
+    CLUT_RX (rx)  : ORIGIN = 0x00110000, LENGTH = 0x00018000 /* 96 KiB RX mapped at boot, retained by SOLID */
 }
 
 /* Keep the ordinary-EVF data interface in the research component. Callers
