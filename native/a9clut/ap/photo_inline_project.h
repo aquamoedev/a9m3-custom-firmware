@@ -31,4 +31,8 @@ int a9photo_send_workspace_open(a9photo_send_workspace *,uint32_t);
 void a9photo_send_workspace_retire(a9photo_send_workspace *);
 void a9photo_send_workspace_call(uint32_t,const uint8_t *,size_t,uint32_t,void *,size_t,
                                  const uint8_t *,a9photo_send_workspace *);
+/* Research static owner: no external storage address accepted. */
+int a9photo_send_owned_open(uint32_t);
+void a9photo_send_owned_retire(void);
+void a9photo_send_owned(uint32_t,const uint8_t *,size_t,uint32_t,void *,size_t,const uint8_t *);
 #endif

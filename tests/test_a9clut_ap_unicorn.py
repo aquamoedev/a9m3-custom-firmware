@@ -46,7 +46,7 @@ def operation_family(op):
 REQ_BOOT_RESTORE, REQ_PREVIEW, REQ_COMMIT, REQ_OFF, REQ_SCAN, REQ_IMPORT, REQ_DELETE, REQ_QUIESCE = 1, 2, 3, 4, 5, 6, 7, 8
 
 
-def build_ap_m3_elf(tmpdir: Path, *, library_only=False, native_scalars=False, chain_stubs=()) -> Path:
+def build_ap_m3_elf(tmpdir: Path, *, library_only=False, native_scalars=False, chain_stubs=(), inline_research=False) -> Path:
     srcs = [
         AP_DIR / "ap_control_hooks.S",
         AP_DIR / "ap_sd_ports.c",
@@ -60,12 +60,18 @@ def build_ap_m3_elf(tmpdir: Path, *, library_only=False, native_scalars=False, c
         COMMON / "lut_cache.c",
         COMMON / "p6_blend.c",
     ]
+    if inline_research:
+        assert not library_only and not native_scalars
+        srcs += [AP_DIR/n for n in ('photo_inline_project.c','photo_inline_send.c','photo_inline_owner.c')]
+        srcs += [COMMON/'photo_inline_codec.c']
     out_elf = tmpdir / ("library-only.elf" if library_only else "native-scalars.elf" if native_scalars else "a9clut_ap_m3.elf")
     layout = AP_DIR / 'ap_layout.ld'
-    if library_only or native_scalars or chain_stubs:
+    if library_only or native_scalars or chain_stubs or inline_research:
         lines = layout.read_text(encoding='utf-8').splitlines()
         if library_only or native_scalars:
             lines = [s for s in lines if not s.strip().startswith('a9clut_ap_ipc_')]
+        if inline_research:
+            lines.insert(0,'EXTERN(a9photo_send_owned a9photo_send_owned_open a9photo_send_owned_retire)')
         layout = out_elf.with_suffix('.ld')
         layout.write_text('\n'.join([*(f'{name} = {addr:#x};' for name, addr in chain_stubs),
                                     *lines, '']), encoding='utf-8')

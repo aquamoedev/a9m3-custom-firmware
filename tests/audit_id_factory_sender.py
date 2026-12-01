@@ -27,9 +27,10 @@ class NativeSend(ap.ApUnicornHarness):
         if addr!=self.bias+ENTRY:return super()._on_code(m,addr,size,data)
 
 
-def install_sender(folder,h,size,on_send):
+def install_sender(folder,h,size,on_send,*,received_headers=True):
     m=h.mu
-    so=folder/'lib/appFw.so';install_readers(h,so)
+    so=folder/'lib/appFw.so'
+    if received_headers:install_readers(h,so)
     def mapped(addr):
         if not any(lo<=addr<=hi for lo,hi,_ in m.mem_regions()):m.mem_map(addr&~4095,4096)
     with so.open('rb') as f, LIB.open('rb') as g:
