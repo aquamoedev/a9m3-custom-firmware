@@ -6,7 +6,7 @@ import hashlib
 from pathlib import Path
 import struct
 import tempfile
-from unicorn import UC_HOOK_CODE
+from unicorn import UC_HOOK_CODE,UC_HOOK_MEM_READ,UC_HOOK_MEM_WRITE
 from unicorn import arm_const as a
 from factory_still_job_buffers import STOCK,CP_SHA,VA_BASE
 from test_a9clut_cp_unicorn import build_cp_elf,inspect_elf,CpUnicornHarness
@@ -40,6 +40,20 @@ def run(tmp):
     heap=call(0x66d00c,ARENA,SIZE,1)
     assert ARENA<=heap<ARENA+SIZE
     p.mu.mem_write(HEAP,struct.pack('<I',heap));assert call(0x66a46c,LOCK)==0
+    # Occupy the arena before the book's first real allocation. A failed
+    # prepare must not permanently close it, clear anyone else's payload,
+    # or leave the allocator locked.
+    pressure=[]
+    for i in range(32):
+        q=call(0x66f5a0,3928)
+        if not q:break
+        p.mu.mem_write(q,bytes([0x40+i])*3928);pressure.append(q)
+    else:raise AssertionError('pressure did not exhaust arena')
+    assert len(pressure)==16
+    events.clear();assert named('prepare')==0 and events==[(0x66f5a0,3928)]
+    assert named('close')==0 and struct.unpack('<II',p.mu.mem_read(LOCK,8))==(255,0)
+    for i,q in enumerate(pressure):assert bytes(p.mu.mem_read(q,3928))==bytes([0x40+i])*3928
+    for q in reversed(pressure):call(0x66f640,q)
     events.clear();book=named('prepare')
     assert book%8==0 and ARENA<=book<ARENA+SIZE-3928
     assert bytes(p.mu.mem_read(book,3928))==bytes(3928) and named('prepare')==book
@@ -66,12 +80,25 @@ def run(tmp):
     before=list(events);assert named('close')==named('prepare')==0 and events==before
     # The allocator (not the lifecycle manager) may reuse the freed block.
     recycled=call(0x66f5a0,3928);assert recycled==book
+    # The same address now belongs to another object, not an inaccessible page.
+    # Detect reads as well as writes so plausible new contents cannot conceal
+    # use-after-free or a late decrement against the new object's fields.
+    foreign=bytes((i*37+9)&255 for i in range(3928));p.mu.mem_write(recycled,foreign)
+    touches=[]
+    hook=p.mu.hook_add(UC_HOOK_MEM_READ|UC_HOOK_MEM_WRITE,
+        lambda m,t,addr,n,value,u:touches.append((t,addr,n)),begin=recycled,end=recycled+3927)
+    before=list(events)
+    from photo_book_stale_callbacks import check
+    try:check(p,book)
+    finally:p.mu.hook_del(hook)
+    assert not touches and events==before and bytes(p.mu.mem_read(recycled,3928))==foreign
     call(0x66f640,recycled)
     for q in reversed(allocations):call(0x66f640,q)
     large=call(0x66f5a0,48000);assert large and ARENA<=large<=ARENA+SIZE-48000
     call(0x66f640,large)
     assert bytes(p.mu.mem_read(ARENA-16,16))==bytes(p.mu.mem_read(ARENA+SIZE,16))==b'\xa5'*16
     assert struct.unpack('<II',p.mu.mem_read(LOCK,8))==(255,0)
+    print('PASS initial arena exhaustion: prepare returned NULL without altering 16 foreign allocations; retry succeeded after release. Reused book address: 16 stale callbacks performed zero reads/writes or allocator calls.')
     print(f'PASS stock 64 KiB heap: zeroed book at {book:#x}, {len(allocations)} further 3928-byte chunks, real exhaustion, exact reuse, coalesced 48000-byte allocation, guards and unlocked state preserved.')
 
 if __name__=='__main__':
