@@ -69,7 +69,7 @@ def build_cp_elf(tmpdir: Path, *, st_source: Path | None = None, photo_tasks=Fal
         CP_DIR / "evf_grid.c",
         CP_DIR / "evf_direct.c",
         CP_DIR / "rpc_handler.c",
-        *([CP_DIR/'photo_inline_directory.c', COMMON/'photo_inline_codec.c', COMMON/'p4_json.c'] if inline_research else []),
+        *([CP_DIR/'photo_inline_directory.c', CP_DIR/'photo_receive_prepare.c', COMMON/'photo_inline_codec.c', COMMON/'p4_json.c'] if inline_research else []),
         *([CP_DIR / "photo_task.c"] if photo_tasks else []),
         *([CP_DIR / "photo_settings_job.c", CP_DIR / "photo_book_owner.c"] if photo_tasks and inline_research else []),
         st_source if st_source is not None else CP_DIR / "st_reference.c",
@@ -108,7 +108,7 @@ def build_cp_elf(tmpdir: Path, *, st_source: Path | None = None, photo_tasks=Fal
     if inline_research:
         text = layout.read_text(encoding='utf-8')
         layout = tmpdir/'inline_directory.ld'
-        layout.write_text('EXTERN(a9photo_dir_session a9photo_dir_bytes a9photo_dir_receive)\n'+text,encoding='utf-8')
+        layout.write_text('EXTERN(a9photo_dir_session a9photo_dir_bytes a9photo_dir_receive a9photo_receive_prepare)\n'+text,encoding='utf-8')
     run_zig([
         "cc", "-target", "arm-freestanding-eabi", "-mcpu=cortex_r5",
         "-nostdlib", "-Wl,--gc-sections", f"-T{layout}",

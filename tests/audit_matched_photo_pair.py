@@ -103,11 +103,9 @@ def run(folder,tmp):
     unmodified=sender.run(DEFAULTS,sequence=SEQ,native_values=DEFAULTS,job_projector=projector,inline_epoch=epoch,receive=False,apply=False)
     assert unmodified==sender.native_batch==sender.inline_wire
     assert tagged[0][0]==tagged[1][0] and tagged[0][1]!=tagged[1][1]
-    def resolve(w):
-        buf=p.SCRATCH+0x9000;out=buf+0xb00
-        p.mu.mem_write(buf,bytes(w));p.mu.mem_write(out,b'\xfe'*72)
-        rc=directory('receive',buf,len(w),out)
-        return rc,bytes(p.mu.mem_read(buf,len(w))),bytes(p.mu.mem_read(out,72))
+    from photo_receive_preparation import Prepare
+    resolve=Prepare(p)
+    resolve.reject_controls(tagged[0][1])
     fl3,veto,other,occupied=native_controls
     assert fl3[0x1c8]==0x14
     for native in (fl3,veto,other,unmodified):
