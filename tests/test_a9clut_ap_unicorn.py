@@ -693,7 +693,7 @@ def run_selector(secs, syms, relocs, bias, sd_files):
     assert len(h.file_calls) == reads and len(h.registered_jobs) == 1
     h.assert_read_only(saved)
     h.setter_echo = None
-    assert h.key(0x02010003) == 1 and h.word(12) == slot + 1  # real dispatch goes from saved row
+    assert h.key(0x02010003) == 1 and h.word(12) == 16  # only saved slot exists: skip empty slots, wrap to Off
 
     # Corruption is different from a verified empty store. No save, and
     # restoring readable files allows an explicit reopen to retry successfully.

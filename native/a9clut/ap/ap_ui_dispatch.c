@@ -21,6 +21,7 @@ extern void *memcpy(void *dst, const void *src, size_t n);
 static a9clut_ui_state g_a9clut_ui;
 static p4l_snapshot    g_ui_snap_buf; /* off-stack (5.7 KiB) */
 static p6_settings detail_entry_settings;
+static uint32_t detail_save_pending;
 static void ui_summary(uint8_t *view,unsigned index,const a9clut_ui_state *ui);
 #if !defined(A9CLUT_NATIVE_SCALARS) && !defined(A9CLUT_LIBRARY_ONLY)
 /* UI thread only. Retain a receipt, never the controller or borrowed msg. */
@@ -255,6 +256,10 @@ static void poll_selector(a9clut_ui_state *ui) {
                 selector_from_cache(ui) == P4L_OK ?
                 A9CLUT_SEL_SAVED : A9CLUT_SEL_SAVE_FAILED;
 #if !defined(A9CLUT_NATIVE_SCALARS) && !defined(A9CLUT_LIBRARY_ONLY)
+            if (detail_save_pending) {
+                detail_save_pending=0;
+                if (ui->selector_status==A9CLUT_SEL_SAVED) ui->selector_status=A9CLUT_SEL_READY;
+            }
             if (reopened_save) {
                 reopened_save=exited_save=0;
                 if (ui->selector_status==A9CLUT_SEL_SAVED) {
@@ -308,6 +313,7 @@ int32_t a9clut_ui_open_selector(void) {
         || (ui->selector_status >= A9CLUT_SEL_SAVING && ui->selector_status <= A9CLUT_SEL_SAVE_FAILED)
         )) return P4L_OK;
     memset(ui, 0, sizeof(*ui));
+    detail_save_pending=0;
     ui->focused_slot = ui->saved_slot = UINT32_MAX; /* unknown, not Off */
     ui->selector_status = A9CLUT_SEL_LOADING;
     ui->scene = A9CLUT_SCENE_CL_LIST;
@@ -384,12 +390,31 @@ uint32_t a9clut_ui_detail_hitbox_visible(uint32_t widget_idx) {
     return ((widget_idx - A9CLUT_DETAIL_HITBOX_FIRST) != ui->detail_cell) ? 1u : 0u;
 }
 
+/* Visible row != option raw value for a sparse library. Off is always row0. */
 static uint32_t slot_to_row(uint32_t slot) {
-    return (slot < P4L_SLOTS) ? (slot + 1u) : 0u;
+    if(slot>=P4L_SLOTS)return 0;
+    uint32_t row=1,mask=g_a9clut_ui.occupied_mask;
+    for(uint32_t i=0;i<slot;i++)row+=(mask>>i)&1u;
+    return (mask&(1u<<slot))?row:0;
 }
 static uint32_t row_to_slot(uint32_t row) {
-    return (row == 0u || row > P4L_SLOTS) ? P4L_OFF_SLOT : (row - 1u);
+    if(!row)return P4L_OFF_SLOT;
+    for(uint32_t i=0;i<P4L_SLOTS;i++)if(g_a9clut_ui.occupied_mask&(1u<<i)) {
+        if(!--row)return i;
+    }
+    return UINT32_MAX;
 }
+static uint32_t visible_rows(void) {
+    uint32_t count=1;
+    for(uint32_t i=0;i<P4L_SLOTS;i++)count+=(g_a9clut_ui.occupied_mask>>i)&1u;
+    return count;
+}
+#ifndef A9CLUT_NATIVE_SCALARS
+static int controller_portrait(const void *ctrl) {
+    /* Native C6/C7 handlers read controller+0x180 (0 landscape, nonzero portrait). */
+    return ctrl && *(const uint32_t *)((const uint8_t *)ctrl+0x180)!=0;
+}
+#endif
 
 static int is_evt_up(uint32_t e)    { return e == A9CLUT_EVT_KEY_UP    || e == A9CLUT_EVT_KEY_UP_REP; }
 static int is_evt_down(uint32_t e)  { return e == A9CLUT_EVT_KEY_DOWN  || e == A9CLUT_EVT_KEY_DOWN_REP; }
@@ -502,8 +527,13 @@ int32_t a9clut_hook_c6_dispatch(void *ctrl, const void *msg, uint32_t event) {
         return clut_orig_c6_dispatch(ctrl, msg, event);
     }
     if (ui->transition) return 1;
+#ifdef A9CLUT_NATIVE_SCALARS
+    const int portrait=0; /* separately shipped legacy editor */
+#else
+    const int portrait=controller_portrait(ctrl);
+#endif
     if (ui->selector_status != A9CLUT_SEL_READY) {
-        if (event == A9CLUT_EVT_KEY_MENU || is_evt_left(event)) {
+        if (event == A9CLUT_EVT_KEY_MENU || (!portrait && is_evt_left(event))) {
             ui->transition = A9CLUT_UI_CLOSING;
             a9clut_ui_close_selector(0);
             (void)clut_orig_c6_dispatch(ctrl, msg, A9CLUT_EVT_KEY_MENU);
@@ -511,7 +541,7 @@ int32_t a9clut_hook_c6_dispatch(void *ctrl, const void *msg, uint32_t event) {
         } else {
             /* Ignore edits made before readiness. Keep native lifecycle and
              * unrelated events deliverable during storage reads and writes. */
-            int edit = is_evt_up(event) || is_evt_down(event) || is_evt_right(event) ||
+            int edit = is_evt_up(event) || is_evt_down(event) || is_evt_right(event) || is_evt_left(event) ||
                 is_evt_dcw(event) || is_evt_dccw(event) || is_evt_sub_dial(event) ||
                 event == A9CLUT_EVT_KEY_OK || event == A9CLUT_EVT_TOUCH_LIST_SEL ||
                 event == A9CLUT_EVT_TOUCH_WIDGET || event == A9CLUT_EVT_TOUCH_WIDGET_2;
@@ -533,7 +563,7 @@ int32_t a9clut_hook_c6_dispatch(void *ctrl, const void *msg, uint32_t event) {
         if (!m) return 0;
         if (m[0] != 4u || m[2] != event || m[3] != 0u ||
             m[4] != A9CLUT_LIST_WIDGET_VLIST ||
-            m[5] != A9CLUT_SCENE_CL_LIST || m[6] > P4L_SLOTS) {
+            m[5] != A9CLUT_SCENE_CL_LIST || m[6] >= visible_rows()) {
             return 0;
         }
         prev_slot = ui->focused_slot;
@@ -546,6 +576,8 @@ int32_t a9clut_hook_c6_dispatch(void *ctrl, const void *msg, uint32_t event) {
         /* The validated list event names the touched row. A model setter
          * inside native dispatch may only be echoing the saved option. */
         slot = row_to_slot(touch_row);
+        uint32_t *selected=clut_native_c6_opt_id();
+        if(selected)*selected=A9CLUT_OPT_OFF+(slot<P4L_SLOTS?slot+1u:0u);
         if (slot != prev_slot) {
             ui->focused_slot = slot;
             ui_load_slot_settings(ui, slot);
@@ -557,10 +589,11 @@ int32_t a9clut_hook_c6_dispatch(void *ctrl, const void *msg, uint32_t event) {
     /* C6 repeat only asks the native event manager to redeliver UP/DOWN.
      * It can return success even when there is no manager. Let the actual
      * navigation event own the row and preview, if it arrives. */
-    if (event == A9CLUT_EVT_KEY_UP_REP || event == A9CLUT_EVT_KEY_DOWN_REP)
+    if (event == A9CLUT_EVT_KEY_UP_REP || event == A9CLUT_EVT_KEY_DOWN_REP ||
+        (portrait && (event==A9CLUT_EVT_KEY_LEFT_REP || event==A9CLUT_EVT_KEY_RIGHT_REP)))
         return clut_orig_c6_dispatch(ctrl, msg, event);
-    int up = is_evt_up(event) || is_evt_dccw(event);
-    if (up || is_evt_down(event) || is_evt_dcw(event)) {
+    int up = (portrait?is_evt_left(event):is_evt_up(event)) || is_evt_dccw(event);
+    if (up || (portrait?is_evt_right(event):is_evt_down(event)) || is_evt_dcw(event)) {
         uint32_t *opt = clut_native_c6_opt_id();
         uint32_t before = opt ? *opt : 0u;
         uint32_t row = slot_to_row(ui->focused_slot);
@@ -570,13 +603,14 @@ int32_t a9clut_hook_c6_dispatch(void *ctrl, const void *msg, uint32_t event) {
         ui->transition = A9CLUT_UI_IDLE;
         if (ui->mode != A9CLUT_UIM_CL_LIST) return 1;
         uint32_t after = opt ? *opt : 0u;
-        /* The final list option identifies where native navigation landed.
-         * A setter during that dispatch can echo the still-saved option. */
-        if (after != before && after >= A9CLUT_OPT_OFF && after < A9CLUT_OPT_OFF + A9CLUT_OPT_COUNT)
-            row = after - A9CLUT_OPT_OFF;
-        else if (ui->native_row < A9CLUT_OPT_COUNT) row = ui->native_row;
-        else if (up) row = row ? row - 1u : P4L_SLOTS;
-        else row = row < P4L_SLOTS ? row + 1u : 0u;
+        /* Trust a real native option only if it remains visible. Otherwise
+         * advance within the compact visible-row map (never through holes). */
+        uint32_t raw=after>=A9CLUT_OPT_OFF && after<A9CLUT_OPT_OFF+A9CLUT_OPT_COUNT ? after-A9CLUT_OPT_OFF : UINT32_MAX;
+        if(after!=before && (raw==0 || (raw<=P4L_SLOTS && (ui->occupied_mask&(1u<<(raw-1u))))))
+            row=slot_to_row(raw?raw-1u:P4L_OFF_SLOT);
+        else row=up?(row?row-1u:visible_rows()-1u):(row+1u)%visible_rows();
+        uint32_t selected=row_to_slot(row);
+        if(opt)*opt=A9CLUT_OPT_OFF+(selected<P4L_SLOTS?selected+1u:0u);
         if (row_to_slot(row) != ui->focused_slot) {
             ui->focused_slot = row_to_slot(row);
             ui_load_slot_settings(ui, ui->focused_slot);
@@ -584,21 +618,26 @@ int32_t a9clut_hook_c6_dispatch(void *ctrl, const void *msg, uint32_t event) {
         }
         return 1;
     }
-    if (is_evt_right(event) || is_evt_sub_dial(event)) {
+    if ((portrait?(is_evt_up(event)||is_evt_down(event)):is_evt_right(event)) || is_evt_sub_dial(event)) {
         if (!ctrl || ui->focused_slot >= P4L_SLOTS || !(ui->occupied_mask & (1u << ui->focused_slot))) {
             ui->blocked_right_cnt++;
             return 1;
         }
         /* RIGHT_REP is normally reprocessed as RIGHT by the framework.
          * A secondary dial has no verified C7-open contract on this page. */
-        if (event == A9CLUT_EVT_KEY_RIGHT_REP) return clut_orig_c6_dispatch(ctrl, msg, event);
-        if (event != A9CLUT_EVT_KEY_RIGHT || *(uint32_t *)((uint8_t *)ctrl + 0x180) != 0u) return 1;
+        if (event == A9CLUT_EVT_KEY_RIGHT_REP || event == A9CLUT_EVT_KEY_UP_REP || event == A9CLUT_EVT_KEY_DOWN_REP)
+            return clut_orig_c6_dispatch(ctrl,msg,event);
+        if (event != (portrait?A9CLUT_EVT_KEY_UP:A9CLUT_EVT_KEY_RIGHT) &&
+            !(portrait && event==A9CLUT_EVT_KEY_DOWN))return 1;
+#ifdef A9CLUT_NATIVE_SCALARS
+        if(*(uint32_t *)((uint8_t *)ctrl+0x180)!=0u)return 1;
+#endif
         void *router = *(void **)((uint8_t *)ctrl + 0x170);
         if (!router || !*(uintptr_t **)router || !(*(uintptr_t **)router)[0]) return 1;
         if (a9clut_ui_enter_detail() == P4L_OK) (void)clut_orig_c6_dispatch(ctrl, msg, event);
         return 1;
     }
-    if (event == A9CLUT_EVT_KEY_OK || event == A9CLUT_EVT_KEY_MENU || is_evt_left(event)) {
+    if (event == A9CLUT_EVT_KEY_OK || event == A9CLUT_EVT_KEY_MENU || (!portrait && is_evt_left(event))) {
         int commit = event == A9CLUT_EVT_KEY_OK;
         ui->transition = A9CLUT_UI_CLOSING;
         a9clut_ui_close_selector(commit);
@@ -697,6 +736,7 @@ extern void clut_native_widget_parent(void *,void *);
 typedef struct {
     uint8_t *gauge, *labels, *view;
     int32_t geometry[107][4];
+    uint32_t box_style[9], strength_color;
     uint8_t active;
 } strength_ruler;
 static strength_ruler strength_rulers[5];
@@ -832,7 +872,9 @@ void a9clut_hook_c7_pres_update(void *presenter) {
     if (__atomic_load_n(&ui->mode, __ATOMIC_ACQUIRE) != A9CLUT_UIM_CL_DETAIL || !presenter) {
         if(r && r->view==view) {
             for(unsigned i=0;i<107;i++){uint8_t *p=ui_param(view,i);if(p)memcpy(p+0x18,r->geometry[i],16);}
-            uint8_t *text=ui_param(view,10);if(text){*(uint32_t *)(text+0x33c)=0;*(void **)(text+0x38)=0;}
+            uint8_t *text=ui_param(view,10);if(text){*(uint32_t *)(text+0x33c)=0;*(void **)(text+0x38)=0;*(uint32_t *)(text+0x48)=r->strength_color;}
+            static const uint8_t boxes[9]={22,21,20,19,18,25,24,23,15};
+            for(unsigned i=0;i<9;i++){uint8_t *p=ui_param(view,boxes[i]);if(p)*(uint32_t *)(p+0x34)=r->box_style[i];}
             r->active=0;r->view=0;
         }
         clut_orig_c7_pres_update(presenter);return;
@@ -840,6 +882,9 @@ void a9clut_hook_c7_pres_update(void *presenter) {
     if(r && !r->view) {
         r->view=view;
         for(unsigned i=0;i<107;i++){uint8_t *p=ui_param(view,i);if(p)memcpy(r->geometry[i],p+0x18,16);}
+        uint8_t *text=ui_param(view,10);if(text)r->strength_color=*(uint32_t *)(text+0x48);
+        static const uint8_t boxes[9]={22,21,20,19,18,25,24,23,15};
+        for(unsigned i=0;i<9;i++){uint8_t *p=ui_param(view,boxes[i]);if(p)r->box_style[i]=*(uint32_t *)(p+0x34);}
     }
     clut_orig_c7_pres_update(presenter);
     view = *(uint8_t **)((uint8_t *)presenter + 0x20);
@@ -861,8 +906,23 @@ void a9clut_hook_c7_pres_update(void *presenter) {
         for(unsigned i=0;i<9;i++) {uint8_t *p=ui_param(view,boxes[i]);if(p){
             *(int32_t *)(p+0x18)=xs[i];*(int32_t *)(p+0x1c)=349;
             *(int32_t *)(p+0x20)=widths[i];*(int32_t *)(p+0x24)=56;}}
-        uint8_t *summary=ui_param(view,33u);if(summary)*(int32_t *)(summary+0x18)=20;
+        uint8_t *summary=ui_param(view,33u);if(summary){
+            *(int32_t *)(summary+0x18)=20;*(int32_t *)(summary+0x1c)=361;
+            *(int32_t *)(summary+0x20)=522;*(int32_t *)(summary+0x24)=32;
+        }
+    } else {
+        /* Native portrait item rows: 0,58,115,...400 inside widget33.
+         * Never apply landscape column offsets to the rotated widget. */
+        uint8_t *summary=ui_param(view,33u);if(summary){
+            *(int32_t *)(summary+0x18)=363;*(int32_t *)(summary+0x1c)=25;
+            *(int32_t *)(summary+0x20)=84;*(int32_t *)(summary+0x24)=457;
+        }
     }
+    /* The old white outline is ONE shared image (8/9), not the drag
+     * rectangles. Moving only hit/highlight boxes left left that image behind.
+     * Give each box its native outlined style and hide the obsolete strip. */
+    ui_visible(view,8u,0);ui_visible(view,9u,0);
+    for(unsigned i=0;i<9;i++){uint8_t *p=ui_param(view,boxes[i]);if(p)*(uint32_t *)(p+0x34)=1u;}
     /* Repurpose the stock style box as strength without extending Sony's
      * eight-element compound widget. */
     char strength[16];fmt_strength_pct(strength,ui->edit_settings.strength);
@@ -873,6 +933,9 @@ void a9clut_hook_c7_pres_update(void *presenter) {
          * 1944A9C and 19873B8; +28 is NOT height. */
         memcpy(strength_text+0x18,strength_box+0x18,16);
         strength_text[0x2c]=1;
+        /* view_string +48 is foreground color ID (19873B8). Native
+         * eight-item values use 0207A000 white; style-name used A001 orange. */
+        *(uint32_t *)(strength_text+0x48)=0x0207a000u;
     }
     ui_visible(view,40u,0); /* old ST style icon */
     for(unsigned i=0;i<9;i++) {
@@ -887,8 +950,11 @@ void a9clut_hook_c7_pres_update(void *presenter) {
     int lo=cell<8?minimum[cell]:1,hi=cell<8?maximum[cell]:10;
     static const uint8_t up[9]={56,54,52,50,48,46,44,42,58};
     static const uint8_t down[9]={55,53,51,49,47,45,43,41,57};
-    unsigned up_idx=portrait?(cell==8?75u:92u-2u*cell):up[cell];
-    unsigned down_idx=portrait?(cell==8?76u:91u-2u*cell):down[cell];
+    /* 3AD3EA0 columns2/3 are increase/decrease in portrait. The old
+     * reversed parameter pairs showed the wrong arrow at a bound. Strength
+     * uses the style box's right/left arrows75/76 in that geometric order. */
+    unsigned up_idx=portrait?(cell==8?75u:91u-2u*cell):up[cell];
+    unsigned down_idx=portrait?(cell==8?76u:92u-2u*cell):down[cell];
     ui_visible(view,up_idx,value<hi);ui_visible(view,down_idx,value>lo);
     if(!portrait)for(unsigned j=0;j<2;j++) {
         uint8_t *arrow=ui_param(view,j?down_idx:up_idx),*box=ui_param(view,boxes[cell]);
@@ -896,8 +962,8 @@ void a9clut_hook_c7_pres_update(void *presenter) {
     }
     for(unsigned i=36;i<=39;i++)ui_visible(view,i,1);
     uint8_t *plus=ui_param(view,38u),*minus=ui_param(view,36u);
-    if(plus)*(uint32_t *)(plus+0x34)=0x02010000u;
-    if(minus)*(uint32_t *)(minus+0x34)=0x02010003u;
+    if(plus)*(uint32_t *)(plus+0x34)=portrait?0x02010009u:0x02010000u;
+    if(minus)*(uint32_t *)(minus+0x34)=portrait?0x02010006u:0x02010003u;
     uint8_t *g=ui_param(view,13u);
     if(g){g[0x2c]=1;*(uint32_t *)(g+0x30)=cell==6?3u:(lo<0?0u:2u);
         *(int32_t *)(g+0x34)=cell==8?value-1:value;
@@ -972,8 +1038,11 @@ int32_t a9clut_hook_c7_dispatch(void *ctrl, const void *msg, uint32_t event) {
     const int previous = is_evt_up(event), next = is_evt_down(event);
     const int decrease = is_evt_left(event), increase = is_evt_right(event);
 #else
-    const int previous = is_evt_left(event), next = is_evt_right(event);
-    const int decrease = is_evt_down(event), increase = is_evt_up(event);
+    const int portrait=controller_portrait(ctrl);
+    const int previous = portrait?is_evt_up(event):is_evt_left(event);
+    const int next = portrait?is_evt_down(event):is_evt_right(event);
+    const int decrease = portrait?is_evt_left(event):is_evt_down(event);
+    const int increase = portrait?is_evt_right(event):is_evt_up(event);
 #endif
     if (previous) {
         ui->detail_cell = (ui->detail_cell == 0u) ? (A9CLUT_DETAIL_CELL_COUNT - 1u)
@@ -997,6 +1066,7 @@ int32_t a9clut_hook_c7_dispatch(void *ctrl, const void *msg, uint32_t event) {
         return 1;
     }
     if (event == A9CLUT_EVT_KEY_OK) {
+        detail_save_pending=1;
         queue_saved_controls(ui);
         ui->scene = A9CLUT_SCENE_CL_LIST;
         __atomic_store_n(&ui->mode, A9CLUT_UIM_CL_LIST, __ATOMIC_RELEASE);

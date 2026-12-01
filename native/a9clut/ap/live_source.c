@@ -100,9 +100,13 @@ void a9clut_live_preview_begin(struct live_preview *p, const uint32_t *obj) {
     const uint8_t *raw=(const uint8_t *)obj+0x20;
     const unsigned flags=raw[8];
     const uint32_t mode=obj[0x2c/4], index=obj[0x30/4];
-    const int table=(flags & 1u) && mode==1u;
-    if (flags>1u || mode>1u || (table && index>21u)) return;
-    p->first=(uint8_t)(table && index<6u);
+    /* 32544E0 puts obj+2c into req[2] and obj+30 into req[6].
+     * 3332184 tests req[6]==1, THEN indexes req[2] (0..21).
+     * The old reversed interpretation rejected valid mode/index values>1,
+     * disabling ALL eight overrides, not just contrast. */
+    const int table=(flags & 1u) && index==1u;
+    if (flags>1u || (table && mode>21u)) return;
+    p->first=0; /* private Contrast is authoritative even on table input */
     for (unsigned i=p->first;i<8u;++i) {
         const int original=lo[i]<0 ? (int)(int8_t)raw[i] : (int)raw[i];
         if (original<lo[i] || original>hi[i] ||
@@ -137,7 +141,7 @@ int a9clut_live_preview_value(const struct live_preview *p, const uint32_t *obj,
         req[0]!=p->seq || raw[i]!=p->raw[i] || input[4]!=p->raw[i] ||
         raw[8]!=p->flags || input[5]!=p->flags ||
         obj[0x2c/4]!=p->contrast_mode || req[2]!=p->contrast_mode ||
-        obj[0x30/4]!=p->contrast_index)
+        obj[0x30/4]!=p->contrast_index || (!i && req[6]!=p->contrast_index))
         return -1;
     return p->value[i];
 }
@@ -206,6 +210,8 @@ uintptr_t a9clut_live_send(const uint32_t *req,uint32_t *status,const void *obj)
         release();
     }
     __atomic_fetch_sub(&inflight,1,__ATOMIC_RELEASE);
+    if(matched && !*status && a9clut_source_is_direct_st(req[1],req[2]))
+        a9clut_schedule_saved_restore();
     return result;
 }
 

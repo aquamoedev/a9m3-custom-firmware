@@ -146,7 +146,7 @@ class OrdinarySend:
         expected=bytearray(before)
         if apply:
             for i,(off,val) in enumerate(zip(OFFSETS,effective)):
-                if i or not (mode==1 and flag&1 and idx<6): expected[off]=val&255
+                expected[off]=val&255 # explicit private Contrast also replaces native table output
         # Production batch origin tag is independently derived from the AP
         # session/serial, never copied from the packet under test.
         if apply and not job_projector and 'a9clut_ap_live_serial' in h.syms:

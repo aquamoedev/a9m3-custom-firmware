@@ -19,6 +19,10 @@ def run(folder):
     env['TEMP'] = env['TMP'] = env['ZIG_LOCAL_CACHE_DIR']
     tests = [
         ('test_ui_stock_presenters.py', [str(folder)]),
+        ('test_ui_hardware_followup.py', [str(folder)]),
+        ('test_c7_effect_delivery.py', [str(folder)]),
+        ('test_packaged_live_adjustments.py', [str(folder)]),
+        ('test_packaged_live_source.py', [str(folder)]),
         ('test_a9clut_ap_unicorn.py', []),
         ('test_a9clut_combined.py', []),
         ('test_a9clut_slot_manager.py', []),
@@ -32,6 +36,7 @@ def run(folder):
         ('test_a9clut_cp_unicorn.py', []),
         ('test_a9clut_uxc.py', []),
         ('test_ap_native_storage_wait.py', []),
+        ('test_ap_native_storage_wait.py', ['--combined']),
         ('audit_loader_cp_read_coverage.py', [str(folder)]),
         ('test_native_still_controls.py', []),
     ]

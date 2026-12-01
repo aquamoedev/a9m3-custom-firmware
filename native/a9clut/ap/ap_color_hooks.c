@@ -268,8 +268,11 @@ int a9clut_apply_still_send(uint32_t queue, uint8_t *batch, size_t n, uint32_t a
 #endif
 
 void a9clut_hook_power_resume(void) {
-    /* No storage, private transport, or job scheduling in the stock startup
-     * thread. An explicit menu operation initializes/resumes the library. */
+    /* No storage, transport or scheduling on the startup thread. Restore the
+     * durable selection asynchronously after the first ordinary live dispatch. */
+#if !defined(A9CLUT_LIBRARY_ONLY) && !defined(A9CLUT_NATIVE_SCALARS)
+    a9clut_arm_saved_restore();
+#endif
 }
 
 void a9clut_hook_power_quiesce(void) {

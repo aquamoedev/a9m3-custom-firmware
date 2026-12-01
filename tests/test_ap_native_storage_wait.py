@@ -98,6 +98,11 @@ class Faults(Manager):
     def result_header(self, offset):
         return struct.unpack('<I', self.mu.mem_read(self.bias + offset, 4))[0]
 
+    def key(self,event,message=0):
+        # Exercise the live controller/router, not SelectorHarness's null
+        # controller fallback (combined C6 OK exits via router slot4).
+        return self.call('a9clut_hook_c6_dispatch',self.ctrl,message,event)
+
     def open_selector(self):
         self.mu.mem_write(self.cells['clut_native_menu_mid'], struct.pack('<I', 0x5a4))
         scene = self.scratch + 0xe100
@@ -228,7 +233,7 @@ def selector_after_slow_delete(args, saved):
     h.paint()
     assert h.labels[-1] == 'Off', f'completed delete left selector showing {h.labels[-1]!r}'
     assert h.word(124) == 0 and h.word(12) == 16
-    assert h.key(DOWN) == 1 and h.word(12) == 0
+    assert h.key(DOWN) == 1 and h.word(12) == 16 # no selectable empty row after delete
     assert len(h.file_calls) == reads and len(h.registered_jobs) == 1 and not h.sd_calls
 
 
@@ -454,7 +459,7 @@ def selector_during_warm_write(args, saved, operations=(True, False), combined=F
             (16, 0, 'Off') if delete else (0, 3, 'LUT 01: Look A'))
         assert activity() == before  # publication/redraw never enqueues a second write
         assert h.key(DOWN) == 1
-        assert h.word(12) == (0 if delete else 1)
+        assert h.word(12) == (16 if delete else 1) # empty library has only Off
         h.paint()
         if not delete:
             assert h.labels[-1] == 'LUT 02: Look B'

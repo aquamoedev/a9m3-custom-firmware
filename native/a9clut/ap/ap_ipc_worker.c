@@ -716,6 +716,23 @@ static enum recovery_mode last_recovery;
 static uint32_t revert_if_save_fails;  /* pending save ticket, set only by explicit MENU */
 static int32_t completed_result, storage_result, metadata_result;
 static uint64_t queued_at, started_at;
+static uint32_t saved_restore_armed;
+void a9clut_arm_saved_restore(void) {
+#if !defined(A9CLUT_NATIVE_SCALARS) && !defined(A9CLUT_LIBRARY_ONLY)
+    __atomic_store_n(&saved_restore_armed,1u,__ATOMIC_RELEASE);
+#endif
+}
+void a9clut_schedule_saved_restore(void) {
+#if !defined(A9CLUT_NATIVE_SCALARS) && !defined(A9CLUT_LIBRARY_ONLY)
+    uint32_t expected=1u;
+    if(!__atomic_compare_exchange_n(&saved_restore_armed,&expected,2u,0,__ATOMIC_ACQ_REL,__ATOMIC_RELAXED))return;
+    /* Already on the ordinary settings dispatch path, outside its model lock.
+     * Register only: the owner performs all reads/IPC later. */
+    uint32_t ticket=a9clut_worker_submit(A9CLUT_REQ_BOOT_RESTORE,P4L_OFF_SLOT,0,0,NULL);
+    expected=2u;
+    __atomic_compare_exchange_n(&saved_restore_armed,&expected,ticket?0u:1u,0,__ATOMIC_ACQ_REL,__ATOMIC_RELAXED);
+#endif
+}
 static int is_storage(uint32_t k) {
     return (k >= A9CLUT_REQ_SCAN && k <= A9CLUT_REQ_DELETE) || k == A9CLUT_REQ_IMPORT_EMPTY;
 }
@@ -1055,12 +1072,19 @@ uint32_t a9clut_worker_submit(uint32_t kind, uint32_t slot, uint32_t cand_or_mas
 #ifdef A9CLUT_NATIVE_SCALARS
     if (kind == A9CLUT_REQ_QUIESCE) return 0;
 #endif
-    if (kind < A9CLUT_REQ_PREVIEW || kind > A9CLUT_REQ_IMPORT_EMPTY) return 0;
+    if (kind < A9CLUT_REQ_BOOT_RESTORE || kind > A9CLUT_REQ_IMPORT_EMPTY) return 0;
     uint32_t session = power_session();
     uint64_t now = now_seconds();
     ap_lock();
     /* Only a pending preview may be replaced. Do not queue storage behind
      * an operation whose native I/O may never return, or queue edits during storage. */
+    /* A deferred restore must never replace a user choice, including the
+     * race between its arm CAS and this lock. Explicit choices may replace
+     * a queued restore just as they replace a queued preview. */
+    if(kind==A9CLUT_REQ_BOOT_RESTORE &&
+       (__atomic_load_n(&saved_restore_armed,__ATOMIC_ACQUIRE)!=2u || owner)) {
+        ap_unlock();return 0;
+    }
     /* Preview has no UI waiter. A lost callback must not strand later work. */
     if (owner && !executing && now && now >= queued_at && now - queued_at >= 15u) {
         int new_choice = kind == A9CLUT_REQ_PREVIEW || kind == A9CLUT_REQ_COMMIT ||
@@ -1104,10 +1128,13 @@ uint32_t a9clut_worker_submit(uint32_t kind, uint32_t slot, uint32_t cand_or_mas
     if (!now || session != power_session() || detached ||
         (executing && (g_a9clut_ap.pending_req.kind == A9CLUT_REQ_METADATA ||
                        is_storage(kind) || is_storage(g_a9clut_ap.pending_req.kind))) ||
-        (g_a9clut_ap.req_pending && g_a9clut_ap.pending_req.kind != A9CLUT_REQ_PREVIEW)) {
+        (g_a9clut_ap.req_pending && g_a9clut_ap.pending_req.kind != A9CLUT_REQ_PREVIEW &&
+         g_a9clut_ap.pending_req.kind != A9CLUT_REQ_BOOT_RESTORE)) {
         ap_unlock(); return 0;
     }
     uint32_t gen = new_ticket();
+    if(kind==A9CLUT_REQ_PREVIEW || kind==A9CLUT_REQ_COMMIT || kind==A9CLUT_REQ_OFF)
+        __atomic_store_n(&saved_restore_armed,0u,__ATOMIC_RELEASE); /* explicit choice wins over deferred boot restore */
     uint32_t must_schedule = !owner;
     if (must_schedule) owner = gen;
     /* A confirmation can take over a queued preview's native object. Its
@@ -1221,7 +1248,7 @@ static int32_t run_request(a9clut_worker_req req) {
     int metadata_only = req.kind == A9CLUT_REQ_METADATA;
     enum recovery_mode recovery = metadata_only || req.kind == A9CLUT_REQ_PREVIEW ? REC_METADATA :
         (req.kind == A9CLUT_REQ_COMMIT || req.kind == A9CLUT_REQ_OFF ||
-         req.kind == A9CLUT_REQ_REVERT) ? REC_SELECTION : REC_STORAGE;
+         req.kind == A9CLUT_REQ_REVERT || req.kind == A9CLUT_REQ_BOOT_RESTORE) ? REC_SELECTION : REC_STORAGE;
     int32_t init_rc = backend_init(recovery);
     if (init_rc != P4L_OK) return init_rc;
     if (req.session != power_session()) return P4L_CANCELED;
@@ -1257,6 +1284,7 @@ static int32_t run_request(a9clut_worker_req req) {
          * runtime restore, pin/selection write, SD scan or CP transport. */
         return __atomic_load_n(&g_a9clut_ap.metadata_valid, __ATOMIC_ACQUIRE) ?
             P4L_OK : sync_meta_from(ctx);
+    case A9CLUT_REQ_BOOT_RESTORE:
     case A9CLUT_REQ_REVERT: {
         native_slot = ctx->current.committed_slot;
         rc = p4_library_set_preview(ctx, NULL);
@@ -1341,7 +1369,7 @@ static int32_t run_request(a9clut_worker_req req) {
 
     if ((rc == P4L_OK || a9clut_partial_result(rc)) &&
         (req.kind == A9CLUT_REQ_PREVIEW || req.kind == A9CLUT_REQ_COMMIT ||
-         req.kind == A9CLUT_REQ_REVERT || req.kind == A9CLUT_REQ_OFF)) {
+         req.kind == A9CLUT_REQ_REVERT || req.kind == A9CLUT_REQ_OFF || req.kind == A9CLUT_REQ_BOOT_RESTORE)) {
         ap_lock();
         if (req.session != power_session()) {
             ap_unlock();

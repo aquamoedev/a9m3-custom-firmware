@@ -104,7 +104,8 @@ static inline int a9clut_project_look(uint8_t *packet, size_t bytes, unsigned la
     /* All twelve bytes of the factory style record pass through unchanged.
      * The CP bank is private to the separately acknowledged look snapshot. */
     for (unsigned i = 1; i < 9; i++) {
-        if (i == 1 && contrast == A9CLUT_CONTRAST_TABLE) continue;
+        /* Eligibility and native table bytes were verified by the caller.
+         * Explicit LUT Contrast must not be discarded by the stock table path. */
         *value[i] = (uint8_t)look->values[i-1];
     }
     return 1;

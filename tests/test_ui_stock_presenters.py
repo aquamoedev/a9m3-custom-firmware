@@ -52,7 +52,7 @@ class UI:
   data=next(b[lo-va:hi-va] for va,b in self.parts if va<=lo and hi<=va+len(b))
   for page in range((self.bias+lo)&~4095,(self.bias+hi+4095)&~4095,4096):
    if not any(x<=page<=y for x,y,_ in self.m.mem_regions()):self.m.mem_map(page,4096)
-  self.m.mem_write(self.bias+lo,data)
+  self.m.mem_write(self.bias+lo,data);self.m.ctl_remove_cache(self.bias+lo,self.bias+hi)
   for addr in list(self.h.stubs):
    if self.bias+lo<=addr<self.bias+hi:del self.h.stubs[addr]
  def stub(self,va,fn):
@@ -205,6 +205,7 @@ class UI:
   def cell():return int.from_bytes(self.m.mem_read(ui+76,4),'little')
   def key(ev):self.h.call('a9clut_hook_c7_dispatch',ctrl,0,ev)
   boxes=(22,21,20,19,18,25,24,23,15)
+  self.put(prop(10)+0x48,0x207a001)
   original_geometry=[bytes(self.m.mem_read(prop(i)+0x18,16)) for i in range(107)]
   for slot in range(5):
    pslot=self.base+0x380000+slot*0x4000;vslot=self.base+0x3a0000+slot*0x100
@@ -287,6 +288,38 @@ class UI:
   self.stub(0x1c9c44c,lambda:0) # native ST raw index on inactive page
   self.put(ui,0);self.h.call('a9clut_hook_c7_pres_update',self.pres)
   assert [bytes(self.m.mem_read(prop(i)+0x18,16)) for i in range(107)]==original_geometry
+  assert int.from_bytes(self.m.mem_read(prop(10)+0x48,4),'little')==0x207a001
+  # Both native portrait orientations recreate their layout. Preserve exact
+  # stock box/summary geometry while rotating all private navigation keys.
+  self.load(0x556d720,0x556d720+107*72)
+  for orientation in (1,2):
+   for i in range(107):
+    x,y,w,h=struct.unpack('<4h',self.m.mem_read(self.bias+0x556d720+72*i+60,8))
+    self.m.mem_write(prop(i)+24,struct.pack('<4i',x,y,w,h))
+   portrait_geometry=[bytes(self.m.mem_read(prop(i)+24,16)) for i in range(107)]
+   self.put(self.pres+8,orientation);self.put(ctrl+0x180,orientation);self.put(ui,2);self.put(ui+76,0)
+   self.h.call('a9clut_hook_c7_pres_update',self.pres)
+   for i in range(9):
+    assert cell()==i
+    assert bytes(self.m.mem_read(prop(boxes[i])+24,16))==portrait_geometry[boxes[i]]
+    assert self.m.mem_read(prop(boxes[i])+48,1)==b'\1'
+    eff=struct.unpack('<8h',self.m.mem_read(ui+60,16))
+    value=eff[i]+struct.unpack('<h',self.m.mem_read(ui+20+2*i,2))[0] if i<8 else int.from_bytes(self.m.mem_read(ui+36,2),'little')//10
+    lo=(-9,-9,-9,0,-9,0,1,0,1)[i];hi=(9,9,9,9,9,9,5,9,10)[i]
+    assert self.m.mem_read(prop(75 if i==8 else 91-2*i)+44,1)==bytes([int(value<hi)])
+    assert self.m.mem_read(prop(76 if i==8 else 92-2*i)+44,1)==bytes([int(value>lo)])
+    key(0x2010003) # portrait DOWN -> next cell, not value decrement
+   assert cell()==0
+   before=struct.unpack('<h',self.m.mem_read(ui+20,2))[0]
+   key(0x2010009);assert struct.unpack('<h',self.m.mem_read(ui+20,2))[0]==before+1
+   key(0x2010006);assert struct.unpack('<h',self.m.mem_read(ui+20,2))[0]==before
+   assert int.from_bytes(self.m.mem_read(prop(38)+52,4),'little')==0x2010009
+   assert int.from_bytes(self.m.mem_read(prop(36)+52,4),'little')==0x2010006
+   assert int.from_bytes(self.m.mem_read(prop(10)+72,4),'little')==0x207a000
+   self.put(ui,0);self.h.call('a9clut_hook_c7_pres_update',self.pres)
+   assert [bytes(self.m.mem_read(prop(i)+24,16)) for i in range(107)]==portrait_geometry
+   assert int.from_bytes(self.m.mem_read(prop(10)+72,4),'little')==0x207a001
+  self.put(self.pres+8,0);self.put(ctrl+0x180,0)
   self.stub(0x1987328,lambda:self.ruler_life.append(('destroy',self.m.reg_read(X[0]))))
   self.stub(0x1944ea0,lambda:self.ruler_life.append(('gauge_destroy',self.m.reg_read(X[0]))))
   self.h.call('a9clut_strength_gauge_destroy',gauge)

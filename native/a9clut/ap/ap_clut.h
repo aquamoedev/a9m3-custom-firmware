@@ -156,6 +156,9 @@ int32_t a9clut_ap_ipc_off(void);
 int a9clut_ap_read_native_preview(int16_t out[8]);
 /* True for a temporary preview, including previewing Off. */
 int a9clut_ap_native_preview_staged(void);
+/* Power callback arms only; ordinary native dispatch schedules storage work. */
+void a9clut_arm_saved_restore(void);
+void a9clut_schedule_saved_restore(void);
 
 uint32_t a9clut_worker_submit(uint32_t kind, uint32_t slot, uint32_t cand_or_mask,
                               uint32_t card_idx, const p6_settings *st);

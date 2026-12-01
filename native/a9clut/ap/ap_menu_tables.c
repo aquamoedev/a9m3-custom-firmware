@@ -144,7 +144,8 @@ void a9clut_menu_select_setter(uint32_t val) {
     /* While scrolling in 0xC6 selector, Sony calls setter_cb under UI model mutex.
      * NEVER run blocking CP IPC synchronously here: submit async coalesced preview! */
     if (a9clut_ui_cl_is_active()) {
-        ui->focused_slot = val && val <= P4L_SLOTS ? val - 1u : P4L_OFF_SLOT;
+        if (val && (val > P4L_SLOTS || !(ui->occupied_mask & (1u << (val-1u))))) return;
+        ui->focused_slot = val ? val - 1u : P4L_OFF_SLOT;
         a9clut_ui_load_slot_settings(ui, ui->focused_slot);
         a9clut_ui_queue_preview(ui);
         return;
@@ -171,7 +172,8 @@ static uint32_t slot_prohibited(uint32_t slot) {
 }
 
 #define DEFINE_SLOT_PROHIB(idx) \
-    static uint32_t a9clut_slot_prohib_##idx(void) { return slot_prohibited(idx##u); }
+    static uint32_t a9clut_slot_prohib_##idx(void) { return slot_prohibited(idx##u); } \
+    static uint32_t a9clut_slot_avail_##idx(void) { return !slot_prohibited(idx##u); }
 
 DEFINE_SLOT_PROHIB(0)  DEFINE_SLOT_PROHIB(1)  DEFINE_SLOT_PROHIB(2)  DEFINE_SLOT_PROHIB(3)
 DEFINE_SLOT_PROHIB(4)  DEFINE_SLOT_PROHIB(5)  DEFINE_SLOT_PROHIB(6)  DEFINE_SLOT_PROHIB(7)
@@ -179,7 +181,7 @@ DEFINE_SLOT_PROHIB(8)  DEFINE_SLOT_PROHIB(9)  DEFINE_SLOT_PROHIB(10) DEFINE_SLOT
 DEFINE_SLOT_PROHIB(12) DEFINE_SLOT_PROHIB(13) DEFINE_SLOT_PROHIB(14) DEFINE_SLOT_PROHIB(15)
 #undef DEFINE_SLOT_PROHIB
 
-#define CLUT_OPT_ENTRY(opt_id, lbl_id, raw, enable_fn) \
+#define CLUT_OPT_ENTRY(opt_id, lbl_id, raw, enable_fn, avail_fn) \
     { \
         .option_id   = (opt_id), \
         .label_id    = (lbl_id), \
@@ -192,7 +194,7 @@ DEFINE_SLOT_PROHIB(12) DEFINE_SLOT_PROHIB(13) DEFINE_SLOT_PROHIB(14) DEFINE_SLOT
                          0x0001000100010001ULL }, \
         .pad40       = 0xffffffffffffffffULL, /* native No4 text path: no icon -> label_id */ \
         .pad48       = 0xffffffffffffffffULL, \
-        .avail_cb    = (uintptr_t)a9clut_menu_always_avail, \
+        .avail_cb    = (uintptr_t)(avail_fn), \
         .raw_val     = (raw), \
         .kind_word   = 0x801u, \
         .flags60     = 0x4103ULL, \
@@ -202,23 +204,23 @@ DEFINE_SLOT_PROHIB(12) DEFINE_SLOT_PROHIB(13) DEFINE_SLOT_PROHIB(14) DEFINE_SLOT
 
 __attribute__((section(".clut_rw"), used))
 a9clut_option_rec_t a9clut_select_options[A9CLUT_OPT_COUNT] = {
-    CLUT_OPT_ENTRY(A9CLUT_OPT_OFF,               A9CLUT_TXT_OPT_OFF,       0u,  a9clut_menu_not_blocked),
-    CLUT_OPT_ENTRY(A9CLUT_OPT_SLOT_BASE + 0u,    A9CLUT_TXT_SLOT_01 + 0u,  1u,  a9clut_slot_prohib_0),
-    CLUT_OPT_ENTRY(A9CLUT_OPT_SLOT_BASE + 1u,    A9CLUT_TXT_SLOT_01 + 1u,  2u,  a9clut_slot_prohib_1),
-    CLUT_OPT_ENTRY(A9CLUT_OPT_SLOT_BASE + 2u,    A9CLUT_TXT_SLOT_01 + 2u,  3u,  a9clut_slot_prohib_2),
-    CLUT_OPT_ENTRY(A9CLUT_OPT_SLOT_BASE + 3u,    A9CLUT_TXT_SLOT_01 + 3u,  4u,  a9clut_slot_prohib_3),
-    CLUT_OPT_ENTRY(A9CLUT_OPT_SLOT_BASE + 4u,    A9CLUT_TXT_SLOT_01 + 4u,  5u,  a9clut_slot_prohib_4),
-    CLUT_OPT_ENTRY(A9CLUT_OPT_SLOT_BASE + 5u,    A9CLUT_TXT_SLOT_01 + 5u,  6u,  a9clut_slot_prohib_5),
-    CLUT_OPT_ENTRY(A9CLUT_OPT_SLOT_BASE + 6u,    A9CLUT_TXT_SLOT_01 + 6u,  7u,  a9clut_slot_prohib_6),
-    CLUT_OPT_ENTRY(A9CLUT_OPT_SLOT_BASE + 7u,    A9CLUT_TXT_SLOT_01 + 7u,  8u,  a9clut_slot_prohib_7),
-    CLUT_OPT_ENTRY(A9CLUT_OPT_SLOT_BASE + 8u,    A9CLUT_TXT_SLOT_01 + 8u,  9u,  a9clut_slot_prohib_8),
-    CLUT_OPT_ENTRY(A9CLUT_OPT_SLOT_BASE + 9u,    A9CLUT_TXT_SLOT_01 + 9u,  10u, a9clut_slot_prohib_9),
-    CLUT_OPT_ENTRY(A9CLUT_OPT_SLOT_BASE + 10u,   A9CLUT_TXT_SLOT_01 + 10u, 11u, a9clut_slot_prohib_10),
-    CLUT_OPT_ENTRY(A9CLUT_OPT_SLOT_BASE + 11u,   A9CLUT_TXT_SLOT_01 + 11u, 12u, a9clut_slot_prohib_11),
-    CLUT_OPT_ENTRY(A9CLUT_OPT_SLOT_BASE + 12u,   A9CLUT_TXT_SLOT_01 + 12u, 13u, a9clut_slot_prohib_12),
-    CLUT_OPT_ENTRY(A9CLUT_OPT_SLOT_BASE + 13u,   A9CLUT_TXT_SLOT_01 + 13u, 14u, a9clut_slot_prohib_13),
-    CLUT_OPT_ENTRY(A9CLUT_OPT_SLOT_BASE + 14u,   A9CLUT_TXT_SLOT_01 + 14u, 15u, a9clut_slot_prohib_14),
-    CLUT_OPT_ENTRY(A9CLUT_OPT_SLOT_BASE + 15u,   A9CLUT_TXT_SLOT_01 + 15u, 16u, a9clut_slot_prohib_15),
+    CLUT_OPT_ENTRY(A9CLUT_OPT_OFF,               A9CLUT_TXT_OPT_OFF,       0u,  a9clut_menu_not_blocked, a9clut_menu_always_avail),
+    CLUT_OPT_ENTRY(A9CLUT_OPT_SLOT_BASE + 0u,    A9CLUT_TXT_SLOT_01 + 0u,  1u,  a9clut_slot_prohib_0, a9clut_slot_avail_0),
+    CLUT_OPT_ENTRY(A9CLUT_OPT_SLOT_BASE + 1u,    A9CLUT_TXT_SLOT_01 + 1u,  2u,  a9clut_slot_prohib_1, a9clut_slot_avail_1),
+    CLUT_OPT_ENTRY(A9CLUT_OPT_SLOT_BASE + 2u,    A9CLUT_TXT_SLOT_01 + 2u,  3u,  a9clut_slot_prohib_2, a9clut_slot_avail_2),
+    CLUT_OPT_ENTRY(A9CLUT_OPT_SLOT_BASE + 3u,    A9CLUT_TXT_SLOT_01 + 3u,  4u,  a9clut_slot_prohib_3, a9clut_slot_avail_3),
+    CLUT_OPT_ENTRY(A9CLUT_OPT_SLOT_BASE + 4u,    A9CLUT_TXT_SLOT_01 + 4u,  5u,  a9clut_slot_prohib_4, a9clut_slot_avail_4),
+    CLUT_OPT_ENTRY(A9CLUT_OPT_SLOT_BASE + 5u,    A9CLUT_TXT_SLOT_01 + 5u,  6u,  a9clut_slot_prohib_5, a9clut_slot_avail_5),
+    CLUT_OPT_ENTRY(A9CLUT_OPT_SLOT_BASE + 6u,    A9CLUT_TXT_SLOT_01 + 6u,  7u,  a9clut_slot_prohib_6, a9clut_slot_avail_6),
+    CLUT_OPT_ENTRY(A9CLUT_OPT_SLOT_BASE + 7u,    A9CLUT_TXT_SLOT_01 + 7u,  8u,  a9clut_slot_prohib_7, a9clut_slot_avail_7),
+    CLUT_OPT_ENTRY(A9CLUT_OPT_SLOT_BASE + 8u,    A9CLUT_TXT_SLOT_01 + 8u,  9u,  a9clut_slot_prohib_8, a9clut_slot_avail_8),
+    CLUT_OPT_ENTRY(A9CLUT_OPT_SLOT_BASE + 9u,    A9CLUT_TXT_SLOT_01 + 9u,  10u, a9clut_slot_prohib_9, a9clut_slot_avail_9),
+    CLUT_OPT_ENTRY(A9CLUT_OPT_SLOT_BASE + 10u,   A9CLUT_TXT_SLOT_01 + 10u, 11u, a9clut_slot_prohib_10, a9clut_slot_avail_10),
+    CLUT_OPT_ENTRY(A9CLUT_OPT_SLOT_BASE + 11u,   A9CLUT_TXT_SLOT_01 + 11u, 12u, a9clut_slot_prohib_11, a9clut_slot_avail_11),
+    CLUT_OPT_ENTRY(A9CLUT_OPT_SLOT_BASE + 12u,   A9CLUT_TXT_SLOT_01 + 12u, 13u, a9clut_slot_prohib_12, a9clut_slot_avail_12),
+    CLUT_OPT_ENTRY(A9CLUT_OPT_SLOT_BASE + 13u,   A9CLUT_TXT_SLOT_01 + 13u, 14u, a9clut_slot_prohib_13, a9clut_slot_avail_13),
+    CLUT_OPT_ENTRY(A9CLUT_OPT_SLOT_BASE + 14u,   A9CLUT_TXT_SLOT_01 + 14u, 15u, a9clut_slot_prohib_14, a9clut_slot_avail_14),
+    CLUT_OPT_ENTRY(A9CLUT_OPT_SLOT_BASE + 15u,   A9CLUT_TXT_SLOT_01 + 15u, 16u, a9clut_slot_prohib_15, a9clut_slot_avail_15),
 };
 #undef CLUT_OPT_ENTRY
 

@@ -205,13 +205,18 @@ a9clut_live_scalar_\index:
     ldp     x6, x7, [sp, #48]
     ldp     x8, x30, [sp, #64]
     tbnz    w16, #31, .Llive_scalar_unstack_\@
-    ldrb    w17, [x0, #4]
+    ldrh    w17, [x0, #4]
     str     w17, [sp, #80]
     strb    w16, [x0, #4]
+    .if \index == 0
+    /* Force only this borrowed request through the scalar path. The native
+     * table contrast branch otherwise discards the edited byte entirely. */
+    strb    wzr, [x0, #5]
+    .endif
     bl      clut_orig_live_send + (0x40 * (\index + 1))
     ldr     x16, [sp]
     ldr     w17, [sp, #80]
-    strb    w17, [x16, #4]
+    strh    w17, [x16, #4]
     ldr     x30, [sp, #72]
     add     sp, sp, #96
     ret
