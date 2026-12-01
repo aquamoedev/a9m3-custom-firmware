@@ -57,8 +57,10 @@ def environment(p,extra_spans=()):
         for page in sorted(added):m.mem_unmap(page,4096)
 
 
-def check(p,wire,expected,*,source=SRC,length=None,color_trace=False):
+def check(p,wire,expected,*,source=SRC,length=None,color_trace=False,direct=False):
     length=len(wire) if length is None else length
+    if direct:assert expected is not None and bytes(wire)==bytes(expected) and source==SRC and length==2640
+    body=MESSAGE if direct else RECEIPT+80
     raw,pre_rows=inventory()
     main={r.command:r.handler for r,_,_ in pre_rows}
     md=Cs(CS_ARCH_ARM,CS_MODE_THUMB);decoded={}
@@ -102,7 +104,7 @@ def check(p,wire,expected,*,source=SRC,length=None,color_trace=False):
                     assert (r(R0),r(R1))==(MESSAGE,source);events.append('handoff');vm.emu_stop()
                 return
             elif pc==0x38e272:
-                assert RECEIPT+80<=r(R0)<RECEIPT+2720
+                assert body<=r(R0)<body+2640
                 pre_callbacks.append((r(a.UC_ARM_REG_R2),r(R0)))
                 command=r(a.UC_ARM_REG_R5)
                 assert r(a.UC_ARM_REG_R2)==all_pre[command]|1
@@ -112,7 +114,7 @@ def check(p,wire,expected,*,source=SRC,length=None,color_trace=False):
                 active_pre[0]=None;return
             elif pc==HANDOFF:
                 ptr=r(R0);handler=r(R1)&~1;handlers.append(handler)
-                assert RECEIPT+80<=ptr<RECEIPT+2720
+                assert body<=ptr<body+2640
                 command=executed[-1];assert handler==main[command]
                 if command not in OMITTED:
                     active_main[0]=command;main_return[0]=r(LR)&~1;main_executed.append(command);return
@@ -121,7 +123,7 @@ def check(p,wire,expected,*,source=SRC,length=None,color_trace=False):
                 assert (r(R0),r(R1))==(Q,MESSAGE);events.append('release')
             elif pc in (0x95b876,0x38e10c,0x95a11a):
                 if pc==0x95b876 and active_pre[0] is not None:return # shared no-op callback
-                assert r(R0)==RECEIPT+80;selected.append(pc);return
+                assert r(R0)==body;selected.append(pc);return
             elif pc==0xbdf3e2:
                 # Record diagnostic scalar arguments, never claim logger execution.
                 logs.append((r(a.UC_ARM_REG_R2),r(a.UC_ARM_REG_R3)))
@@ -138,7 +140,7 @@ def check(p,wire,expected,*,source=SRC,length=None,color_trace=False):
             if active_main[0] is not None and not RAM+0xe000<=addr<STACK:main_stores.append((active_main[0],addr,n,value))
             if active_pre[0] is not None and not RAM+0xe000<=addr<STACK:pre_writes.append((addr,n,value))
         pw=m.hook_add(UC_HOOK_MEM_WRITE,pre_write)
-        ph=m.hook_add(UC_HOOK_MEM_READ,on_read,begin=RECEIPT+80,end=RECEIPT+2719)
+        ph=m.hook_add(UC_HOOK_MEM_READ,on_read,begin=body,end=body+2639)
         hook=m.hook_add(UC_HOOK_CODE,trace)
         wh=m.hook_add(UC_HOOK_MEM_WRITE,lambda vm,t,addr,n,v,u:writes.append((vm.reg_read(PC),addr,n)),begin=SETTINGS,end=SETTINGS+0xef3)
         ih=m.hook_add(UC_HOOK_MEM_WRITE,lambda vm,t,addr,n,v,u:input_writes.append(addr),begin=MESSAGE-12,end=MESSAGE+len(wire)-1)
@@ -148,16 +150,19 @@ def check(p,wire,expected,*,source=SRC,length=None,color_trace=False):
             original_context=m.context_save();sp=m.reg_read(SP)
             # Paused outside the callback: no recursively nested emu_start.
             m.hook_del(hook);hook=None
-            measured=p.call(p.syms['a9clut_cp_msg_size'],MESSAGE)&0xffffffff
-            rc=p.call(p.syms['a9photo_receive_prepare'],MESSAGE,measured,source,RECEIPT)&0xffffffff
-            status=struct.unpack('<I',m.mem_read(RECEIPT,4))[0]
-            assert status==(2 if expected is not None and rc==1 else 1 if expected is not None and rc==0 else 0)
+            if direct:
+                rc=0 # preparation is deliberately not called in this control
+            else:
+                measured=p.call(p.syms['a9clut_cp_msg_size'],MESSAGE)&0xffffffff
+                rc=p.call(p.syms['a9photo_receive_prepare'],MESSAGE,measured,source,RECEIPT)&0xffffffff
+                status=struct.unpack('<I',m.mem_read(RECEIPT,4))[0]
+                assert status==(2 if expected is not None and rc==1 else 1 if expected is not None and rc==0 else 0)
             m.context_restore(original_context);phase[0]='after'
             if expected is None:
                 assert rc==0xffffffff;m.reg_write(R0,1);m.reg_write(PC,m.reg_read(LR))
             else:
-                assert rc in (0,1) and bytes(m.mem_read(RECEIPT+80,2640))==expected
-                m.reg_write(R0,RECEIPT+80)
+                assert rc in (0,1) and bytes(m.mem_read(body,2640))==expected
+                m.reg_write(R0,body)
             hook=m.hook_add(UC_HOOK_CODE,trace)
             try:m.emu_start(m.reg_read(PC)|1,0,count=400000)
             except Exception as exc:raise AssertionError((hex(m.reg_read(PC)),events,selected,handlers[-3:])) from exc
@@ -167,7 +172,7 @@ def check(p,wire,expected,*,source=SRC,length=None,color_trace=False):
             else:
                 assert len(handlers)==len(pre_callbacks)==196 and selected==[0x95b876,0x38e10c,0x95a11a]
                 assert executed==[r.command for r,_,_ in pre_rows] and not pre_writes
-                assert pre_reads==([(RECEIPT+80+row[2]+8,1) for row in COLORS] if color_trace else [])
+                assert pre_reads==([(body+row[2]+8,1) for row in COLORS] if color_trace else [])
                 assert len(logs)==(sum(expected[row[2]+8]!=0 for row in COLORS) if color_trace else 0)
                 for at in table_rows.values():assert bytes(m.mem_read(at+12,4))==bytes(4)
                 assert main_executed==[r.command for r,_,_ in pre_rows if r.command not in OMITTED]
@@ -178,7 +183,21 @@ def check(p,wire,expected,*,source=SRC,length=None,color_trace=False):
                 for _,_,off,_,_,dest,width in COLORS:
                     assert bytes(m.mem_read(SETTINGS+dest,width))==bytes([expected[off+8]])+bytes(width-1)
                 assert m.mem_read(0x1bc83b0,1)==b'\1'
+            if direct:assert bytes(m.mem_read(RECEIPT,2720))==b'\xa5'*2720
+            # Compare actual destination addresses/values without normalization;
+            # only input-pointer coordinates are explicitly made relative.
+            result=(bytes(m.mem_read(SETTINGS,0xef4)),tuple(main_stores),tuple(writes),
+                    tuple(executed),tuple(handlers),tuple(logs),tuple(events),
+                    tuple((target,ptr-body) for target,ptr in pre_callbacks),
+                    tuple((ptr-body,n) for ptr,n in pre_reads),tuple(skipped))
         finally:
             if hook is not None:m.hook_del(hook)
             m.hook_del(wh);m.hook_del(ih);m.hook_del(ph);m.hook_del(pw)
-    print('PASS receiver -> private preparation ->', 'rejected' if expected is None else f'196 pre-callbacks + 186 main handlers ({len(main_stores)} settings stores); 10 explicit skips', '-> release original once; color pre-callbacks:', 'none' if expected is None else 'diagnostic comparison' if color_trace else 'disabled comparison')
+    print('PASS receiver -> direct native ->' if direct else 'PASS receiver -> private preparation ->', 'rejected' if expected is None else f'196 pre-callbacks + 186 main handlers ({len(main_stores)} settings stores); 10 explicit skips', '-> release original once; color pre-callbacks:', 'none' if expected is None else 'diagnostic comparison' if color_trace else 'disabled comparison')
+    return result
+
+def compare_native(p,wire,clean,*,color_trace=False):
+    native=check(p,clean,clean,direct=True,color_trace=color_trace)
+    restored=check(p,wire,clean,color_trace=color_trace)
+    assert restored==native,'direct and private-copy receiver observations differ'
+    print('PASS direct versus prepared: all 3828 settings bytes and ordered writes/callbacks match; only input pointer bases normalized; 10 handlers still omitted.')
