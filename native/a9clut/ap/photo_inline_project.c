@@ -5,14 +5,10 @@
 #include "photo_inline_codec.h"
 #include "cache_common.h"
 
-typedef struct {
-    uint32_t epoch;
-    uint8_t wire[0xa50];
-} inline_output;
-_Static_assert(sizeof(inline_output)==2644,"private packet plus session input");
+#include "photo_inline_project.h"
 
 int a9photo_project_inline(uint32_t queue,const uint8_t *packet,size_t n,uint32_t api,
-                          void *reply,size_t reply_n,const uint8_t *settings,inline_output *out){
+                          void *reply,size_t reply_n,const uint8_t *settings,a9photo_inline_output *out){
     if(!out || !packet || n!=sizeof(out->wire) || queue!=A9CLUT_IPC_MQ_ID || api || reply || reply_n)
         return -1; /* not an ordinary invocation: no output */
     cache_copy(out->wire,packet,n);

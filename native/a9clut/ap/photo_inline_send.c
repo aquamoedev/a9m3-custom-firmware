@@ -1,0 +1,13 @@
+/* Research-only synchronous adapter. No installation in partition builds. */
+#include "photo_inline_project.h"
+extern void clut_exec_infra_cmd(uint32_t,const void *,size_t,uint32_t,void *,size_t);
+
+void a9photo_send_inline(uint32_t queue,const uint8_t *packet,size_t n,uint32_t api,
+                        void *reply,size_t reply_n,const uint8_t *settings,uint32_t epoch){
+    a9photo_inline_output copy;
+    copy.epoch=epoch;
+    int result=a9photo_project_inline(queue,packet,n,api,reply,reply_n,settings,&copy);
+    /* Exactly one native call. Unsupported/ordinary input keeps the original
+     * pointer. The private copy lives until the synchronous sender returns. */
+    clut_exec_infra_cmd(queue,result==1 ? copy.wire : packet,n,api,reply,reply_n);
+}

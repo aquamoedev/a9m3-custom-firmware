@@ -23,13 +23,14 @@ def attach(h,tmp,thumb,*,directory=False,projector=False):
     binding=''.join(f'{s} = {h.syms[s]:#x};\n' for s in ('a9clut_cp_read_selection','g_a9clut_cp','a9clut_cp_bank_endpoint')) if directory else ''
     if projector:
         assert not thumb
-        exports.append('a9photo_project_inline')
+        exports.extend(('a9photo_project_inline','a9photo_send_inline'))
+        binding+=f'clut_exec_infra_cmd = {h.bias+h.syms["clut_exec_infra_cmd"]:#x};\n'
         binding+=f'a9clut_apply_still_send = {h.bias+h.syms["a9clut_apply_still_send"]:#x};\n'
     layout.write_text(binding+f'EXTERN({name} {" ".join(exports)})\nENTRY({name})\nSECTIONS {{ .text {addr:#x} : {{ *(.text*) *(.rodata*) }} /DISCARD/ : {{ *(.ARM.exidx*) *(.ARM.extab*) }} }}',encoding='ascii')
     objects=[]
     sources=[cp.COMMON/(src+'.c') for src in ('photo_inline_codec','p4_json')]
     if directory: sources.append(cp.CP_DIR/'photo_inline_directory.c')
-    if projector:sources.append(ap.AP_DIR/'photo_inline_project.c')
+    if projector:sources.extend(ap.AP_DIR/n for n in ('photo_inline_project.c','photo_inline_send.c'))
     for src in sources:
         obj=tmp/(name+'_'+src.stem+'.o');objects.append(str(obj))
         cp.run_zig(args+['-O2','-ffreestanding','-fno-stack-protector','-fno-builtin','-ffunction-sections','-fdata-sections','-I'+str(cp.COMMON),'-c',str(src),'-o',str(obj)])
