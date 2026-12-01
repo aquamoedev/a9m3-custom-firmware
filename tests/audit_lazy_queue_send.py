@@ -1,6 +1,7 @@
 """Join native empty-table queue creation and two sends. Blocks/locks/notify
 are supplied; original table publication, clearing and linked enqueue execute.
-No receiver, scheduler, real block allocator or device transport.
+Native polling receive executes; no command consumer, scheduler, real block
+allocator, frees or device transport.
 """
 import hashlib
 import struct
@@ -12,6 +13,7 @@ from audit_native_send_ownership import ENTRY,END_CODE
 
 RAM,STACK,END=0x04100000,0x0410f000,0x04110000
 REG=[getattr(a,'UC_ARM_REG_R'+str(i)) for i in range(4)]
+RECEIVE,RECEIVE_END=0x5bb540,0x5bb774
 
 def check():
  raw=STOCK.read_bytes();assert hashlib.sha256(raw).hexdigest()==CP_SHA
@@ -21,7 +23,8 @@ def check():
  def mapping(lo,hi):
   for page in range(lo&~4095,(hi+4095)&~4095,4096):
    if page not in pages:vm.mem_map(page,4096);pages.add(page)
- for lo,hi in ((ENTRY,END_CODE),(LOOKUP,LOOKUP_END),(0x6757b4,0x6758ec)):
+ assert hashlib.sha256(raw[RECEIVE-VA_BASE:0x5bb778-VA_BASE]).hexdigest()=='334fff952269489da386b8d5440a9e574d7bfbed8d872c25aa510648f12f9b18'
+ for lo,hi in ((ENTRY,END_CODE),(LOOKUP,LOOKUP_END),(0x6757b4,0x6758ec),(RECEIVE,RECEIVE_END)):
   mapping(lo,hi);vm.mem_write(lo,raw[lo-VA_BASE:hi-VA_BASE])
  for lo,n in ((RAM,0x12000),(TABLE,0x210),(COUNTS,32),(ALLOC,4),(FREE,4)):mapping(lo,lo+n)
  def word(addr,value):vm.mem_write(addr,struct.pack('<I',value))
@@ -51,7 +54,7 @@ def check():
     events.append('notify');wr(REG[0],0)
    elif pc==LOOKUP:
     assert rd(REG[0])==q;events.append('lookup');return
-   elif ENTRY<=pc and pc+n<=END_CODE or LOOKUP<=pc and pc+n<=LOOKUP_END or 0x6757b4<=pc and pc+n<=0x6758ec:return
+   elif RECEIVE<=pc and pc+n<=RECEIVE_END or ENTRY<=pc and pc+n<=END_CODE or LOOKUP<=pc and pc+n<=LOOKUP_END or 0x6757b4<=pc and pc+n<=0x6758ec:return
    else:raise AssertionError(('unexamined code',hex(pc)))
    wr(a.UC_ARM_REG_PC,rd(a.UC_ARM_REG_LR))
   h=vm.hook_add(UC_HOOK_CODE,hook)
@@ -75,7 +78,30 @@ def check():
    # Dereference the published index structure, not the allocator's return.
    cell=TABLE+8+q*4 if q<=63 else get(get(get(TABLE+0x110+((q>>9)&63)*4)+((q>>6)&7)*4)+((q>>3)&7)*4)+(q&7)*4
    assert get(cell)==blocks[0]
+   result=RAM+0x2000;initial_allocs=len(blocks)
+   for index in range(3):
+    word(result,0xdeadbeef);before_events=len(events)
+    vm.reg_write(REG[0],dst);vm.reg_write(REG[1],result);vm.reg_write(REG[2],0) # poll, never wait
+    vm.reg_write(a.UC_ARM_REG_SP,STACK);vm.reg_write(a.UC_ARM_REG_LR,END|1)
+    vm.emu_start(RECEIVE|1,END,count=5000)
+    assert vm.reg_read(a.UC_ARM_REG_PC)==END and vm.reg_read(a.UC_ARM_REG_SP)==STACK
+    assert not lock_stack and len(blocks)==initial_allocs
+    assert events[before_events:]==['lookup','queue-lock','queue-unlock']
+    if index<2:
+     assert vm.reg_read(REG[0])==0 and get(result)==messages[index]
+     assert bytes(vm.mem_read(get(result),16))==bytes([0x41+index])*16
+     assert get(blocks[0]+8)==(messages[1]-24 if index==0 else 0)
+    else:
+     assert vm.reg_read(REG[0])==0xfffffc02 and get(result)==0xdeadbeef
+    # Original fast receive leaves the final tail stale; head defines emptiness.
+    assert get(blocks[0]+12)==messages[1]-24
+   # Reuse an empty queue with a stale tail: the original send must replace it.
+   fresh=RAM+0x1300;vm.mem_write(fresh-24,bytes(24)+b'C'*16)
+   vm.reg_write(REG[0],dst);vm.reg_write(REG[1],fresh);vm.reg_write(a.UC_ARM_REG_SP,STACK);vm.reg_write(a.UC_ARM_REG_LR,END|1)
+   vm.emu_start(ENTRY|1,END,count=5000)
+   assert vm.reg_read(REG[0])==0 and get(blocks[0]+8)==get(blocks[0]+12)==fresh-24
+   assert get(fresh-24)==0 and len(blocks)==initial_allocs and not lock_stack
   finally:vm.hook_del(h)
- print('PASS native lookup/create -> send twice for direct and multilevel IDs: published queue retained, equal-priority messages linked FIFO, payloads unchanged, no second allocation, locks balanced. Receiver and real allocator/synchronization remain unexecuted.')
+ print('PASS native create/send/receive: FIFO returns original payload pointers; empty poll returns FFFFFC02 without changing output; stale tail is replaced on next send, no new queue allocation. No payload consumer, free or real synchronization executed.')
 
 if __name__=='__main__':check()
