@@ -2,7 +2,7 @@
 Stop at dispatcher entry to invoke preparation on another stack, then resume
 factory dispatch with a private pointer or return without dispatch on rejection.
 No installed interception. All 196 pre-callbacks execute in original order;
-186 main handlers execute; 10 explicit context/external-call exceptions remain
+187 main handlers execute; 9 explicit context/external-call exceptions remain
 skipped. Diagnostic logger,
 OSAL and sync are stubs. Private-copy lifetime after
 those omitted consumers is NOT established.
@@ -28,7 +28,7 @@ SPANS+=tuple((lo,hi) for _,lo,hi,_ in ROWS)+((GETTER[0],GETTER[1]),)
 PRE={command:lo for command,lo,_,_ in ROWS}
 # Conservative union of exceptions from the independent two-input audit.
 # Context/virtual-dependent handlers remain omitted here rather than seeded.
-OMITTED={0x4008,0x4022,0x4023,0x4097,0x40a2,0x40ac,0x4103,0x4155,0x415f,0x4178}
+OMITTED={0x4008,0x4022,0x4023,0x4097,0x40a2,0x40ac,0x4103,0x4155,0x4178}
 STUBS=(RX,RELEASE,0x659a2c,0x638c70,0x638814,0xbba6cc,0xbdf3e2)
 
 @contextmanager
@@ -176,7 +176,7 @@ def check(p,wire,expected,*,source=SRC,length=None,color_trace=False,direct=Fals
                 assert len(logs)==(sum(expected[row[2]+8]!=0 for row in COLORS) if color_trace else 0)
                 for at in table_rows.values():assert bytes(m.mem_read(at+12,4))==bytes(4)
                 assert main_executed==[r.command for r,_,_ in pre_rows if r.command not in OMITTED]
-                assert set(skipped)==OMITTED and len(main_executed)==186
+                assert set(skipped)==OMITTED and len(main_executed)==187
                 assert all(SETTINGS<=addr and addr+n<=SETTINGS+0xef4 for _,addr,n,_ in main_stores)
                 color_writes=[w for w in writes if any(lo<=w[0]<hi for _,_,_,lo,hi,_,_ in COLORS)]
                 assert len(color_writes)==9 and struct.unpack('<I',m.mem_read(SETTINGS+COUNT,4))==(1,)
@@ -193,11 +193,11 @@ def check(p,wire,expected,*,source=SRC,length=None,color_trace=False,direct=Fals
         finally:
             if hook is not None:m.hook_del(hook)
             m.hook_del(wh);m.hook_del(ih);m.hook_del(ph);m.hook_del(pw)
-    print('PASS receiver -> direct native ->' if direct else 'PASS receiver -> private preparation ->', 'rejected' if expected is None else f'196 pre-callbacks + 186 main handlers ({len(main_stores)} settings stores); 10 explicit skips', '-> release original once; color pre-callbacks:', 'none' if expected is None else 'diagnostic comparison' if color_trace else 'disabled comparison')
+    print('PASS receiver -> direct native ->' if direct else 'PASS receiver -> private preparation ->', 'rejected' if expected is None else f'196 pre-callbacks + 187 main handlers ({len(main_stores)} settings stores); 9 explicit skips', '-> release original once; color pre-callbacks:', 'none' if expected is None else 'diagnostic comparison' if color_trace else 'disabled comparison')
     return result
 
 def compare_native(p,wire,clean,*,color_trace=False):
     native=check(p,clean,clean,direct=True,color_trace=color_trace)
     restored=check(p,wire,clean,color_trace=color_trace)
     assert restored==native,'direct and private-copy receiver observations differ'
-    print('PASS direct versus prepared: all 3828 settings bytes and ordered writes/callbacks match; only input pointer bases normalized; 10 handlers still omitted.')
+    print('PASS direct versus prepared: all 3828 settings bytes and ordered writes/callbacks match; only input pointer bases normalized; 9 handlers still omitted.')
