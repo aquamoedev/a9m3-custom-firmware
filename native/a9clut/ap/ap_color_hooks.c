@@ -267,6 +267,10 @@ void a9clut_hook_power_resume(void) {
 }
 
 void a9clut_hook_power_quiesce(void) {
+#ifdef A9PHOTO_INLINE_RESEARCH
+    extern void a9photo_send_owned_retire(void);
+    a9photo_send_owned_retire(); /* no I/O, allocation, or cross-processor request */
+#endif
 #if !defined(A9CLUT_LIBRARY_ONLY) && !defined(A9CLUT_NATIVE_SCALARS)
     extern void a9clut_live_invalidate(void);
     a9clut_live_invalidate();

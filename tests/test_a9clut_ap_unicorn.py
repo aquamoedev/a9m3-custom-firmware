@@ -82,6 +82,7 @@ def build_ap_m3_elf(tmpdir: Path, *, library_only=False, native_scalars=False, c
         "-ffreestanding", "-fno-builtin", "-fno-stack-protector",
         "-Wall", "-Wextra", "-Werror", "-std=c11",
         f"-I{COMMON}", f"-I{AP_DIR}",
+        *(["-DA9PHOTO_INLINE_RESEARCH=1"] if inline_research else []),
         *(["-DA9CLUT_LIBRARY_ONLY=1", "-Wl,--no-undefined"] if library_only else []),
         *(["-DA9CLUT_NATIVE_SCALARS=1", "-Wl,--no-undefined"] if native_scalars else []),
         f"-Wl,-T,{layout}",
