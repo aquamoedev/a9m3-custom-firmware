@@ -1,7 +1,9 @@
 """Join original acquire, derived compare, snapshot update and no-waiter release.
 Single-core objects/feature flags are seeded. Diagnostics are stubs. In one
 control an external fixture clears the reschedule request before release; the
-other stops at the actual scheduler entry. No claimed device scheduling.
+other stops at the actual scheduler entry. Changed-state 2 releases without old
+snapshot update; changed-state 1 stops at the outbound entry with lock held.
+No claimed device scheduling, outbound delivery or asynchronous completion.
 """
 import hashlib
 import struct
@@ -20,7 +22,8 @@ EXTRA=((0xba7e60,0xba7f1a,'327d145e913d87baa6dd3bba0cd6e41dd5ad01e5ec96b4cb4eaa8
 SPANS=(*ACTION_SPANS,*COMPARE_SPANS,*LOCK_SPANS,*EXTRA)
 
 
-def check():
+def check(changed_state=None):
+ assert changed_state in (None,1,2)
  raw=STOCK.read_bytes();assert hashlib.sha256(raw).hexdigest()==CP_SHA
  vm=Uc(UC_ARCH_ARM,UC_MODE_ARM);vm.ctl_set_cpu_model(a.UC_CPU_ARM_CORTEX_A15);pages=set()
  def mapping(lo,hi):
@@ -30,7 +33,7 @@ def check():
   data=raw[lo-VA_BASE:hi-VA_BASE];assert hashlib.sha256(data).hexdigest()==sha
   mapping(lo,hi);vm.mem_write(lo,data)
  for lo,n in ((RAM,65536),(CORE_TABLE,16),(MAX_ID,4),(NODE,20),(SPIN,4),(STATE,16),(SNAP,48),(CACHE,32),
-              (0x1b03000,4096),(0x1b02d00,4096),(0x1b7441c,4096),(0x1bd441c,4),(0xbdd000,4096),(0x64bfcc,4)):
+              (0x1b03000,4096),(0x1b02d00,4096),(0x1b7441c,4096),(0x1bd441c,4),(0xbdd000,4096),(0x64bfcc,4),(0xb7ae98,4)):
   mapping(lo,lo+n)
  def word(addr,value):vm.mem_write(addr,struct.pack('<I',value))
  def get(addr):return struct.unpack('<I',vm.mem_read(addr,4))[0]
@@ -44,6 +47,9 @@ def check():
    vm.mem_write(STATE,bytes(16));word(STATE+4,1)
    vm.mem_write(CACHE,bytes(32));word(CACHE+12,first);word(CACHE+20,second)
    vm.mem_write(SNAP,b'\xcd'*24);vm.mem_write(OLD,b'\xa5'*24);word(OLD+20,scalar)
+   old_before=bytes(vm.mem_read(OLD,24))
+   if changed_state is not None:
+    word(CACHE,changed_state);word(CACHE+12,first^1);word(CACHE+8,0xdeadbeef)
    b=bytearray(0xef4)
    for off,value in ((0x148,mode),(0xf4,0),(0xf8,0),(0x1d8,0x42)):struct.pack_into('<I',b,off,value)
    b[0x2c8]=0;vm.mem_write(settings,bytes(b));vm.mem_write(STACK-4096,b'\xa5'*4096)
@@ -53,15 +59,18 @@ def check():
     rd=m.reg_read;wr=m.reg_write
     if pc in (0xbddfc4,0xbddf74):
      events.append('diagnostic-before' if pc==0xbddfc4 else 'diagnostic-after')
-     if pc==0xbddf74:assert tuple(rd(r) for r in REG[:3])==(4,0x6012,0)
+     if pc==0xbddf74:assert tuple(rd(r) for r in REG[:3])==(4,0x6012,0 if changed_state is None else 2)
      wr(REG[0],0);wr(a.UC_ARM_REG_PC,rd(a.UC_ARM_REG_LR));return
     if pc==LOCK:events.append('lock')
     if pc==0xba8008:
      assert get(NODE+12)==THREAD and get(THREAD+0x54)==NODE and get(SPIN)==0
      events.append('compare')
+    if pc==0xb7ae98:
+     assert changed_state==1 and rd(REG[0])==0x2000000 and get(CACHE)==2
+     events.append('outbound');m.emu_stop();return
     if pc==UNLOCK:
-     assert rd(REG[0])==19 and bytes(m.mem_read(OLD,24))==expected
-     assert get(CACHE+8)==mode;events.append('unlock')
+     assert rd(REG[0])==19 and bytes(m.mem_read(OLD,24))==(expected if changed_state is None else old_before)
+     assert get(CACHE+8)==(mode if changed_state is None else 0xdeadbeef);events.append('unlock')
      if clear_request:word(CORE+12,0) # explicit external scheduling-state fixture
     if pc==0x64bfcc:events.append('scheduler');m.emu_stop();return
     assert any(lo<=pc and pc+n<=hi for lo,hi,_ in SPANS),hex(pc)
@@ -69,8 +78,15 @@ def check():
    vm.reg_write(a.UC_ARM_REG_CPSR,0x13);vm.reg_write(REG[0],settings);vm.reg_write(a.UC_ARM_REG_SP,STACK);vm.reg_write(a.UC_ARM_REG_LR,END|1)
    try:vm.emu_start(0xba7527,END,count=5000)
    finally:vm.hook_del(hook)
-   assert bytes(vm.mem_read(SNAP,24))==bytes(vm.mem_read(OLD,24))==expected
-   assert get(STATE+4)==2 and get(CACHE)==0 and get(CACHE+8)==mode
+   assert bytes(vm.mem_read(SNAP,24))==expected
+   assert bytes(vm.mem_read(OLD,24))==(expected if changed_state is None else old_before)
+   assert get(STATE+4)==2 and get(CACHE)==(0 if changed_state is None else 2)
+   assert get(CACHE+8)==(mode if changed_state is None else 0xdeadbeef)
+   if changed_state==1:
+    assert events==['diagnostic-before','lock','compare','outbound']
+    assert get(NODE+12)==THREAD and get(THREAD+0x54)==NODE and get(SPIN)==0
+    assert vm.reg_read(a.UC_ARM_REG_PC)==0xb7ae98
+    continue
    assert get(NODE+12)==0 and get(THREAD+0x54)==PREVIOUS and get(SPIN)==0
    assert bytes(vm.mem_read(settings,0xef4))==b
    if clear_request:
@@ -80,6 +96,7 @@ def check():
    else:
     assert events==['diagnostic-before','lock','compare','unlock','scheduler']
     assert vm.reg_read(a.UC_ARM_REG_PC)==0x64bfcc
- print('PASS 8 shared no-change chains: actual acquire/derived compare/old snapshot copy/native release. Default reschedule stops at scheduler after unlink; explicit request-clear control returns 1 with balanced SP/IRQ. No changed-state async path or camera claim.')
+ print('PASS 8 shared-action probes; changed_state=',changed_state,': None copies old record; 2 keeps it and releases; 1 sets state 2 and stops before outbound with lock held. Scheduler/transport remain unexecuted.')
 
-if __name__=='__main__':check()
+if __name__=='__main__':
+ for state in (None,2,1):check(state)
