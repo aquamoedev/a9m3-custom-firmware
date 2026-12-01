@@ -63,7 +63,24 @@ def task_handoff(tmp,p,sender,resolve,tagged,ids,*,linked_tasks=False):
     from photo_task_color_outputs import PhotoOutputs
     if not linked_tasks: attach_tasks(p,tmp,color_consumers=True)
     model=TaskHandoff(); flow=SourceFlow(model,sender.native,p)
-    base=0x12345000; pool=CapturePoolReplay(p,p.SCRATCH+0x10000,base)
+    base=0x12345000; scratch=p.SCRATCH+0x10000;book=scratch
+    if linked_tasks:
+        prepare=lambda:p.call(p.syms['a9photo_book_prepare'])
+        close=lambda:p.call(p.syms['a9photo_book_close'])
+        start=p.heap_ptr;p.fail_alloc=True
+        assert prepare()==0 and p.heap_ptr==start
+        p.fail_alloc=False;p.mu.mem_write(start,b'\xcd'*(3928+16))
+        book=prepare();assert book==start and p.heap_ptr==start+3936 and prepare()==book
+        assert bytes(p.mu.mem_read(book,3928))==bytes(3928) and not p.fail_alloc
+        # Scan the entire book, even a non-current native pool's last slot.
+        # Pending, vetoed, claimed and bound occupations all prohibit close.
+        last=book+8+489*4
+        for state in (1,0x40,0x80,0xc0):
+            p.mu.mem_write(last,struct.pack('<I',0x100|state))
+            assert close()==0 and prepare()==book
+        p.mu.mem_write(last,bytes(4))
+        end=p.heap_ptr
+    pool=CapturePoolReplay(p,book,base,work=scratch)
     pool.activate(base,4)
     def stage(wire):
         rc,batch,identity=resolve(wire)
@@ -82,7 +99,8 @@ def task_handoff(tmp,p,sender,resolve,tagged,ids,*,linked_tasks=False):
     colors=PhotoOutputs(pool);colors.check(ticket,task,None,None);pool.release_native(task,registered=False)
     colors.check(first[1],second[0],None,None)  # both live, but ticket belongs to another task
     from photo_task_export_scope import MainExports
-    checked={};out=pool.book+0x1100; work=FactoryWork()
+    if linked_tasks:assert close()==0 and prepare()==book
+    checked={};out=pool.work+0x1100; work=FactoryWork()
     for (task,ticket),idx in ((second,1),(inherited,0),(first,0)):
         assert pool.call('read_selection',ticket,task,out) and bytes(p.mu.mem_read(out,72))==ids[idx]
         assert pool.call('pqd_sources',ticket,task+0x20,out)
@@ -105,6 +123,14 @@ def task_handoff(tmp,p,sender,resolve,tagged,ids,*,linked_tasks=False):
     assert not stage(damaged) and flow.current is None
     model.mode_copy(0,0);task,ticket=flow.capture(pool);assert not ticket
     pool.release_native(task,registered=False)
+    if linked_tasks:
+        from unicorn import UC_HOOK_CODE,arm_const
+        freed=[]
+        hook=p.mu.hook_add(UC_HOOK_CODE,lambda m,*_:freed.append(m.reg_read(arm_const.UC_ARM_REG_R0)),begin=0x66f640,end=0x66f640)
+        try:assert close()==1 and close()==prepare()==0
+        finally:p.mu.hook_del(hook)
+        assert freed==[book] and p.heap_ptr==end and bytes(p.mu.mem_read(book+3928,16))==b'\xcd'*16
+        print('PASS CP book: one 3928-byte allocation before capture, no shot allocation, live close refused, drained close/free once.')
     print('PASS restored batches -> snapshot -> 3 tasks: Velvia/ACROS/ACROS in reverse, 7 photo Gamma columns each, native Off and invalid input get no ticket.')
 
 

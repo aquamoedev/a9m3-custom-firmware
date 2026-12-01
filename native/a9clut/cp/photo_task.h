@@ -52,6 +52,15 @@ typedef struct {
     a9photo_tone tone[A9PHOTO_MAX_SLOTS]; /* fade == 0xff: not observed */
 } a9photo_book;
 
+#if defined(A9CLUT_PHOTO_TASKS) && defined(A9PHOTO_INLINE_RESEARCH)
+/* Serialized lifecycle only, after the heap is ready. Returned storage is
+ * borrowed until close. All external callbacks must be quiesced before close;
+ * an empty book alone does not establish that condition. */
+void a9photo_book_boot(void);
+a9photo_book *a9photo_book_prepare(void);
+int a9photo_book_close(void);
+#endif
+
 /* A trusted provider must attach this identity to the exact native settings
  * snapshot being compared, before the task observer runs. A previous task
  * can overwrite this shared snapshot's colors without changing its ID or

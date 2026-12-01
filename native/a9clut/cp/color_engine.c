@@ -23,6 +23,10 @@ static void cp_zero(void *dst, uint32_t n) {
 void a9clut_cp_boot_init(void) {
 #ifdef A9PHOTO_INLINE_RESEARCH
     a9photo_dir_retire();
+#ifdef A9CLUT_PHOTO_TASKS
+    extern void a9photo_book_boot(void);
+    a9photo_book_boot();
+#endif
 #endif
     cp_zero(&g_a9clut_cp, (uint32_t)sizeof(g_a9clut_cp));
     cp_zero(a9clut_gamma_table, (uint32_t)sizeof(a9clut_gamma_table));

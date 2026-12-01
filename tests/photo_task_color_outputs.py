@@ -9,7 +9,7 @@ from test_photo_task_binding import DESC, ap
 class PhotoOutputs:
     def __init__(self, pool):
         self.pool=pool;self.grid=FactoryGridWork(pool.peer)
-        self.ctx=pool.book+0x1400;self.choice=self.ctx+0x40;self.out=pool.book+0x1500
+        self.ctx=pool.work+0x1400;self.choice=self.ctx+0x40;self.out=pool.work+0x1500
 
     def check(self,ticket,task,recipe,look):
         pool=self.pool;p=pool.peer;m=p.mu

@@ -58,9 +58,10 @@ class CapturePoolReplay:
 
     FRAME = 0x04500800
 
-    def __init__(self, peer, book, base):
+    def __init__(self, peer, book, base, *, work=None):
         self.peer, self.mu, self.book = peer, peer.mu, book
-        self.scope, self.site, self.identity = book + 0x1800, book + 0x1900, book + 0x1940
+        self.work = book if work is None else work  # scratch is not part of the task book
+        self.scope, self.site, self.identity = self.work + 0x1800, self.work + 0x1900, self.work + 0x1940
         self.image_cursor = peer.SCRATCH + 0x2000
         self.acquired_images = {}  # test observation, never used to choose a recipe
         self.mu.mem_map(base, (490 * STRIDE + 0xfff) & ~0xfff)

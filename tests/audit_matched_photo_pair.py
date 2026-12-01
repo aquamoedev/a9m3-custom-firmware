@@ -55,6 +55,21 @@ def run(folder,tmp):
     with outputs[1].open('rb') as f:
         off,=ELFFile(f).address_offsets(va,n);f.seek(off);assert f.read(n)==text
         f.seek(SEND);gate=f.read(4);f.seek(0x31c9590);entry=f.read(4)
+    # Retained-RAM reset with no clean close: the allocator may have reset.
+    # Make the old book inaccessible to detect even a read in boot/prepare/close.
+    orphan=cp.CpUnicornHarness(*c,synthetic_gamma=True)
+    def life(name):return orphan.call(orphan.syms[name])
+    assert not life('a9photo_book_prepare')
+    life('a9clut_cp_boot_init');ptr=life('a9photo_book_prepare');assert ptr==orphan.HEAP_BASE
+    orphan.mu.mem_protect(ptr,4096,0);end=orphan.heap_ptr
+    orphan_frees=[]
+    hook=orphan.mu.hook_add(cp.uc.UC_HOOK_CODE,lambda *args:orphan_frees.append(True),begin=0x66f640,end=0x66f640)
+    try:
+        for _ in range(2):
+            life('a9clut_cp_boot_init');assert not life('a9photo_book_prepare') and not life('a9photo_book_close')
+    finally:orphan.mu.hook_del(hook)
+    assert orphan.heap_ptr==end and not orphan_frees
+    print('PASS retained-RAM orphan: inaccessible old allocation was neither read nor freed; repeated boot did not reopen.')
     for pc,pa in ((c,old_a),(old_c,a)):
         s=Scenario(pc,pa);h=s.ap
         assert h.request(ap.REQ_PREVIEW,0)==2 and h.rpc_log==[11]
