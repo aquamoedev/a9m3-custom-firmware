@@ -21,6 +21,14 @@ enum { CREATION_OPEN = 1, CREATION_COMPARED, CREATION_SOURCE_OBSERVED, CREATION_
 #define GETTER_RETURN 0x00ba55e1u
 _Static_assert(A9PHOTO_MAX_SLOTS <= INDEX_MASK + 1, "ticket index width");
 
+static int book_accessible(const a9photo_book *b) {
+#if defined(A9CLUT_PHOTO_TASKS) && defined(A9PHOTO_INLINE_RESEARCH)
+    return a9photo_book_accepts(b);
+#else
+    return b != NULL; /* standalone caller-owned research replay */
+#endif
+}
+
 static uint32_t native_word(uint32_t address) {
     return *(const volatile uint32_t *)(uintptr_t)address;
 }
@@ -138,7 +146,7 @@ uint32_t a9photo_ordinary_image_acquired(a9photo_book *b, a9photo_creation *c,
                   c->look.snapshot_kind == A9PHOTO_CAPTURE_ST &&
                   c->look.snapshot_id == c->snapshot_id;
     c->phase = 0;
-    if (!matched || !b || !image || (image & 3u) || image_task != task ||
+    if (!matched || !book_accessible(b) || !image || (image & 3u) || image_task != task ||
         !g_a9clut_cp.initialized) return 0;
     uint32_t base = native_word(NATIVE_POOL + POOL_BASE);
     uint32_t count = native_word(NATIVE_POOL + POOL_TOTAL);
@@ -171,7 +179,7 @@ drop:
 }
 
 static int valid(const a9photo_book *b, uint32_t t) {
-    return b && (t >> 9) && (t & INDEX_MASK) < b->count;
+    return book_accessible(b) && (t >> 9) && (t & INDEX_MASK) < b->count;
 }
 
 static int matches(const a9photo_book *b, uint32_t t, uint32_t address, uint32_t offset) {
@@ -267,7 +275,7 @@ int a9photo_direct_gamma(const a9photo_book *b, uint32_t t, uint32_t task,
 
 int a9photo_before_final_return(a9photo_book *b, uint32_t task) {
     uint32_t i;
-    if (!b || !slot_index(b->base, b->count, task, &i) ||
+    if (!book_accessible(b) || !slot_index(b->base, b->count, task, &i) ||
         b->base != native_word(NATIVE_POOL + POOL_BASE) ||
         b->count != native_word(NATIVE_POOL + POOL_TOTAL) ||
         native_word(task + TASK_REFS)) return 0;
@@ -325,7 +333,7 @@ int a9photo_grid_source(const a9photo_book *b, uint32_t t, const uint32_t *a,
  * A[1]. A descriptor retained by an asynchronous callback is not an owner. */
 static uint32_t held_develop_ticket(const a9photo_book *b, const uint32_t *a) {
     uint32_t i;
-    if (!b || !a || a[1] < DESCRIPTOR ||
+    if (!book_accessible(b) || !a || a[1] < DESCRIPTOR ||
         !slot_index(b->base, b->count, a[1] - DESCRIPTOR, &i)) return 0;
     uint32_t w = __atomic_load_n(&b->cell[i], __ATOMIC_ACQUIRE);
     if (!a9clut_is_custom_marker(w & 255u)) return 0;

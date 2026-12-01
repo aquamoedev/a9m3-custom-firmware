@@ -68,6 +68,8 @@ def run(folder,tmp):
         for _ in range(2):
             life('a9clut_cp_boot_init');assert not life('a9photo_book_prepare') and not life('a9photo_book_close')
     finally:orphan.mu.hook_del(hook)
+    from photo_book_stale_callbacks import check as stale_callbacks
+    stale_callbacks(orphan,ptr)
     assert orphan.heap_ptr==end and not orphan_frees
     print('PASS retained-RAM orphan: inaccessible old allocation was neither read nor freed; repeated boot did not reopen.')
     for pc,pa in ((c,old_a),(old_c,a)):

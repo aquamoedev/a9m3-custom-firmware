@@ -59,6 +59,7 @@ typedef struct {
 void a9photo_book_boot(void);
 a9photo_book *a9photo_book_prepare(void);
 int a9photo_book_close(void);
+int a9photo_book_accepts(const a9photo_book *book);
 #endif
 
 /* A trusted provider must attach this identity to the exact native settings

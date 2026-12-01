@@ -14,6 +14,10 @@ void a9photo_book_boot(void){
      * Never dereference/free that pointer. Quarantine until a clean reset. */
     if(owned)closed=1; /* preserve an already closed state across retained RAM */
 }
+int a9photo_book_accepts(const a9photo_book *book){
+    /* Compare the address only; a retired allocation may no longer be mapped. */
+    return book && !closed && book==owned && g_a9clut_cp.initialized;
+}
 a9photo_book *a9photo_book_prepare(void){
     if(closed || !g_a9clut_cp.initialized)return NULL;
     if(!owned){

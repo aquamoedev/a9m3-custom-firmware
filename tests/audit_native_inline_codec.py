@@ -130,6 +130,11 @@ def task_handoff(tmp,p,sender,resolve,tagged,ids,*,linked_tasks=False):
         try:assert close()==1 and close()==prepare()==0
         finally:p.mu.hook_del(hook)
         assert freed==[book] and p.heap_ptr==end and bytes(p.mu.mem_read(book+3928,16))==b'\xcd'*16
+        from photo_book_stale_callbacks import check as stale_callbacks
+        page=book&~4095;span=((book+3928+4095)&~4095)-page
+        p.mu.mem_protect(page,span,0)
+        try:stale_callbacks(p,book)
+        finally:p.mu.mem_protect(page,span,3)
         print('PASS CP book: one 3928-byte allocation before capture, no shot allocation, live close refused, drained close/free once.')
     print('PASS restored batches -> snapshot -> 3 tasks: Velvia/ACROS/ACROS in reverse, 7 photo Gamma columns each, native Off and invalid input get no ticket.')
 
