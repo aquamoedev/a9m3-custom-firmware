@@ -980,3 +980,89 @@ request +7D4 from destination snapshot +7D4 and record +25C at the same time.
 Round-4 verification: all six serial lens suites pass, **42/42 tests**. The two
 new tests pin the named descriptor mapping and execute 25 native snapshot
 combinations. Firmware output bytes and patch profiles are unchanged.
+
+## 15. Read-only SSH observation: partial capture, not a lens handshake
+
+Observation date: **2026-12-02**, local timezone Asia/Hong_Kong. Work started
+from `exp/lens-unlock` at `bf24a52`. Key authentication on port **2222** succeeded.
+The client passed the configured key pathname to OpenSSH; private-key contents
+were never printed or copied. This differs from the earlier unsuccessful port-22
+attempts. The forced shell requires commands on standard input, as documented in
+[SSH persistence](<04-ssh-persistence.md#L92-L109>).
+
+### Observed facts and capture limits
+
+* Kernel identification: Linux `4.9.337-scel`, aarch64. The process list contained
+  `im.elf`, PID **522**. A remote search for `appFw.so` selected that process's
+  maps, but the subsequent bounded read returned only a prefix. **No appFw mapping
+  row is present in the retained output**, so no ASLR base was established.
+* The returned prefix included the executable mapping and mappings of device
+  files. Reading the maps text does **not** make those device-backed ranges safe
+  to read. No process memory or device contents were read.
+* Linux iomem reported **`0x400000000..0x4FFFFFFFF` (inclusive) as System RAM**,
+  with kernel code/data subranges. It also listed PCI/peripheral resources and
+  `ctrlreg` ranges. This does **not** locate Cetus/CP DRAM or establish any mapping
+  from CP virtual addresses into Linux physical memory. No `/dev/mem` access was
+  attempted. The CP analysis load base `0x108000` is not a Linux physical address.
+* Directory inventories were captured, but executable/device names are not proof
+  of safe reader semantics. No unreviewed `pcat`, `ulog`, or memory helper was run.
+* The requested dmesg suffix failed because `tail` was unavailable. The selected
+  regular-log patterns yielded no log records; this is not evidence that no logs
+  exist. A device/ring-buffer reader was not substituted without checking its
+  behavior. The final shell `exit` line also produced an error; overall SSH exit
+  status was **127**, despite useful preceding output and an end marker.
+* A focused follow-up intended to recover the exact appFw map rows and a bounded
+  kernel-log prefix timed out before authentication. No targeted memory reads
+  followed. These are **non-atomic, incomplete diagnostics**, not a successful
+  handshake or a verified sub-ten-second measurement of all requested fields.
+
+Raw output and test logs remain local under the untracked capture directory;
+none are committed. The only copied live excerpt is the small, sanitized fixture
+in [the capture regression](<../tests/test_lens_live_capture.py>), which contains
+mapping/diagnostic rows but no serial numbers, credentials, or raw log payloads.
+
+### Offline cross-reference and fail-closed regression
+
+Reopened the existing CP IDA database without patching it. The original CP file's
+SHA-256 matched the stock commitment, and 32 entry bytes at each of `B2FC7C`,
+`4509E8`, and `B2F860` matched the file at `VA - 0x108000`. This entry comparison
+is not a whole-database identity check or an executing-camera-image check.
+`B2F860` decompiled as command-74 (`0x4A`) support AND `B27D3A`. The recovered
+pseudocode for `B2FC7C` and `4509E8` was inconsistent with the known Thumb routines
+(uninitialized locals / a tiny indirect-call fragment); it was **not accepted as
+new semantic evidence**. The database lease was closed without applying repairs.
+The hash-pinned stock-instruction Unicorn regressions remain the behavioral
+reference, not these unreliable decompiler renderings.
+
+The new [offline capture summarizer](<../tests/lens_live_capture.py>) projects only
+allowlisted typed facts. It performs no SSH, command execution, device access, or
+memory reads. It deliberately does not resolve a load bias or CP translation,
+and always marks this diagnostic-only format as insufficient for lens replay.
+Six deterministic tests cover the observed partial maps, Linux-RAM/CP distinction,
+synthetic mapping rows without an ELF join, log text masquerading as evidence,
+empty/failed captures, and CRLF/exit errors. An end marker never means every
+command succeeded. **These tests are not a measured-lens regression.**
+
+Fresh serial verification: **48/48 tests PASS**, zero failures, across all seven
+lens suites: core 16, archived cadence 3, AP/stage-2 6, wait-chain 13, sensor 3,
+historical restoration 1, and partial-live-capture 6. The existing 42 native/model
+tests remain unchanged. No unrelated hardware test or flashing script was run.
+
+### Still unknown; no firmware candidate justified
+
+Mounted lens name, raw 16-bit ID, lens firmware, declared/effective capability
+bitmaps, outgoing `0x34`/`0x4A`, send result, response/event timing, AF/Drive/Speed
+Boost/Pre-Capture settings, `timeshift_prohibited`, snapshot +25C, cadence parameter
+`0x300AF`, and FocusWait flags/timestamps were **not observed**. In particular,
+synthetic `0x8051`/`0xC123` fixtures must not be relabeled as the attached lens.
+No observed-lens replay, causal performance conclusion, safe-patch claim, or new
+firmware candidate is supported. The builder and patch profiles are unchanged.
+
+A future authorized capture should first retain the exact appFw mapping rows
+(rather than assume a bounded maps prefix contains them), join the verified ELF
+PT_LOAD layout and live mappings, then read only independently justified ordinary
+RAM fields. Use LF-only shell input, avoid unavailable `tail`/`id`, preserve each
+command's status and length, and enforce a host-side deadline. Ring-buffer helpers
+need a side-effect and blocking review before invocation. Never infer CP physical
+addresses from the Linux System RAM declaration alone. The live lens-handshake
+objective remains incomplete; this commit records the boundary, not a workaround.
