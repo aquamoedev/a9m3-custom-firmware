@@ -402,6 +402,11 @@ def selector_during_warm_write(args, saved, operations=(True, False), combined=F
         h.allow_runtime_rpc = False
         if combined:
             assert h.word(0) == 0 and h.cp_active_marker != 0  # OK closes the list
+            # Consume the completed exit receipt before starting this unrelated
+            # storage-wait scenario; do not carry a stale save ticket into it.
+            h.open_selector();h.paint();assert h.word(124)==0
+            assert h.key(MENU)==1
+            h.allow_runtime_rpc=True;h.finish();h.allow_runtime_rpc=False
         else:
             h.paint()
             assert h.labels[-1] == 'Saved. MENU: back'
@@ -437,7 +442,7 @@ def selector_during_warm_write(args, saved, operations=(True, False), combined=F
             h.open_selector()
             h.paint()
             assert h.word(12) == 0xffffffff, f'{"delete" if delete else "import"} adopted {h.labels[-1]!r}'
-            assert h.labels[-1] == 'Storage busy. MENU: back'
+            assert h.labels[-1] == 'Storage busy. MENU: back', (h.labels[-1],h.word(124),delete,cancel)
             # Original shooting-screen input is unrelated to editing. Its
             # dispatch must survive a storage wait in either build.
             shooting = 0x02070000
