@@ -1,0 +1,217 @@
+"""Original NextCapExclusion -> lens sequencer wait chain.
+
+Synthetic state/timestamp fixtures, real stock/patched instructions. This proves
+conditional delay arithmetic, NOT a measured third-party 15-fps restriction.
+OS flag queries, monotonic clock, timer services and diagnostic sinks are stubs.
+No vendor or motor-ready result is stubbed into the function under test.
+"""
+from pathlib import Path
+import sys
+import struct
+import unittest
+from unicorn import arm_const as a
+
+sys.path.insert(0,str(Path(__file__).resolve().parent))
+from lens_unlock_replay import CP, OUT, builder
+
+LENS_WAIT=0x1AA50E8
+EXCLUSION=0x1B026AC
+NOW=100000
+
+
+def fixture(image,deadline,period=33*256,*,enabled=True):
+    vm=CP(image);events=[]
+    vm.u.mem_write(LENS_WAIT,bytes(0x100))
+    # Native default sequencer object/vtable, not a hook returning ready.
+    vm.word(LENS_WAIT,0x13B7584)
+    vm.word(LENS_WAIT+8,2);vm.word(LENS_WAIT+12,1)
+    vm.byte(LENS_WAIT+20,int(enabled));vm.byte(LENS_WAIT+21,1)
+    vm.word(LENS_WAIT+24,deadline);vm.word(LENS_WAIT+28,deadline)
+    vm.word(0x1AA5184,0);vm.word(0x1AA51D8,0)
+    for address in (0x1BD0D53,0x1BCDB44,0x17AF380,0x17AF382,0x17AF349,0x1B0304F):vm.byte(address,0)
+    vm.u.mem_write(EXCLUSION,bytes(32))
+    vm.byte(EXCLUSION,1);vm.word(EXCLUSION+4,1);vm.word(EXCLUSION+12,period)
+    def service(name,ret=0):
+        def hook(peer):
+            args=[peer.u.reg_read(r) for r in (a.UC_ARM_REG_R0,a.UC_ARM_REG_R1,a.UC_ARM_REG_R2,a.UC_ARM_REG_R3)]
+            events.append((name,args));peer.ret(ret)
+        return hook
+    def flag_query(peer):
+        peer.u.mem_write(peer.u.reg_read(a.UC_ARM_REG_R1),bytes(8));peer.ret(0)
+    vm.boundaries={0x6412AC:flag_query,0x803750:service('clock',NOW),
+                   0xB0B262:service('lens_trace'),0xB0B282:service('lens_trace2'),
+                   0xBDDFC4:service('capture_trace'),0x502D20:service('timer_cancel'),
+                   0x502D84:service('timer_arm'),0x648F38:service('context'),
+                   0x6400F0:service('event_set'),0x4FD288:service('completion_dispatch')}
+    return vm,events
+
+
+class LensWaitChainTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.stock=builder.STOCK_CPAPP.read_bytes();builder.verify_stock(cls.stock)
+        cls.patched=builder.apply_patches(cls.stock,builder.PROFILE,acknowledge_experimental=True)
+        for lo,hi,digest in ((0x4509E8,0x450A70,'e142f7eba5415f81cfa3d81cb791647b2b0c297db2825a207e4c377ac4a35be3'),
+                             (0xB271FE,0xB2721C,'9bfc047daf488f811b8e7ccb9a4b77c7bc4916a302563052a2db92f78cc93222'),
+                             (0xB19B74,0xB19C30,'219c35b6f56aae8d711a17046cd40fb6a37c8d58af0fd8479f94b5e257dfad85'),
+                             (0xAF70E4,0xAF7258,'2778d195741f051648305dc41f9c0f1695563e2495f05e9cfa5967f73d08c563'),
+                             (0xB18C32,0xB18E6C,'0d70fd6e2b1dbf23628fb5c686a79a7ae11b80aba158ecb44b7028a923941cd1'),
+                             (0xBB6B12,0xBB6C54,'efbe324c1135301bddea39d280d190f828d26a17adb2eda4c8bcc8c55933636d'),
+                             (0xB193CE,0xB1940A,'f0dc4bd806764343c5901c151be015ea63f9707172e78d847b01027ae420350b')):
+            assert builder.sha256(cls.stock[lo-builder.CP_LOAD_BASE:hi-builder.CP_LOAD_BASE])==digest
+
+    def test_native_wait_chain_delay_is_conditional_not_fixed_vendor_cap(self):
+        count=0
+        for deadline,cycles in ((90000,0),(110000,0),(120000,1),(176000,1),(200000,2),(500000,6)):
+            for period in (8*256,16*256,33*256):
+                # Independently calculated positive-time branch, signed division truncates toward zero.
+                residual=deadline-NOW-10000
+                scaled=int(residual*256/2000)
+                expected=0 if residual<=0 else min(6,max(1,(scaled+period-1)//period))
+                if period==33*256:self.assertEqual(expected,cycles)
+                outputs=[]
+                for image in (self.stock,self.patched):
+                    vm,events=fixture(image,deadline,period)
+                    vm.run(0xBB6B12,EXCLUSION,1)
+                    self.assertIn(0xADB866,vm.trace)
+                    self.assertIn(0xB193CE,vm.trace)
+                    self.assertIn(0xB18C32,vm.trace)
+                    self.assertIn(0xB1A1E6,vm.trace) # native vtable predicate
+                    if expected==0:
+                        self.assertIn(0xB1EB8A,vm.trace) # ready transition queries actual mode state
+                    elapsed=struct.unpack('<I',vm.read(EXCLUSION+24,4))[0]
+                    self.assertEqual(elapsed,expected*period)
+                    arms=[args for name,args in events if name=='timer_arm']
+                    if expected:
+                        self.assertEqual(vm.read(EXCLUSION,1),b'\x01')
+                        self.assertEqual(len(arms),1)
+                        self.assertEqual(arms[0][:2],[3,(expected*period*125)>>10])
+                        self.assertEqual(struct.unpack('<I',vm.read(EXCLUSION+28,4))[0],1)
+                    else:
+                        self.assertEqual(arms,[])
+                        self.assertEqual(vm.read(EXCLUSION,1),b'\x00')
+                        self.assertEqual(struct.unpack('<I',vm.read(EXCLUSION+12,4))[0],0)
+                    outputs.append((vm.read(EXCLUSION,32),events))
+                    count+=1
+                self.assertEqual(outputs[0],outputs[1])
+        print(f'{count} real wait-chain runs: 0..6 conditional cycles; candidate leaves wait policy unchanged')
+
+    def test_id_mask_to_focuswait_to_release_delay_native_chain(self):
+        # Same declared command mask, same state/timestamp. Only ID differs.
+        # FocusWait entry is explicitly supplied; real AF-C reachability is NOT proven.
+        for image in (self.stock,self.patched):
+            outputs=[]
+            for ident,advertise4a in ((0x8051,True),(0x8051,False),(0xC123,True)):
+                vm,events=fixture(image,NOW)
+                from lens_unlock_replay import LENS
+                vm.lens(ident)
+                vm.u.mem_write(LENS+1,b'\xff'*16)
+                if not advertise4a:
+                    command=0x4a;index=(command-1)//8;bit=(command-1)%8
+                    vm.byte(LENS+1+index,255^(1<<bit))
+                vm.byte(0x14BA660,1);vm.byte(0x1BD0D95,0)
+                vm.run(0xB271FE,count=30000) # stock command-support table builder
+                self.assertIn(0x4509E8,vm.trace)
+                self.assertIn(0xB2FE16,vm.trace)
+                vm.byte(0x14AE248,1);vm.byte(0x1AA41C4,0)
+                vm.word(LENS_WAIT,0x13B759C) # native FocusWait object, vtable 10902c8
+                vm.word(0x1AA51D8,1) # select non-override mode; exact physical AF enum unresolved
+                vm.boundaries.update({0x644D0C:lambda peer:peer.ret(0),0x645164:lambda peer:peer.ret(0)})
+                events.clear()
+                vm.run(0xBB6B12,EXCLUSION,1)
+                self.assertIn(0xB1A238,vm.trace)
+                self.assertIn(0xB2F860,vm.trace)
+                self.assertIn(0xB27A20,vm.trace)
+                self.assertIn(0xB18C32,vm.trace)
+                delayed=ident==0xC123 or not advertise4a
+                self.assertEqual(vm.read(0x17B0B28+0x4A,1),bytes([not delayed]))
+                self.assertEqual(struct.unpack('<I',vm.read(EXCLUSION+24,4))[0],33*256 if delayed else 0)
+                self.assertEqual(bool([e for e in events if e[0]=='timer_arm']),delayed)
+                outputs.append(delayed)
+                if delayed:
+                    # No ACK/state transition: another invocation can defer AGAIN.
+                    vm.run(0xBB6B12,EXCLUSION,1)
+                    self.assertEqual(struct.unpack('<I',vm.read(EXCLUSION+24,4))[0],66*256)
+                    # Native FocusWait event7 path with state+10==5 returns to default
+                    # and marks completion. Event arrival is a fixture, not a physical ACK.
+                    vm.word(LENS_WAIT+16,5)
+                    vm.run(0xB1A006,0x13B759C,LENS_WAIT,7)
+                    self.assertEqual(struct.unpack('<I',vm.read(LENS_WAIT,4))[0],0x13B7584)
+                    # Service fixture advances monotonic time by the two elapsed
+                    # periods. Repeating callbacks at frozen time is not a real timer.
+                    vm.boundaries[0x803750]=lambda peer:peer.ret(NOW+132000)
+                    vm.run(0xBB6B12,EXCLUSION,1)
+                    self.assertEqual(vm.read(EXCLUSION,1),b'\x00')
+            self.assertEqual(outputs,[False,True,True])
+        # A low-capability Sony-like fixture and a filtered third-party fixture both
+        # wait. Bypassing this test globally would remove genuine synchronization.
+
+    def test_native_move_command_selects_focuswait_with_declared_support(self):
+        from lens_unlock_replay import LENS
+        for ident,advertise4a,expected_opcode in ((0x8051,True,0x4A),(0x8051,False,0x34),(0xC123,True,0x34)):
+            vm=CP(self.stock);vm.lens(ident)
+            vm.u.mem_write(LENS+1,b'\xff'*16)
+            if not advertise4a:vm.byte(LENS+10,0xFD) # cmd4A = bitmap bit1 in byte9
+            vm.byte(0x14BA660,1);vm.byte(0x1BD0D95,0)
+            vm.run(0xB271FE,count=30000)
+            vm.byte(0x14AE248,1);vm.byte(0x1AA41C4,0)
+            request=0x1AA05F8+40
+            vm.u.mem_write(0x1AA05F8,bytes(0x80))
+            vm.byte(request+4,1);vm.word(request+8,123);vm.byte(request+12,1)
+            callback=0xB2FC71 # isolated callback fixture; never the actual classifier getter
+            vm.word(request+0x28,callback)
+            vm.u.mem_write(LENS_WAIT,bytes(0x100));vm.word(LENS_WAIT,0x13B7598)
+            vm.word(LENS_WAIT+16,1);vm.word(LENS_WAIT+60,200000)
+            vm.byte(LENS_WAIT+20,1);vm.byte(LENS_WAIT+21,1);vm.word(LENS_WAIT+8,2)
+            vm.byte(0x1393B20+0x2772,0)
+            sends=[];alarms=[];callbacks=[]
+            def send(peer):
+                ptr=peer.u.reg_read(a.UC_ARM_REG_R0)
+                sends.append((peer.read(ptr,24),peer.u.reg_read(a.UC_ARM_REG_R1)))
+                peer.ret(0)
+            def alarm(peer):
+                alarms.append((peer.u.reg_read(a.UC_ARM_REG_R0),peer.u.reg_read(a.UC_ARM_REG_R1)))
+                peer.ret(0)
+            def accepted(peer):callbacks.append(peer.u.reg_read(a.UC_ARM_REG_R0));peer.ret(0)
+            vm.boundaries={0x803750:lambda peer:peer.ret(NOW),0x451E58:send,0x45242C:send,
+                           0xB0B262:lambda peer:peer.ret(0),0xBDF3E2:lambda peer:peer.ret(0),
+                           0x63C76C:lambda peer:peer.ret(0),0x63C278:alarm,callback&~1:accepted}
+            vm.run(0xB19B74,0x13B7598,LENS_WAIT)
+            self.assertEqual(len(sends),1)
+            self.assertEqual(sends[0][0][0],expected_opcode)
+            self.assertEqual(struct.unpack('<I',vm.read(LENS_WAIT,4))[0],0x13B759C)
+            self.assertEqual(alarms,[(11,50)]) # native conversion of supplied future timestamp
+            self.assertEqual(callbacks,[0] if expected_opcode==0x4A else [])
+            self.assertIn(0xAF70E4,vm.trace)
+        # Send acceptance and ACK timing are different. No UART execution in this test.
+
+    def test_disabled_gate_and_zero_period_controls(self):
+        for image in (self.stock,self.patched):
+            vm,events=fixture(image,200000,enabled=False)
+            self.assertEqual(vm.run(0xB18C32,LENS_WAIT,0,33*256,OUT),0)
+            self.assertEqual(vm.read(OUT,4),bytes(4))
+            vm,events=fixture(image,200000)
+            self.assertEqual(vm.run(0xB18C32,LENS_WAIT,0,0,OUT),0)
+            self.assertEqual(vm.read(OUT,4),bytes(4))
+
+    def test_state_disabled_is_not_hardware_detach_claim(self):
+        # Toggle the two native gates independently; do not identify their physical
+        # meaning from fixture names. State selection remains an open causal join.
+        for gate20,gate21 in ((0,0),(0,1),(1,0),(1,1)):
+            vm,_=fixture(self.stock,200000)
+            vm.byte(LENS_WAIT+20,gate20);vm.byte(LENS_WAIT+21,gate21)
+            self.assertEqual(vm.run(0xB18C32,LENS_WAIT,0,33*256,OUT),2 if gate20 and gate21 else 0)
+
+    def test_info8_filter_preserves_bit_used_by_cadence_predicate(self):
+        for image in (self.stock,self.patched):
+            vm=CP(image)
+            for value in range(256):
+                vm.u.mem_write(OUT,b'\xff'*256);vm.byte(OUT+0x0D,value)
+                vm.run(0xB2FE6E,OUT)
+                self.assertEqual(vm.read(OUT+0x0D,1)[0],value&0xD6)
+                self.assertEqual(vm.read(OUT+0x0D,1)[0]&128,value&128)
+        # Command8 copies to lif+44, hence response+D becomes lif+51. Bit7 is
+        # not stripped by THIS filter; real third-party advertised value unknown.
+
+
+if __name__=='__main__':unittest.main(verbosity=2)

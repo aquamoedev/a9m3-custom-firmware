@@ -181,7 +181,7 @@ class LensUnlockTests(unittest.TestCase):
                             count+=1
         print(f"joined native secondary caller: {count} paired cases (synthetic mode/table state)")
 
-    def test_primary_caller_and_nontarget_focus_selector_controls(self):
+    def test_primary_caller_and_nontarget_shutter_selector_controls(self):
         stock, pat = CP(self.stock), CP(self.patched)
         for ident in (0x8051,0xC123):
             for rate in (5,10,15,20,30,60,120):
@@ -199,8 +199,8 @@ class LensUnlockTests(unittest.TestCase):
         # Do not label these selectors AF-S/MF without independently proven enum binding.
         for vm in (stock,pat):vm.lens(0xC123)
         for selector in (0,1,3):
-            self.assertEqual(stock.joined_secondary_cadence(120,selector,focus_selector=5),
-                             pat.joined_secondary_cadence(120,selector,focus_selector=5))
+            self.assertEqual(stock.joined_secondary_cadence(120,selector,shutter_selector=5),
+                             pat.joined_secondary_cadence(120,selector,shutter_selector=5))
 
     def test_cadence_floor_controls_zero_and_debug(self):
         vm=CP(self.patched)

@@ -213,8 +213,12 @@ if debug[0x18] == 1: ok = 0
 if debug[0x18] == 2: ok = 1
 ```
 
-Important: `global_13b7760` is an externally initialized global; tests supply it.
-It is not falsely described as an independently traced physical attach sensor.
+Stage 2 traced `global_13b7760` initialization: `458050` reads backup ID
+`0x1250003`; values 1/2 are stored at `45809A`, other values leave the prior value.
+All twelve official second-region archives carry byte 01 for that ID. It is an
+LIF configuration selector, **not a physical attach sensor**. Tests' historical
+`present` argument supplies this selector and must not be interpreted as measured
+attachment. `lif_state`, pointer validity and protocol bits are separate checks.
 
 Stock callers at `4FA6B4` and `52DA44` invert the return value. The inversion is
 passed via the stack into `BD18A2` / `BD193E`, which populate the cadence argument
@@ -253,7 +257,10 @@ incoming fields with the same state read by `BD193E`; its stock diagnostics at
 `+14/+18/+1C/+20`. Thus local selectors **3=Hi+, 0=Hi, 1=Mid, 2=Lo**.
 The join to every UI entry and **AF-S/AF-C/MF focus-mode enum** is still incomplete.
 The old tests' lens category assignment cannot fill that gap. Do not equate lens
-category 4 with AF-C.
+category 4 with AF-C. Stage 2 also identifies the wrappers' third argument as
+**ShutterType**, not focus mode: `52DA38` loads the same field passed to sibling
+`5549F0`, whose stock diagnostic explicitly names `Invalid ShutterType`.
+The replay fixture argument was renamed `shutter_selector` accordingly.
 
 ### Candidate retained for offline experiment only
 
@@ -467,3 +474,263 @@ are retained only as offline experimental outputs, not committed binaries.
    lens measurements. This task grants none and performs none.
 
 Do not flash the current experimental artifact as a claimed 15-fps unlock.
+
+## 9. Stage 2 ongoing evidence (offline checkpoint)
+
+### 9.1 Read-only historical dump search
+
+The [read-only scanner](<../tests/scan_lens_bk4_dumps.py>) accepts explicit regular
+files only, rejects channel-key paths, streams SHA-256, and reports only
+structurally plausible contiguous BK4 regions plus `0x300AF` identity/cadence
+bytes. It does not recursively read directories or expose unrelated records.
+
+Ten explicitly selected historical files were scanned without modification:
+
+| Source relative to workspace | SHA-256 prefix | Result |
+|---|---|---|
+| [Current backup](<../../a9m3-unbrick/backups/Backup_bin_current_20261025.bin>) | `9d691b1cd38e5b1f` | second region `F2000`, same 256-byte record as official |
+| [Postfix backup](<../../a9m3-unbrick/backups/Backup_bin_postfix_20261025.bin>) | `834ad08a16cdc241` | same |
+| [Partition 2](<../../a9m3-unbrick/backups/nflasha2.bin>) | `95919866758641eb` | four plausible record-bearing regions; three match official; older 815-group region differs elsewhere but same cadence slice |
+| [Final partition 2](<../../a9m3-unbrick/backups/final_20261025/nflasha2.bin>) | `3f759037c2f3e146` | four record-bearing regions, all match official |
+| [Partition 6](<../../a9m3-unbrick/backups/nflasha6.bin>) and [final copy](<../../a9m3-unbrick/backups/final_20261025/nflasha6.bin>) | `9511065b98f98b56` | no admitted contiguous BK4 candidates |
+| [Archived live partition 7](<../output/live-backup/nflasha7_live.bin>) | `5faf3a063eb97155` | no admitted contiguous BK4 candidates |
+| [Archived live partition 8](<../output/live-backup/nflasha8_live.bin>) | `3ca245920c003321` | same |
+| [Archived live partition 5](<../output/live-backup/nflasha5_live.bin>) | `ef1655452c061e25` | same |
+| [Archived live partition 15](<../output/live-backup/nflasha15_live.bin>) | `f03fbcd1c5b6e208` | same |
+
+These are scoped search results, NOT exhaustive filesystem recovery or proof of
+absence in compressed/fragmented files. Multiple occurrences in partition 2 may
+be stale filesystem records; none is silently promoted to the active runtime
+store. No recovered cadence slice establishes a vendor-specific 66-ms floor.
+
+### 9.2 Exact numeric focus-message binding, names still qualified
+
+AP `330ADF4` (`set_af_mode_i`) maps menu input `0/1/2/4/6` to message byte +8
+`2/4/3/6/0` for shooting argument 0. For input 2 with shooting argument 1, output
+is 1. Spot state 1 or 2 forces output zero. `af_mf_change` 0/1 writes byte +10.
+AP producer `3334A88` uses message ID **4023**. CP descriptor `13A97AC` pairs
+4023 with Thumb handler `386EF5`; its tail `386F8A..386FB2` stores byte +8 into
+`16B7BC8+7D4`, and byte +10 into `+86C`.
+
+The [Stage 2 boundary suite](<../tests/test_lens_stage2_boundaries.py>) executes
+80 valid AP cases and the native CP store tail. It does not stub the mapping to
+an expected value. Earlier CP focus-transition behavior is outside this bounded
+window. AP name strings explicitly mention AF-S/AF-A/AF-C/DMF/MF, and remote
+conversion `2CAA5D4` maps 0/2/4/6 to 0/1/2/3. However the observed string inventory
+also contains HAITA-only labels interleaved with enum labels. **String-table
+order alone is not sufficient proof of exact named enum values.** Do not reuse
+the old category-4-is-AF-C shortcut. Joining named UI values and the downstream
+cadence selector remains open.
+
+### 9.3 Timeout boundary disproves an unconditional graceful-wait claim
+
+Native block `45111A..45115A` tests pending state `1AAF30C+24` and armed state
+`+3C`. If both are nonzero it invokes `450DA8(1)`, logs `LIF: [BL]SYNC TIMEOUT`,
+clears +24, and when callback +40 exists invokes it with **0xF1**, then clears
++40. A bounded replay covers 16 stock/experimental combinations with explicit
+cancel/log/callback stubs. The decision, state stores, and callback argument are
+original instructions. Inactive combinations do not call the callback.
+
+Alarm wrappers `B2D808/B2D82E` start/stop alarm 0xA for SYNC timeout;
+`B2D84E/B2D874` use alarm 0xB for focus-drive wait. Both preserve native error
+logging. A timeout callback is not proof of a hang, nor is it proof that frames
+are safely stretched; it **does show that communication can enter an error path**
+rather than always wait successfully. The relationship between these deadlines,
+frame clocks and slow physical motor/aperture settling is unresolved.
+
+### 9.4 Minimal runtime evidence specification — NOT executed
+
+Only if later separately authorized, a read-only observation should capture a
+known stock build and known lens/firmware, with monotonic timestamps and mode
+labels, at these exact boundaries:
+
+1. Raw command-7/8/3D replies **before** filtering, plus cached `lif` bytes
+   +22/+26/+2B..2C/+51..52/+5C..5F/+13A..16C; record buffer lengths and ownership
+   so stale replies are not confused with current attach data.
+2. Cached ID flag `1BD1328`, `13B7760`, category `1AAF31C`, LIF state `1AAF30C`,
+   and debug override bytes `14BA657/658`.
+3. Actual 256-byte block at `1B77C2A`; both BK4 root triplets; parameter-read
+   source and record length for 300AF. Do not collect unrelated NVRAM or keys.
+4. Entry/return snapshots of `B2FC7C`, `BD18A2/BD193E`, and `554D54` (all defined
+   argument fields, selected table pointer/value, returned interval), correlated
+   to named AF/drive/Boost/PreCapture state and real exposure timestamps.
+5. For each focus/aperture command: enqueue/send/ack timestamps and command ID,
+   busy state, timeout alarm duration, `45111A` branch entry and callback result.
+   Compare an older Sony lens, known fast Sony lens, and one identified third-party
+   lens at identical settings. No capability bits or commands should be changed
+   merely to collect this evidence.
+
+This describes missing observations, not permission to attach, pause tasks,
+install instrumentation, or access hardware. Any observation mechanism must
+itself be assessed for real-time perturbation. Until that causal chain is
+established, no additional 15-fps unlock profile is emitted.
+
+## 10. Stage 2/3: ID-filtered command support reaches release waiting
+
+Verification on the resumed source: **33/33 lens tests PASS** across six serial
+suites (16 core + 3 archived + 4 AP/boundary + 6 wait-chain + 3 sensor + 1 historical).
+Python compilation and `git diff --check` pass. The builder's patch profile and
+firmware output bytes are unchanged; these results do not authorize deployment.
+
+### Proven local causal chain (not yet a complete physical 15-fps proof)
+
+The new [wait-chain suite](<../tests/test_lens_wait_chain.py>) joins actual stock
+instructions across both previously separate layers:
+
+```
+B2FDD4 ID range -> cached 1BD1328 -> B2FE16
+  -> 4509E8 command mask selection -> B271FE caches 17B0B28[command]
+  -> B27A20 / B27236 command-support query
+  -> AF70E4 selects AF4020 (0x4A) or AF4724 (0x34)
+  -> B19B74 installs FocusWait object 13B759C, vtable 10902C8
+  -> BB6B12 NextCapExclusion update
+     -> ADB866 -> B0B09E -> B193CE
+     -> B18C32 for legacy sequencer, or B1A44E for alternate path
+     -> native vtable predicate B1A238 -> B2F860
+        [command 0x4A supported AND B27D3A enabled]
+     -> return whole waiting-cycle count; schedule timer / accumulate delay
+```
+
+`4509E8` intersects the declared command bitmap (`lif+1`, command index minus
+one) with either the ID-flagged mask at `450A70` or a selected non-flagged mask
+at `1233F18 + 32*byte_1BD0D95`. Command 1 is specially admitted. The flagged mask
+allows commands 1..64 and 75/76 in the exercised all-declared fixture; importantly
+**0x4A (74) is disabled even if the lens declares support**. This is a proven
+body-side ID-based downgrade, not a guess about lens firmware.
+
+`B2F860` checks command 0x4A plus `B27D3A`, whose two global conditions are
+`byte_14AE248 != 0` and `byte_1AA41C4 == 0`. The FocusWait vtable's +0x0C entry
+is `B1A238`, a tail jump to this predicate. Its state object identity is backed by
+RTTI `Camera::Lens::BLSequencerState_FocusWait` at `D84620`.
+
+Under the same supplied future focus request, native `B19B74 -> AF70E4` chooses:
+
+| Fixture | Declares 0x4A | Effective 0x4A | Native send opcode | State after accepted send |
+|---|---:|---:|---:|---|
+| ID 8051 | yes | yes | 4A | FocusWait |
+| ID 8051 | no | no | 34 | FocusWait |
+| ID C123 | yes | no (body mask) | 34 | FocusWait |
+
+Final send acceptance, clock/OS timer services, diagnostic sinks and the request's
+completion callback are explicit test boundaries; packet creation, selection,
+native state assignment and alarm-duration arithmetic execute stock instructions. No UART command is transmitted. The test does not identify 8051
+as a measured GM model or C123 as a particular vendor model.
+
+### Exact wait arithmetic and why it must not be bypassed
+
+`BB6B12` queries flags, then calls the lens sequencer with exclusion margin and
+period. `B193CE` selects the legacy wait function `B18C32` unless `1AA5184 > 2`;
+the alternate `B1A44E` uses `max(B1E324(), AF6A3E(...))` instead.
+
+For the tested legacy ready/deadline branch, with synthetic clock `now`, deadline
+from state +18/+1C, margin `m`, and period `p` in fixed-point units:
+
+```
+remaining = deadline - (now + ((2000*m) >> 8)) - 10000
+scaled = signed_truncate((remaining << 8) / 2000)
+cycles = 0 when ready conditions hold and remaining <= 0
+otherwise cycles is at least 1 for nonzero p, increased by ceil(scaled/p)
+cycles = min(cycles, 6)
+state bytes +14 and +15 can each force cycles to zero
+```
+
+The other branch can require at least one cycle while the FocusWait predicate is
+false, even when the deadline has already passed. Returned reason bits identify
+predicate/state/deadline causes. `BB6B12` multiplies the returned count by the
+period, accumulates +18, increments +1C and invokes the native timer wrapper.
+The wrapper converts to timer argument `(period * cycles * 125) >> 10`.
+Timer-unit calibration and actual task wake-up latency are not measured here.
+
+Native joined replay with **one supplied 33-ms period** and FocusWait selected:
+
+* ID 8051 with declared 4A: no added wait when the supplied ready/deadline state
+  permits completion.
+* ID C123 with the same declarations: adds one 33-ms period due to the body mask.
+* ID 8051 without declared 4A: also waits. This negative control proves that
+  blindly forcing the wait predicate would bypass a real capability condition.
+* No state-changing response: another callback can wait again. There is **no
+  proven universal one-cycle-only behavior**; thus 33+33≈66 ms is a conditional
+  mechanism, not proof of the camera's steady-state third-party rate.
+* Native FocusWait event 7 transition is exercised, with explicit event delivery
+  and elapsed-clock fixtures. `AF47AE` (0x34 response) and `436C40` (0x4A response)
+  both lead to `B190C8`, which queues event handling rather than executing an
+  instantaneous physical ACK.
+
+The 0x34 response timing, current sequencer state, mode-dependent gates and exact
+per-frame inputs are required to establish steady-state 15 fps. Waiting can
+repeat, and separate timeout/error paths exist. **No safe patch to this chain is
+justified yet**, especially not enabling 0x4A on a lens that does not implement it.
+The existing one-byte nominal-cadence experiment leaves this entire chain intact.
+
+### Distinguish raw declarations from body filtering
+
+Command-8 filtering `B2FE6E` changes many fields but preserves bit 7 of response
+byte +0D. After the native copy to `lif+44`, this becomes `lif+51` bit 7, used in
+`B2FC7C`. An exhaustive 256-value replay proves `filtered_byte = raw_byte & D6`.
+Therefore the tested nominal-cadence rejection cannot be described as this filter
+clearing that bit. Actual raw replies of specific third-party lenses remain
+unobserved. Command support **does** undergo the distinct proven body ID mask.
+
+### Sensor/phase scheduling beyond 554D54
+
+The [sensor cadence suite](<../tests/test_lens_sensor_cadence.py>) executes stock
+constructor `A1195C`, native parameter generation `A1424E -> A14920 -> 3D8A70`
+and its math helpers without helper stubs, using original ROM tables and enabled
+Unicorn VFP. It constructs 50 sensor rows in RAM and reads selected 0x170-byte
+rows through `A0F04A`/original virtual methods. Constructor defaults are not a
+snapshot of the active camera exposure state.
+
+`4F01D4` converts nominal intervals and sensor periods into counts stored at
+capture state +A28/+A2C. `4FD458` computes `NextCapExclusion` timing, using sensor
+phase durations and several preparation-time maxima. A native test varies these
+inputs: **33 ms is not unconditionally doubled**. The result depends on the
+sensor period and count; forcing a doubled interpretation would be another false
+unlock proof. `4DFB4A` and `4DFD52` invoke the exclusion calculator on opposite
+sides of the <=32-ms boundary, before/after different capture stages.
+
+`4ED500` reads additional timing from a message pointer at state +5B9C/+24 and
+stores converted values in +686C/+6870/+6874/+6878. These feed exclusion minima;
+source ownership and full AF/aperture meaning still require tracing. The scheduler
+also handles event flags and faults, so nominal FPS alone is not final cadence.
+
+### Full 256-byte ledger and explicit coverage
+
+The [stock inventory](<lens-burst-stock-inventory.md>) records all 256 archived
+bytes, direct Thumb callers of the classifier/cadence/helpers, and bounded local
+access candidates. The [audit script](<../tests/audit_lens_stock_inventory.py>)
+scans the whole CP byte image for relevant direct Thumb calls and materialized
+parameter addresses. Current output: 162 seeds, 273 local accesses, 78 bytes with
+recovered direct/alias candidates. The cadence-pointer-table accesses are proved
+separately. This is **not all semantics for 256 bytes**: code/data ambiguity,
+indirect calls, memory-carried aliases, and conditional paths remain explicit.
+No unknown byte is labeled padding or patched.
+
+Four cadence rows start at parameter offsets 92/A2/B2/C2, stride 10 hex. Within
+each row: byte +0/+1 = Hi+ or minimum, byte +2/+3 = Hi, halfwords +4/+6 = Mid,
+halfwords +8/+A = Lo (only row zero has a non-null Lo pointer pair). The pointer
+arrays are the authority, not assumed C packing. Other fields include tracing
+flags, tuning values and index maps; they are not all rate caps. Exact native
+wrapper assignments and scope limitations remain in sections 4 and 8.
+
+### AP Pre-Capture findings
+
+AP `331CBD4` consumes an explicit **timeshift-prohibited input**: for input
+setting zero, prohibited zero emits 1 and prohibited one emits 0; setting one
+emits 0. Producer `332792C` sends ID 4173. CP descriptor `13AAFA8` points to
+`3868A8`, which queues state and invokes `BBA5A6`. This is a real AP exclusion
+input, not proof that it is lens-driven or that AP has no restrictions.
+
+AP `331C914` maps pre-shooting-duration enums to 5/10/20/.../100/200/.../1000 and
+trigger enums to 1/2/3 after the product gate. CP ID 4172 maps to `386838`, which
+stores fields at `16B7BC8+13C/+140`. Native AP replay covers all 60 valid
+trigger/duration combinations and four enable/prohibited combinations.
+
+### Decision at this stage
+
+The causal graph now includes a proven ID-based command downgrade and a native
+release-wait consequence. It still lacks the final binding from actual named
+AF-C + Hi+ state, raw lens replies and ACK cadence to a stable 66.7-ms measured
+period. It is not honest to call this an exhaustive proof of the claimed cap.
+No new 15-fps unlock profile is emitted; the exact missing observations in section
+9.4 are narrowed by this chain. Continue static tracing before asking for any
+hardware activity, and never treat fixture timing as an observed lens response.

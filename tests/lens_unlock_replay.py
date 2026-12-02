@@ -123,11 +123,11 @@ class CP:
         return self.run(0x554D54, ARG)
 
     def joined_secondary_cadence(self, rate, selector=0, *, floor=8, first_floor=0,
-                                 boost=0, focus_selector=4):
+                                 boost=0, shutter_selector=4):
         """Real 52da44 -> predicate -> inversion -> bd193e -> 554d54.
 
         Start/stop are a bounded caller window, not complete capture scheduling.
-        focus_selector is the native wrapper input, not a proven AF enum mapping.
+        shutter_selector is the native ShutterType input, NOT an AF-mode enum.
         """
         self.cadence_tables(floor)
         self.u.mem_write(STATE, bytes(0x2000))
@@ -139,14 +139,14 @@ class CP:
         for field in (0x130, 0x131, 0x132, 0x133):
             self.byte(STATE + field, rate)
         self.u.reg_write(a.UC_ARM_REG_R9, STATE)
-        self.u.reg_write(a.UC_ARM_REG_R5, focus_selector)
+        self.u.reg_write(a.UC_ARM_REG_R5, shutter_selector)
         self.u.reg_write(a.UC_ARM_REG_R6, first_floor)
         self.boundaries = {0xBDF3E2: lambda vm: vm.ret(0)}
         return self.run(0x52DA44, end=0x52DA68)
 
 
     def joined_primary_cadence(self, rate, selector=0, *, floor=8, first_floor=0,
-                               boost=0, focus_selector=4):
+                               boost=0, shutter_selector=4):
         """Real 4fa6b4 -> predicate -> inversion -> bd18a2 -> 554d54 window."""
         self.cadence_tables(floor)
         self.u.mem_write(STATE, bytes(0x7000))
@@ -156,7 +156,7 @@ class CP:
         for field in (0x38, 0x39, 0x3A, 0x3B):
             self.byte(STATE + field, rate)
         self.word(STACK + 0x24, STATE)
-        self.word(STACK + 0x1C, focus_selector)
+        self.word(STACK + 0x1C, shutter_selector)
         for reg, value in ((a.UC_ARM_REG_R9, STATE), (a.UC_ARM_REG_R5, STATE + 0xA41),
                            (a.UC_ARM_REG_R6, 0), (a.UC_ARM_REG_R4, rate),
                            (a.UC_ARM_REG_R10, first_floor), (a.UC_ARM_REG_R11, boost)):
