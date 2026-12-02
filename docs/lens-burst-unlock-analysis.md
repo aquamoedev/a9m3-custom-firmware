@@ -1066,3 +1066,117 @@ command's status and length, and enforce a host-side deadline. Ring-buffer helpe
 need a side-effect and blocking review before invocation. Never infer CP physical
 addresses from the Linux System RAM declaration alone. The live lens-handshake
 objective remains incomplete; this commit records the boundary, not a workaround.
+
+## 16. Shot 2: exact live maps, successful header read, non-stock identity
+
+Observation date: **2026-12-03**, Asia/Hong_Kong; starting branch
+`exp/lens-unlock`, commit `cf97362`. Two SSH connections only; no retry loop.
+The initial LF-only batch completed in **1.58 seconds**, SSH exit 0, with
+**156,550 bytes** and the `SHOT2_DONE` marker. The requested metadata commands
+were sent before reading repository files. A separate follow-up used an
+8-second host deadline and returned SSH exit 0 with exactly **4,096 bytes**.
+Raw captures remain untracked and are not included in this commit.
+
+### Live observed facts
+
+The process search selected PID **522**. The complete returned set of matching
+appFw map rows was retained without truncating a maps prefix:
+
+| Start (inclusive) | End (exclusive) | Permissions | File offset |
+|---|---|---|---|
+| `7F73AD1000` | `7F7844A000` | `r-xp` | `00000000` |
+| `7F7844A000` | `7F7845A000` | `---p` | `04979000` |
+| `7F7845A000` | `7F78FA4000` | `r--p` | `04979000` |
+| `7F78FA4000` | `7F79798000` | `rw-p` | `054C3000` |
+| `7F7D045000` | `7F7D051000` | `---p` | `09574000` |
+| `7F7D051000` | `7F7D071000` | `r-xp` | `05CC0000` |
+| `7F7D071000` | `7F7D081000` | `rw-p` | `05CE0000` |
+| `7F7D081000` | `7F7D0B1000` | `r-xp` | `05CF0000` |
+| `7F7D0B1000` | `7F7D0C1000` | `rw-p` | `05D20000` |
+
+All rows name the same camera library path. This is not a full process-map
+capture: anonymous BSS rows were not selected by the appFw-path grep.
+
+Before the header read, the follow-up rechecked the exact first map row. It then
+used `dd if=/proc/522/mem bs=1 skip=547401568256 count=4096`, with no output file
+on camera. The captured bytes start with `7F 45 4C 46`; stderr reports
+`4096+0 records in` and `4096+0 records out`. This demonstrates a successful large
+seek at this address, not support for every offset or a general memory reader.
+Only this explicitly requested ELF-header identity probe was read; no mutable
+lens globals, device contents, MMIO, or CP memory were read.
+
+The FD inventory includes device handles, sockets/eventfds and ordinary log
+paths. Their presence does not establish a safe, nonblocking reader. The binary
+inventory includes diagnostic/log helpers, but none were invoked. No verified
+regular shared-memory buffer was identified. The runtime listing returned `/tmp`
+and `/var`, but no `/dev/shm` or `/run` listing and no recursive `find` records.
+Those commands suppressed stderr and lacked individual status markers: **do not
+claim successful complete runtime-directory discovery or absence of buffers**.
+Likewise, the final marker/SSH status does not establish every metadata command
+succeeded. The two dmesg streams were bounded prefixes, not a full log history.
+`ulogio` filter-open warnings are kernel diagnostics, not decoded lens packets;
+a hexadecimal `0x4A` in unrelated network-address text is not lens command 74.
+No CP-to-AP lens handshake or FocusWait event was identified.
+
+### Stock correlation: the identity gate failed
+
+The full local official [AP library](<../../unpacked/a9m3_fw/firmware.tar_unpacked/0700_part_image/dev/nflasha15_unpacked/lib/appFw.so>) was rehashed to
+`81a40044a4a2f5ec498a3666d0ba4c1a9256d9ec9fa4cceb08227e42ea6d211d`.
+Its ELF64 little-endian AArch64 ET_DYN load segments are:
+
+| Flags | File offset | ELF VA | File bytes | Memory bytes |
+|---|---|---|---|---|
+| R-X | `0` | `0` | `4978D7D` | `4978D7D` |
+| RW- | `4979158` | `4989158` | `133D078` | `4BEA3A8` |
+
+The second PT_LOAD has a **`0x10000` VA/file-offset delta**. Joining its
+page-aligned file offsets with the first live mappings suggests base
+`0x7F73AD1000`; this is only a stock-layout candidate, not an authorized address
+for a live named global. Extra live mapping rows already caution against assuming
+an unchanged stock image.
+
+The 4-KiB header comparison provides a direct contradiction:
+
+| Field | Verified stock window | Captured live window |
+|---|---|---|
+| `e_phoff` | `0x40` | `0x5CD8000` |
+| `e_phnum` | 6 | 10 |
+| `e_phentsize` | 56 | 56 |
+| Program-header table inside window | Yes | **No** |
+| Window SHA-256 | `0dd50c6dddc7ed07e481abdb2d52ac789f39b6898192f56c442305bfc33f0167` | `8d6f878fe806258928d8c3f97f7805c5c454774ce6070ac027f30b7c30eb8283` |
+
+Only five window bytes differ, at offsets `0x20..0x23` and `0x38`. ELF magic and
+matching original-looking mappings therefore **do not prove stock identity**.
+The relocated live program-header table was not captured. The digest identifies
+only this window, not the whole running image; this observation does not identify
+who changed the header or establish which other code/data changed. No attempt
+was made to bypass the mismatch by following guessed globals or invoking helpers.
+Even an equal 4-KiB header would not cryptographically verify the complete image.
+
+### Regression and remaining unknowns
+
+The [offline summarizer](<../tests/lens_live_capture.py>) now accepts the shot-2
+markers and compares ELF header windows without granting memory-read authority.
+The [sanitized regression suite](<../tests/test_lens_live_capture.py>) adds six
+tests: exact observed map rows; unrelated/log-forged identifiers; reconstruction
+of the observed header window from stock plus the two observed fields, pinned to
+its captured digest; equal-header insufficiency; truncated/unsupported headers;
+and malformed/extended program-header layouts. No raw logs, credentials, personal
+serials, or full memory captures are committed. The reconstructed header fixture
+is not a reconstruction of the live image.
+
+Serial verification: **54/54 tests PASS**, across all seven suites: core 16,
+archived cadence 3, AP/stage-2 6, wait-chain 13, sensor 3, historical restoration 1,
+and live-capture 12. The stock-hash-pinned native replays remain the reference for
+`B2FC7C`, `4509E8`, `AF70E4`, FocusWait and NextCapExclusion, including existing
+low-capability controls. They use model fixtures, **not the attached lens**.
+
+The actual 16-bit lens ID, model/name, firmware, Sony/third-party/no-lens state,
+declared/effective capability bytes, AF/Drive/Speed Boost/Pre-Capture settings,
+`timeshift_prohibited`, and command/wait chronology remain **unknown**. Thus no
+actual-lens replay or new minimal ID-filter candidate is justified. The
+[builder](<../build_a9m3_lens_unlock.py>) and firmware payloads are unchanged.
+There was no flashing, camera file/settings write, memory write, or device-memory
+read. A future acquisition needs a separately reviewed identity/layout plan for
+the actual running image and independently proven ordinary-RAM field provenance;
+the stock layout alone cannot satisfy that prerequisite.
