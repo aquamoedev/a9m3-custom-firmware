@@ -51,7 +51,12 @@ class LensWaitChainTests(unittest.TestCase):
     def setUpClass(cls):
         cls.stock=builder.STOCK_CPAPP.read_bytes();builder.verify_stock(cls.stock)
         cls.patched=builder.apply_patches(cls.stock,builder.PROFILE,acknowledge_experimental=True)
-        for lo,hi,digest in ((0x4509E8,0x450A70,'e142f7eba5415f81cfa3d81cb791647b2b0c297db2825a207e4c377ac4a35be3'),
+        for lo,hi,digest in ((0xAF47AE,0xAF4808,'68faba5f419f3b66f1a0fd86be4f66d1e3e04219067c06a6e941723a25151e05'),
+                             (0xB19226,0xB19254,'9e56600ad4af99dddda88dd7761fab729b2a2efef091dabf9213c36c8fdd1be5'),
+                             (0xB1A006,0xB1A05C,'c140d07ca176014b7e4421db6c82f1b3806d27714c0f9db7d05d23c341d9b2b4'),
+                             (0xB1A44E,0xB1A474,'40df2deb5d12edc4e40ca1890683db85a54fb523c49b87ff3bb5cee9e35f1b3c'),
+                             (0xAF6A3E,0xAF6AA6,'76fa8bb7908c46a9fed2e275bf5a8f65ed0fe84c9e766d98997ed0d6c5c4a804'),
+                             (0x4509E8,0x450A70,'e142f7eba5415f81cfa3d81cb791647b2b0c297db2825a207e4c377ac4a35be3'),
                              (0xB271FE,0xB2721C,'9bfc047daf488f811b8e7ccb9a4b77c7bc4916a302563052a2db92f78cc93222'),
                              (0xB19B74,0xB19C30,'219c35b6f56aae8d711a17046cd40fb6a37c8d58af0fd8479f94b5e257dfad85'),
                              (0xAF70E4,0xAF7258,'2778d195741f051648305dc41f9c0f1695563e2495f05e9cfa5967f73d08c563'),
@@ -184,6 +189,70 @@ class LensWaitChainTests(unittest.TestCase):
             self.assertEqual(callbacks,[0] if expected_opcode==0x4A else [])
             self.assertIn(0xAF70E4,vm.trace)
         # Send acceptance and ACK timing are different. No UART execution in this test.
+
+    def test_native_response_queue_and_timeout_are_not_equivalent_completion(self):
+        # Execute packet-result handling, queue descriptor creation, and deferred
+        # native callback. Only response lookup and queue scheduling are fixtures.
+        for image in (self.stock,self.patched):
+            for status,valid in ((0,1),(0,0),(0xF0,1),(0xF1,1)):
+                vm,_=fixture(image,NOW)
+                vm.word(LENS_WAIT,0x13B759C);vm.word(LENS_WAIT+16,5)
+                vm.word(0x1AA5184,0);vm.word(0x1AA0650,0)
+                vm.u.mem_write(OUT,b'\x34\x00\x00\x00')
+                queued=[]
+                def queue(peer):
+                    descriptor=peer.u.reg_read(a.UC_ARM_REG_R1)
+                    queued.append(struct.unpack('<5I',peer.read(descriptor,20)))
+                    peer.ret(0)
+                def response(peer):
+                    self.assertEqual(peer.u.reg_read(a.UC_ARM_REG_R2),0x34)
+                    dest=peer.u.reg_read(a.UC_ARM_REG_R0)
+                    peer.u.mem_write(dest,struct.pack('<II',valid,OUT));peer.ret(0)
+                vm.boundaries.update({0x566464:queue,0xB26E66:response})
+                vm.run(0xAF47AE,status)
+                # Queueing alone does not mutate FocusWait to complete.
+                self.assertEqual(struct.unpack('<I',vm.read(LENS_WAIT,4))[0],0x13B759C)
+                if status in (0xF0,0xF1):
+                    self.assertEqual(queued,[])
+                else:
+                    self.assertEqual(queued,[(0x7A6F35,0,0xB190F1,0,0)])
+                    vm.run(queued[0][2]&~1)
+                    self.assertIn(0xB188AA,vm.trace)
+                    self.assertIn(0xB1A006,vm.trace)
+                    self.assertEqual(struct.unpack('<I',vm.read(LENS_WAIT,4))[0],0x13B7584)
+                    self.assertEqual(struct.unpack('<I',vm.read(LENS_WAIT+16,4))[0],4)
+            # Focus-drive alarm dispatches event 13, NOT response event 7. In this
+            # FocusWait state it clears +4D but does not itself complete the wait.
+            vm,_=fixture(image,NOW)
+            vm.word(LENS_WAIT,0x13B759C);vm.word(LENS_WAIT+16,5);vm.byte(LENS_WAIT+77,1)
+            vm.word(0x1AA5184,0);vm.word(0x1AAFD8C,0xAF7353)
+            queued=[]
+            vm.boundaries[0x566464]=queue
+            vm.run(0xB2D94E)
+            self.assertEqual(queued,[(0x7A6F35,0,0xB19245,0,0)])
+            vm.run(queued[0][2]&~1)
+            self.assertIn(0xB188FA,vm.trace)
+            self.assertEqual(vm.read(LENS_WAIT+77,1),b'\x00')
+            self.assertEqual(struct.unpack('<I',vm.read(LENS_WAIT,4))[0],0x13B759C)
+        # This is not a hang proof: other tasks/transitions remain outside scope.
+
+    def test_alternate_wait_path_pending_flags_and_deadline(self):
+        # B193CE dispatch is not always the 0..6-cycle legacy algorithm.
+        for image in (self.stock,self.patched):
+            for active,changed,timed in ((0,0,0),(1,0,0),(1,1,0),(0,0,1),(1,1,1)):
+                for elapsed in (0,65999,66000,100000):
+                    vm=CP(image);vm.word(0x1AA5184,3)
+                    vm.byte(0x1BD0CB1,active);vm.byte(0x1BD0CB2,changed)
+                    vm.byte(0x1BCB298,timed);vm.word(0x1AA07FC,NOW)
+                    vm.byte(0x1BCB297,0)
+                    vm.boundaries={0x803750:lambda peer:peer.ret(NOW+elapsed)}
+                    got=vm.run(0xB193CE,0,33*256,OUT)
+                    self.assertEqual(got,int(bool(active and changed) or bool(timed and elapsed<66000)))
+                    self.assertIn(0xB1A44E,vm.trace)
+                    self.assertNotIn(0xB18C32,vm.trace)
+                    self.assertEqual(vm.read(0x1BCB298,1),bytes([timed if elapsed<66000 else 0]))
+        # 66000 here is a raw clock-count threshold from 2000*p>>8, not
+        # independently calibrated milliseconds or a vendor-selected FPS value.
 
     def test_disabled_gate_and_zero_period_controls(self):
         for image in (self.stock,self.patched):

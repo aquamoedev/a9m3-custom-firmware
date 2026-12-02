@@ -734,3 +734,78 @@ period. It is not honest to call this an exhaustive proof of the claimed cap.
 No new 15-fps unlock profile is emitted; the exact missing observations in section
 9.4 are narrowed by this chain. Continue static tracing before asking for any
 hardware activity, and never treat fixture timing as an observed lens response.
+
+## 11. Response completion and timeout continuation (resumed investigation)
+
+Resumed verification: **35/35 lens tests PASS** (16 core + 3 archived + 4
+AP/boundary + 8 wait-chain + 3 sensor + 1 historical). No firmware patch or output
+payload changed. Retained analysis output is evidence, not scratch to delete;
+protected backup, channel and experimental directories remain untouched.
+
+### Native completion is asynchronous, and timeout is not equivalent to ACK
+
+The wait suite now runs `AF47AE` (command-34 result callback), original
+`B190C8 -> B2D5D8` queue descriptor construction, and then the original deferred
+callback `B190F0 -> B188AA -> FocusWait::event` at `B1A006`. Only packet lookup,
+queue delivery, clock/OS services and diagnostic sinks are fixtures.
+
+Observed stock behavior, unchanged under the experimental nominal-cadence patch:
+
+| Callback input | Queued native callback | FocusWait consequence in the tested state |
+|---|---|---|
+| ordinary result with valid packet | `B190F1` (Thumb), event 7 | with state +10=5, writes +10=4 and returns to default object `13B7584` |
+| ordinary result, packet lookup missing | also event 7 | same state transition, while completion callback status is separately an error |
+| result F0 or F1 | no event-7 queue entry | no transition through this callback |
+| focus-drive alarm | `B19245` (Thumb), event 13 | clears state byte +4D; FocusWait handler does **not** make the event-7 completion transition |
+
+Queue descriptor construction itself does not finish the wait. The test verifies
+state before and after explicit deferred delivery. It is not a real RTOS queue or
+interrupt simulation. Missing-packet handling must not be mistaken for successful
+motor settling: callback result and state transition are distinct observations.
+
+The alarm route is `B2D94E -> [1AAFD8C] -> AF7352 -> B19226 -> B2D5D8`.
+`AF7356` installs callback AF7353 and starts alarm 0xB through `B2D84E`, using
+`(((requested_raw_duration >> 1) + 999) / 1000)` as the duration. This route differs
+from communication timeout processing at `45111A`. Neither proves that all
+missed ACKs recover harmlessly. Other tasks may recover or fault; they are outside
+this bounded test, so this is not a global hang claim either.
+
+### Alternate sequencer path must also be retained
+
+When `1AA5184 > 2`, `B193CE` bypasses `B18C32` and calls `B1A44E`. Native replay
+covers its actual helpers:
+
+* `B1E324` returns `(byte_1BD0CB1 != 0) & byte_1BD0CB2`.
+* `AF6A3E` checks pending flag `1BCB298`, compares clock delta to
+  `(2000 * period) >> 8`, clears the flag after the threshold, and returns pending.
+* `B1A44E` returns the maximum of the two, not the legacy 0..6-cycle calculation.
+
+`B1E342` sets the changed/pending byte; a native writer at `B1F39C` reaches it
+when a queued value differs and a field at `B0C21E()+38` is zero. This is a
+separate pending-state source, not a proven vendor cap. Forty stock/experimental
+replays cover flag combinations and exact threshold boundaries. A raw threshold
+of 66000 for period `33*256` is **clock counts**, not independent evidence of a
+66-ms frame interval. Do not equate numerically similar constants across units.
+
+### What would discriminate the actual 15-fps explanation
+
+No additional patch is emitted. A separately authorized read-only trace must
+correlate one continuous sequence, not isolated snapshots:
+
+1. Nominal interval from `554D54`, sensor phase period and `NextCapExclusion`
+   fields +08/+0C/+18/+1C at each update.
+2. The selected path (`1AA5184`), sequencer object/vtable, state +08/+0C/+10,
+   gates +14/+15, deadline slots +18/+1C and active slot counter +20.
+3. Effective command4A support, original declared bitmap, selected body mask,
+   outgoing opcode34/4A, send acceptance, result status and response lookup state.
+4. Queue admission and actual delivery timestamps for callback `B190F1` (event7),
+   alarm callback `B19245` (event13), and actual exposure start timestamps.
+5. For the alternate path: flags `1BD0CB1/CB2`, `1BCB298`, timestamp `1AA07FC`,
+   and the clock's verified scale. Include named AF mode, drive/Boost/PreCapture
+   and lens model/firmware, without collecting unrelated NVRAM or credentials.
+
+This would distinguish a body-enforced nominal cap, an extra synchronization
+cycle, slow physical ACK, and an unrelated sensor/aperture minimum. Existing
+archived dumps contain no such time-correlated evidence. Their absence does not
+make every remaining static question hardware-only: named AF-C binding, AP
+prohibition producers and state-selection causality still need static work.
