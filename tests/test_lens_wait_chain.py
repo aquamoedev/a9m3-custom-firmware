@@ -51,7 +51,11 @@ class LensWaitChainTests(unittest.TestCase):
     def setUpClass(cls):
         cls.stock=builder.STOCK_CPAPP.read_bytes();builder.verify_stock(cls.stock)
         cls.patched=builder.apply_patches(cls.stock,builder.PROFILE,acknowledge_experimental=True)
-        for lo,hi,digest in ((0x4FAA14,0x4FAA60,'91e8d8e58f13f34ffe8cf676a5e4759a5dc47ce64d9089ef0038f60e7ade5183'),
+        for lo,hi,digest in ((0xB1CD54,0xB1CDC2,'3f9619b1514c6c5af37b37b314c75f3e400865b39f2d69a45974ecc5a1fb0214'),
+                             (0xB1D3FC,0xB1D40E,'48f837d6de9e1ec8c75e1f64ae7b6693ee7496c6e9ab58c489065b52a23ff589'),
+                             (0xB1E8BE,0xB1E8FE,'fda789f87562d088a1ddfaff8f3d51d6bc2f3aa65ab60adf2b7bc1f327e52660'),
+                             (0xB1B254,0xB1B274,'4077971cb6a474d2e941576277c2e85c018d7b5399935b4914107c185dd3588e'),
+                             (0x4FAA14,0x4FAA60,'91e8d8e58f13f34ffe8cf676a5e4759a5dc47ce64d9089ef0038f60e7ade5183'),
                              (0xB19342,0xB1936C,'73ec210dc7f59bc68ea5ac5fda9e1a81def99c824a050fee112b1b78b02f9dfd'),
                              (0xB19392,0xB193BA,'be07e2653e8ac24ad54bae3dbffbbbe0b0a1ab617a0bc6a7785fa9562c9641b0'),
                              (0xB1A360,0xB1A3B0,'85d08a689a2137a988a6e3902863a59ea29fa7b01eb94c8dfb8f698dab7be3cc'),
@@ -358,6 +362,55 @@ class LensWaitChainTests(unittest.TestCase):
             self.assertEqual(vm.run(0xB1A43A),1)
         # Alternate mode can be entered without a real command being sent. This is
         # not evidence that communication completed or that the alternate policy is safe.
+
+    def test_activation_call_sites_have_different_category_state_gates(self):
+        # B1CD54 checks cached lens category/status before consulting flag D53.
+        # B1D3FC consults D53 directly. Neither field is named AF-C here.
+        for image in (self.stock,self.patched):
+            for category in (3,4,5):
+                for status in (1,4,5):
+                    for reported_mode in (0,1,2):
+                        for flag in (0,1):
+                            vm=CP(image)
+                            vm.lens(category=category,status=status)
+                            vm.run(0xB1B258,end=0xB1B274) # native cache producer, no fake getter
+                            self.assertEqual(struct.unpack('<II',vm.read(0x1AA51B8,8)),(category,status))
+                            vm.word(0x1AA51D8,reported_mode);vm.byte(0x1BD0D53,flag)
+                            vm.word(0x1AA5184,2)
+                            queued=[];stops=[]
+                            def queue(peer):
+                                p=peer.u.reg_read(a.UC_ARM_REG_R1)
+                                queued.append(struct.unpack('<5I',peer.read(p,20)));peer.ret(0)
+                            def stop_at(pc):
+                                def hook(peer):
+                                    stops.append(pc);peer.u.reg_write(a.UC_ARM_REG_PC,0x100001)
+                                return hook
+                            vm.boundaries={0x566464:queue,0xB0B262:lambda peer:peer.ret(0)}
+                            vm.boundaries.update({pc:stop_at(pc) for pc in (0xB1CD78,0xB1CD98,0xB1CDC0,0xB1CDC2)})
+                            vm.run(0xB1CD54)
+                            effective=0 if flag else reported_mode
+                            if category>=4 and status>=4:
+                                self.assertEqual(stops,[0xB1CD78 if effective==2 else 0xB1CD98])
+                                self.assertEqual(queued,[])
+                            else:
+                                self.assertEqual(stops,[0xB1CDC2 if flag else 0xB1CDC0])
+                                self.assertEqual(len(queued),flag)
+                            queued.clear()
+                            vm.run(0xB1D3FC,end=0xB1D40E)
+                            self.assertEqual(queued,[(0x7A6F35,0,0xB1A361,0,0)] if flag else [])
+        # Stops terminate at explicit branch boundaries; not a replay of whole
+        # capture tasks or downstream work after B1CD78/B1CD98.
+
+    def test_activation_flag_setter_masks_mode_getter(self):
+        for image in (self.stock,self.patched):
+            vm=CP(image)
+            for mode in (0,1,2):
+                for flag in (0,1,2):
+                    vm.run(0xB1E8BE,mode)
+                    vm.run(0xB1E8CA,flag)
+                    self.assertEqual(vm.run(0xB1E8D6),flag)
+                    self.assertEqual(vm.run(0xB1E8E2),0 if flag else mode)
+        # Nonzero masks effective mode; only exactly1 admits B1D404 activation.
 
     def test_disabled_gate_and_zero_period_controls(self):
         for image in (self.stock,self.patched):

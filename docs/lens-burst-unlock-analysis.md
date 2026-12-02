@@ -885,3 +885,42 @@ queue admission/delivery, `B19392` activation, `467EF4` branch/return and whethe
 
 Round-2 verification: **38/38 lens tests PASS** across the six serial suites;
 new per-span hashes pin the mode-selection instructions to official stock.
+
+## 13. Activation call-site gates and cached category provenance (round 3)
+
+The two direct `B19392` callers are not interchangeable. The native cache
+producer at `B1B258..B1B274` calls `B21C72` and `B21C4A` and stores their results
+at `1AA51B8/1AA51BC`. Under LIF configuration 1 these helpers call `B2748E`
+(lens category) and `B2740C` (LIF state). A bounded native replay now initializes
+these caches through the real getters, rather than inventing category meanings.
+
+At `B1CD54`:
+
+* When cached category >=4 AND cached state >=4, execution branches to B1CD78
+  or B1CD98 according to `B1E8E2()==2`; it does **not** call B19392 in that window.
+* Otherwise, flag `1BD0D53 == 1` reaches B1CD90/B19392; other values take a
+  different branch. B19392 itself still requires sequencer mode 2 to queue.
+
+At the independent `B1D3FC` site, `B1E8D6()==1` directly reaches B1D404/B19392
+without repeating those category/state checks. The conditions needed to reach
+B1D3FC in the containing task are still a separate obligation.
+
+`B1CCAA` has three inputs, written by original setters to `1AA51D8`, `1BD0D53`
+and `1BD0D54`. `B1E8D6` returns the second byte verbatim, but `B1E8E2` returns
+zero whenever that byte is nonzero, masking the first field. Tests cover 0/1/2:
+nonzero masks the getter, whereas only **exactly 1** activates B1D404. This means
+a zero effective mode is not proof the stored mode was zero, and this flag is
+not yet a proven AF-C enum.
+
+Upstream call sites `37721E/377AD8` feed B1CCAA from capture-calculation inputs,
+with category-5 and byte +10 branches; the first value can pass through `37E4C0`.
+The large calculator's second argument is retained at stack +8C and is the
+source of those byte fields. Its fully named AF/motor/aperture interpretation
+remains unproven, so the new tests deliberately use numeric state inputs.
+
+Verification adds two tests: 108 category/state/mode/flag executions across
+stock and patched images, each through two activation windows (216 window
+executions), plus setter/getter masking controls. Branch
+windows stop at explicit endpoints before unmodeled containing-task work.
+No device access, new patch or change to firmware payload is involved.
+Round-3 verification: all six lens suites pass, **40/40 tests** in total.
