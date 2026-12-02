@@ -280,7 +280,7 @@ With table floor **66 ms**, both stock and experiment remain at least **66 ms**.
 This counterexample is asserted, not hidden. Intervals are internal integer
 milliseconds, not measured frame rates or proof of focus tracking.
 
-### Cadence-table provenance found, contents still unresolved
+### Cadence-table provenance: second BK4 region recovered (round-1 correction)
 
 The pointer tables select RAM at `1B77CBC..1B77CF6`. These are inside the
 `1B77C2A` 256-byte parameter block. The descriptor at `13C053C`, ID table element
@@ -289,12 +289,42 @@ The pointer tables select RAM at `1B77CBC..1B77CF6`. These are inside the
 path; the individual path includes `50AD22 -> 566C70 -> C83C08`. These paths are
 parameter-storage reads, not proof of their current camera contents.
 
-All twelve official regional BK4 blobs under the update's `0110_backup` have
-**group 3 count = 0**, so that record cannot be recovered from those blobs by
-the established BK4 parser. Their absence there is not proof that the record is
-absent in a complete factory/NVRAM image. Tests use explicitly synthetic table
-values and do not invent an archived 66-ms record. The local
-[parameter-source audit](<../output/a9m3-lens-unlock-research/parameter-source-audit.json>) records identities.
+**Correction to checkpoint `7d52b51`: first-region absence was incorrectly
+extended to the whole archive.** Each of the twelve files contains two BK4
+regions. The first region has group 3 count zero; the second has count 2562 and
+contains `0x300AF`. The original absence test remains useful only for the first
+region; it does not prove a missing record in the file.
+
+Stock startup `5B3D68` binds the first region using `5B4060`, validates/locates
+an additional region using `C845F2/C84682`, then binds it with `5B40D8`.
+The second offset is `align_up(header[0x18] + header[0x1C], 4096) = 0xF2000`.
+`C84682` also adds the recorded leading base (`0x04000000` in these archives).
+`5B40D8` publishes second-region roots at `1B2E9E4/E8/EC`, distinct from the
+first-region roots at `1B2E9D8/DC/E0`.
+
+The second-region reader `C83C48` uses `C84428` lookup, `C8454C` length,
+`C844BC` data pointer, and native `6750C0` memcpy. The new
+[archived cadence suite](<../tests/test_lens_archived_cadence.py>) executes those
+instructions; only semaphore acquire/release are stubbed. All twelve regional
+records have 256 bytes and SHA-256
+`1af82f60b217e2756413ac44c9a5f0b2c90c2754d1199e878f4acf998508b112`.
+Both columns of the first row give **Hi+ 8, Hi 33, Mid 66, Lo 200 ms**. Higher
+auxiliary rows in this archived record are zero; do not generalize them to
+runtime valid mode combinations.
+
+The suite places the native reader output at `1B77C2A`, then executes the
+original cadence function with those unmodified bytes: 512 runs across stock
+and experimental CP, both columns, all four selectors, zero/nonzero requested
+rates, Boost and the ID-floor flag. Nonzero requested FPS replaces the fallback;
+the archived first-row Hi+ floor is 8 ms. **This 66-ms value is a Mid default,
+not evidence of a third-party-only 15-fps clamp.**
+
+The normal bulk-read path uses first-region `C83B4E`, whereas these defaults are
+available through the distinct second-region reader. Copy/merge/default-restore
+into the active first region, current camera NVRAM values and runtime table-row
+selection are not yet established. Reading the second region does not close
+those initialization and reachability obligations. The earlier local parameter
+source audit is a historical first-region-only observation, not whole-file coverage.
 
 ## 5. AP: verified local mappings, no AP patch justified
 
@@ -355,6 +385,7 @@ From the repository directory:
 
 ```powershell
 & '..\a9m3-looks-port\.venv\Scripts\python.exe' tests/test_a9m3_lens_unlock.py
+& '..\a9m3-looks-port\.venv\Scripts\python.exe' tests/test_lens_archived_cadence.py
 & '..\a9m3-looks-port\.venv\Scripts\python.exe' test_burst_cadence_candidate.py
 & '..\a9m3-looks-port\.venv\Scripts\python.exe' build_a9m3_lens_unlock.py `
   --profile experimental-id-cadence-only --acknowledge-experimental `
@@ -388,6 +419,10 @@ interrupt timing, UART, autofocus convergence, and real lens behavior are absent
 ### Recorded checkpoint results (2026-12-02)
 
 * Lens research suite: **16/16 unittest tests passed**.
+* Round-1 archived cadence suite: **3/3 tests passed**: all twelve native
+  second-region reads, 512 archived-table cadence runs, missing-item no-write
+  control and undersized-buffer stop before the native error-formatting boundary.
+  This corrects the earlier whole-archive absence conclusion.
 * Historical cadence restoration: **1/1 test passed** (56 paired cases).
 * Existing custom-sound script's normal entry point: **PASS**, using its existing
   AP/menu artifacts without rebuilding or modifying them.
@@ -414,8 +449,9 @@ are retained only as offline experimental outputs, not committed binaries.
 
 ## 8. Open obligations — required before an actual unlock claim
 
-1. Recover verified source for parameter `0x300AF` or prove native defaults and
-   initialization through another official artifact; trace all row selection.
+1. The archived second-region `0x300AF` defaults are now recovered and replayed.
+   Still trace their copy/merge into the active first region, actual startup
+   initialization and every cadence-table row-selection path.
 2. Trace the surviving ID filters' declared-capability effects into the actual
    66-ms path, if any. Preserve unsupported-command and synchronization checks.
 3. Join focus-mode enums and UI Hi+/Hi/Mid/Lo/Speed Boost/Pre-Capture to the exact

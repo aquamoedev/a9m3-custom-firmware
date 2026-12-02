@@ -43,7 +43,7 @@ class LensUnlockTests(unittest.TestCase):
                         (0x121E87B,b'customFps_Elec_Mid'),(0x121E8BA,b'customFps_Elec_Lo')):
             self.assertIn(name,self.stock[va-builder.CP_LOAD_BASE:].split(b'\x00',1)[0])
 
-    def test_cadence_parameter_descriptor_and_archived_absence(self):
+    def test_cadence_parameter_descriptor_and_first_region_absence(self):
         def word(va):return struct.unpack_from('<I',self.stock,va-builder.CP_LOAD_BASE)[0]
         self.assertEqual(word(0x13C053C),0x1B77C2A)
         self.assertEqual(word(0x13C0584),0x300AF)
@@ -57,7 +57,8 @@ class LensUnlockTests(unittest.TestCase):
             self.assertEqual(blob[12:15],b'BK4')
             self.assertGreater(struct.unpack_from('<I',blob,16)[0],3)
             self.assertEqual(struct.unpack_from('<H',blob,256+6*3)[0],0,path.name)
-        # Do not synthesize missing record contents or call archived blobs complete factory data.
+        # First region only! The second region DOES contain this record; see
+        # test_lens_archived_cadence.py for native second-region reader verification.
 
     def test_exact_delta_and_stock_defaults(self):
         self.assertEqual(builder.apply_patches(self.stock), self.stock)
