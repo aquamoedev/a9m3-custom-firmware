@@ -1,286 +1,168 @@
 #!/usr/bin/env python3
-"""Build patched A9M3 (4.00) nflasha8 (CP cpapp-b.bin) to unlock third-party
-E-mount AF-C continuous shooting speed (>15 fps) and AF drive frequency.
+"""Offline ILCE-9M3 4.00 CP research builder. No device or partition access.
 
-V2 unlocks both:
-  A) Sony's third-party LensID gate (0xC000..0xFFFE -> 0xb2fdd4 / 0xb2fe16 /
-     0xb2887c), which previously stripped cmd 0x07/0x08/0x3d capability bits,
-     blocked customFps_af_ok (0xb2fc7c), blocked LENS_DRIVE_FREQUENCY_A
-     (0x45382e), and stripped AF packets.
-  B) Body-side high-speed AF-C capability checks in 0xb2xxxx & 0x4505c4 for
-     third-party lenses that do not advertise Sony's proprietary cmd 0x3d /
-     cmd 0x08 capability bits in their own MCU ROM (while still respecting
-     cmd 0x5b/0x5a lens-command support checks so unsupported UART opcodes
-     are never transmitted to the lens).
+This is NOT a proven 15-fps unlock. The optional one-byte experiment removes
+only the ID-dependent contribution to the native 33-ms cadence floor. The
+separate table floor (including 66 ms) remains. Default output is stock.
+See docs/lens-burst-unlock-analysis.md before using experimental artifacts.
 """
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
-import struct
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-LIVE_NFLASH8 = HERE / "output" / "live-backup" / "nflasha8_live.bin"
-EXPECTED_NFLASH8_SHA256 = "3ca245920c003321b41e3615e8e48e75c2456a48ddc62d33999a332232c1b00a"
-
-OUT_DIR = HERE / "output" / "a9m3-lens-unlock"
-OUT_CPAPP = OUT_DIR / "cpapp-b.bin"
-OUT_MANIFEST = OUT_DIR / "build-manifest.json"
-OUT_IMG = HERE / "output" / "fastboot-flash" / "nflasha8_lens_unlock.bin"
-
-CP_LOAD_BASE = 0x00108000
-CP_PART_OFF = 0x238000
+STOCK_CPAPP = HERE.parent / "unpacked/a9m3_fw/firmware.tar_unpacked/0700_part_image/dev/nflasha8_unpacked/cpapp-b.bin"
+STOCK_AP = HERE.parent / "unpacked/a9m3_fw/firmware.tar_unpacked/0700_part_image/dev/nflasha15_unpacked/lib/appFw.so"
+EXPECTED_CP_SHA256 = "5da0e9124aa927f2b2fc7b47fb362522cd617fd647a4ccd45e34a5784ac675fe"
+EXPECTED_AP_SHA256 = "81a40044a4a2f5ec498a3666d0ba4c1a9256d9ec9fa4cceb08227e42ea6d211d"
+CP_LOAD_BASE = 0x108000
 CP_SIZE = 20_872_312
-CP_FIRST_CLUS = 140
-CP_CLUS_BYTES = 16384
-
-PATCHES = [
-    # --- A. Disable 3rd-party LensID detection (0xC000..0xFFFE) ---
-    {
-        "name": "init_third_party_lens_id_return_0",
-        "va": 0x00B2FDE0,
-        "expected": bytes.fromhex("4af24062"),  # movw r2, #0xa640
-        "patched":  bytes.fromhex("704700bf"),  # bx lr; nop
-    },
-    {
-        "name": "is_third_party_lens_id_return_0",
-        "va": 0x00B2FE16,
-        "expected": bytes.fromhex("41f22830"),  # movw r0, #0x1328
-        "patched":  bytes.fromhex("00207047"),  # movs r0, #0; bx lr
-    },
-    {
-        "name": "lens_cap_0xb2887c_allow_c000_plus",
-        "va": 0x00B288BA,
-        "expected": bytes.fromhex("38bf"),      # it lo
-        "patched":  bytes.fromhex("00bf"),      # nop (always movs r5, #1)
-    },
-
-    # --- B. Unlock body-side AF-C high-speed & drive-freq capability gates ---
-    {
-        "name": "lens_cap_0xb28810_return_1_when_attached",
-        "va": 0x00B28820,
-        "expected": bytes.fromhex("3d20"),      # movs r0, #0x3d
-        "patched":  bytes.fromhex("2ae0"),      # b #0xb28878 (movs r0, #1; pop)
-    },
-    {
-        "name": "lens_cap_0xb2e8e8_set_2",
-        "va": 0x00B2E8F4,
-        "expected": bytes.fromhex("48bf"),      # it mi
-        "patched":  bytes.fromhex("00bf"),      # nop (always movs r0, #2)
-    },
-    {
-        "name": "dsp_sync_0xb289f0_force_hs_path",
-        "va": 0x00B28A7E,
-        "expected": bytes.fromhex("43d4"),      # bmi #0xb28b08
-        "patched":  bytes.fromhex("43e0"),      # b #0xb28b08
-    },
-    {
-        "name": "dsp_sync_0xb28b1c_skip_0x52_check",
-        "va": 0x00B28B1C,
-        "expected": bytes.fromhex("16d1"),      # bne #0xb28b4c
-        "patched":  bytes.fromhex("00bf"),      # nop
-    },
-    {
-        "name": "dsp_sync_0xb28b3e_force_bit3",
-        "va": 0x00B28B3E,
-        "expected": bytes.fromhex("18bf082118bf201d"),  # it ne; movne r1,#8; it ne; addne r0,r4,#4
-        "patched":  bytes.fromhex("00bf082100bf201d"),  # nop; movs r1,#8; nop; adds r0,r4,#4
-    },
-    {
-        "name": "dsp_sync_0xb28b8a_force_byte3_bit2",
-        "va": 0x00B28B8A,
-        "expected": bytes.fromhex("0ed1"),      # bne #0xb28baa
-        "patched":  bytes.fromhex("0ee0"),      # b #0xb28baa
-    },
-    {
-        "name": "dsp_sync_0xb28bf0_force_byte3_bit3",
-        "va": 0x00B28BF0,
-        "expected": bytes.fromhex("21d5"),      # bpl #0xb28c36
-        "patched":  bytes.fromhex("00bf"),      # nop
-    },
-    {
-        "name": "dsp_sync_0xb28c38_force_byte3_bit4",
-        "va": 0x00B28C38,
-        "expected": bytes.fromhex("13d5"),      # bpl #0xb28c62
-        "patched":  bytes.fromhex("00bf"),      # nop
-    },
-    {
-        "name": "dsp_sync_0xb28c64_force_byte4_bit0",
-        "va": 0x00B28C64,
-        "expected": bytes.fromhex("03d5"),      # bpl #0xb28c6e
-        "patched":  bytes.fromhex("00bf"),      # nop
-    },
-    {
-        "name": "dsp_sync_0xb28c7c_force_byte3_bit5",
-        "va": 0x00B28C7C,
-        "expected": bytes.fromhex("48bf"),      # it mi
-        "patched":  bytes.fromhex("00bf"),      # nop
-    },
-    {
-        "name": "dsp_sync_0xb28ca8_force_byte3_bit6",
-        "va": 0x00B28CA8,
-        "expected": bytes.fromhex("02dc"),      # bgt #0xb28cb0
-        "patched":  bytes.fromhex("00bf"),      # nop
-    },
-    {
-        "name": "dsp_sync_0xb28cda_force_byte9_bit7",
-        "va": 0x00B28CDA,
-        "expected": bytes.fromhex("05d5"),      # bpl #0xb28ce8
-        "patched":  bytes.fromhex("00bf"),      # nop
-    },
-    {
-        "name": "dsp_sync_0xb28d2c_force_bytea_bit1",
-        "va": 0x00B28D2C,
-        "expected": bytes.fromhex("0dd0"),      # beq #0xb28d4a
-        "patched":  bytes.fromhex("00bf"),      # nop
-    },
-    {
-        "name": "dsp_sync_0xb28d4c_force_bytea_bit2",
-        "va": 0x00B28D4C,
-        "expected": bytes.fromhex("03d5"),      # bpl #0xb28d56
-        "patched":  bytes.fromhex("00bf"),      # nop
-    },
-    {
-        "name": "lens_cap_0xb28974_return_1",
-        "va": 0x00B28982,
-        "expected": bytes.fromhex("c0f3c010"),  # ubfx r0, r0, #7, #1
-        "patched":  bytes.fromhex("01207047"),  # movs r0, #1; bx lr
-    },
-    {
-        "name": "lens_cap_0xb2f074_return_1_when_afc",
-        "va": 0x00B2F0BA,
-        "expected": bytes.fromhex("03db"),      # blt #0xb2f0c4
-        "patched":  bytes.fromhex("03e0"),      # b #0xb2f0c4
-    },
-    {
-        "name": "lens_cap_0xb2f0cc_return_3",
-        "va": 0x00B2F0E8,
-        "expected": bytes.fromhex("c0f3c100"),  # ubfx r0, r0, #3, #2
-        "patched":  bytes.fromhex("032080bd"),  # movs r0, #3; pop {r7, pc}
-    },
-    {
-        "name": "lens_drive_freq_0x4505c4_no_clamp",
-        "va": 0x0045060E,
-        "expected": bytes.fromhex("b8bf1946"),  # it lt; movlt r1, r3
-        "patched":  bytes.fromhex("00bf00bf"),  # nop; nop
-    },
-    {
-        "name": "lens_cap_0xb28922_return_1",
-        "va": 0x00B2892E,
-        "expected": bytes.fromhex("90f86b01"),  # ldrb.w r0, [r0, #0x16b]
-        "patched":  bytes.fromhex("01207047"),  # movs r0, #1; bx lr
-    },
-    {
-        "name": "lens_cap_0xb2e120_skip_0x51_bit4",
-        "va": 0x00B2E13C,
-        "expected": bytes.fromhex("c80604d5"),  # lsls r0, r1, #0x1b; bpl #0xb2e14a
-        "patched":  bytes.fromhex("00bf00bf"),  # nop; nop
-    },
-    {
-        "name": "lens_cap_0xb2e1b0_skip_0x51_bit4",
-        "va": 0x00B2E1DC,
-        "expected": bytes.fromhex("c80605d4"),  # lsls r0, r1, #0x1b; bmi #0xb2e1ec
-        "patched":  bytes.fromhex("00bf05e0"),  # nop; b #0xb2e1ec
-    },
-]
+OSPI_CP_OFFSET = 0x200000
+OSPI_SIZE = 64 * 1024 * 1024
+SECTOR_SIZE = 4096
+OUT_DIR = HERE / "output/a9m3-lens-unlock-offline"
+PROFILE = "experimental-id-cadence-only"
+PATCHES = ({
+    "name": "remove_id_contribution_to_33ms_floor_only",
+    "va": 0xB2FC9C,
+    "expected": bytes.fromhex("0ed1"),  # bne 0xb2fcbc
+    "patched": bytes.fromhex("0ee0"),   # b   0xb2fcbc
+},)
 
 
 def sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def verify_fat12_cpapp(img: bytes) -> None:
-    if len(img) != 64 * 1024 * 1024:
-        raise ValueError(f"Unexpected nflasha8 size: {len(img)}")
-    bps, spc, rsc, nfats, rde, _, _, fat_sz = struct.unpack_from("<HBHBHHBH", img, 11)
-    if (bps, spc, rsc, nfats, rde, fat_sz) != (512, 32, 32, 2, 512, 32):
-        raise ValueError(f"Unexpected FAT12 geometry: {(bps, spc, rsc, nfats, rde, fat_sz)}")
-    root_off = (rsc + nfats * fat_sz) * bps
-    data_off = root_off + rde * 32
-    found = None
-    for off in range(root_off, root_off + rde * 32, 32):
-        ent = img[off:off + 32]
-        if ent[0] in (0x00, 0xE5) or ent[11] == 0x0F:
-            continue
-        if ent[:11] == b"CPAPP-B BIN":
-            clus = struct.unpack_from("<H", ent, 26)[0]
-            size = struct.unpack_from("<I", ent, 28)[0]
-            found = (clus, size)
-            break
-    if found != (CP_FIRST_CLUS, CP_SIZE):
-        raise ValueError(f"Unexpected CPAPP-B.BIN entry: {found}")
-    expected_off = data_off + (CP_FIRST_CLUS - 2) * CP_CLUS_BYTES
-    if expected_off != CP_PART_OFF:
-        raise ValueError(f"Unexpected CPAPP-B.BIN data offset: {hex(expected_off)}")
-
-    fat_off = rsc * bps
-    def get_fat12(c: int) -> int:
-        w = struct.unpack_from("<H", img, fat_off + (c * 3) // 2)[0]
-        return (w >> 4) if (c & 1) else (w & 0xFFF)
-
-    chain = []
-    c = CP_FIRST_CLUS
-    while c < 0xFF8:
-        chain.append(c)
-        c = get_fat12(c)
-    expected_clusters = (CP_SIZE + CP_CLUS_BYTES - 1) // CP_CLUS_BYTES
-    if chain != list(range(CP_FIRST_CLUS, CP_FIRST_CLUS + expected_clusters)):
-        raise ValueError(f"CPAPP-B.BIN FAT12 chain is not contiguous: len={len(chain)}")
+def verify_stock(data: bytes) -> None:
+    if len(data) != CP_SIZE or sha256(data) != EXPECTED_CP_SHA256:
+        raise ValueError("Requires exact official ILCE-9M3 4.00 cpapp-b.bin; live/modified inputs are refused")
 
 
-def build() -> dict:
-    if not LIVE_NFLASH8.is_file():
-        raise FileNotFoundError(f"Missing live backup: {LIVE_NFLASH8}")
-    live = LIVE_NFLASH8.read_bytes()
-    live_sha = sha256(live)
-    if live_sha != EXPECTED_NFLASH8_SHA256:
-        raise ValueError(f"nflasha8_live.bin SHA mismatch: {live_sha} != {EXPECTED_NFLASH8_SHA256}")
+def bswap16(data: bytes) -> bytes:
+    if len(data) % 2:
+        raise ValueError("bswap16 requires even byte length")
+    out = bytearray(len(data))
+    out[0::2], out[1::2] = data[1::2], data[0::2]
+    return bytes(out)
 
-    verify_fat12_cpapp(live)
 
-    cp = bytearray(live[CP_PART_OFF : CP_PART_OFF + CP_SIZE])
-    applied = []
+def apply_patches(stock: bytes, profile: str = "stock", *, acknowledge_experimental: bool = False) -> bytes:
+    verify_stock(stock)
+    if profile not in ("stock", PROFILE):
+        raise ValueError(f"Unknown profile: {profile}")
+    if profile == "stock":
+        return stock
+    if not acknowledge_experimental:
+        raise ValueError("Experimental profile requires explicit acknowledgement; not hardware-ready or a proven 15-fps unlock")
+    result = bytearray(stock)
+    occupied = set()
     for p in PATCHES:
-        file_off = p["va"] - CP_LOAD_BASE
-        n = len(p["expected"])
-        cur = bytes(cp[file_off : file_off + n])
-        if cur != p["expected"]:
-            raise ValueError(
-                f"Patch {p['name']} @ {hex(p['va'])} mismatch: got {cur.hex()}, expected {p['expected'].hex()}"
-            )
-        cp[file_off : file_off + n] = p["patched"]
-        applied.append({
-            "name": p["name"],
-            "va": hex(p["va"]),
-            "cpapp_offset": hex(file_off),
-            "nflasha8_offset": hex(CP_PART_OFF + file_off),
-            "before": p["expected"].hex(),
-            "after": p["patched"].hex(),
-        })
+        off = p["va"] - CP_LOAD_BASE
+        old, new = p["expected"], p["patched"]
+        if not old or len(old) != len(new) or off < 0 or off + len(old) > len(stock):
+            raise ValueError("Invalid in-place patch bounds/length")
+        locations = set(range(off, off + len(old)))
+        if locations & occupied:
+            raise ValueError("Overlapping patches")
+        occupied.update(locations)
+        if stock[off:off + len(old)] != old:
+            raise ValueError(f"Stock bytes mismatch at {p['va']:#x}")
+        result[off:off + len(old)] = new
+    return bytes(result)
 
-    img_out = bytearray(live)
-    img_out[CP_PART_OFF : CP_PART_OFF + CP_SIZE] = cp
 
-    OUT_DIR.mkdir(parents=True, exist_ok=True)
-    OUT_IMG.parent.mkdir(parents=True, exist_ok=True)
-    OUT_CPAPP.write_bytes(bytes(cp))
-    OUT_IMG.write_bytes(bytes(img_out))
-
-    manifest = {
-        "target": "ILCE-9M3 4.00 CP (cpapp-b.bin / nflasha8) V2",
-        "source_nflasha8": str(LIVE_NFLASH8),
-        "source_nflasha8_sha256": live_sha,
-        "output_cpapp": str(OUT_CPAPP),
-        "output_cpapp_sha256": sha256(bytes(cp)),
-        "output_nflasha8": str(OUT_IMG),
-        "output_nflasha8_sha256": sha256(bytes(img_out)),
-        "patches": applied,
+def describe_delta(stock: bytes, patched: bytes) -> dict:
+    if len(stock) != len(patched):
+        raise ValueError("In-place images must have equal lengths")
+    # Compare sectors first: avoids per-byte Python work on 20 MiB unchanged data.
+    offsets = []
+    for off in range(0, len(stock), SECTOR_SIZE):
+        before, after = stock[off:off + SECTOR_SIZE], patched[off:off + SECTOR_SIZE]
+        if before != after:
+            offsets.extend(off + i for i, (a, b) in enumerate(zip(before, after)) if a != b)
+    raw_offsets = [OSPI_CP_OFFSET + (off ^ 1) for off in offsets]
+    sectors = sorted({off // SECTOR_SIZE for off in raw_offsets})
+    return {
+        "changed_byte_count": len(offsets),
+        "cp_offsets": [hex(x) for x in offsets],
+        "cp_vas": [hex(CP_LOAD_BASE + x) for x in offsets],
+        "ospi_raw_offsets": [hex(x) for x in raw_offsets],
+        "dirty_4k_sector_count": len(sectors),
+        "ospi_sector_indices": sectors,
+        "ospi_sector_offsets": [hex(x * SECTOR_SIZE) for x in sectors],
     }
-    OUT_MANIFEST.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+
+
+def build(source: Path = STOCK_CPAPP, output_dir: Path = OUT_DIR, *, profile: str = "stock",
+          acknowledge_experimental: bool = False) -> dict:
+    """Emit logical CP + swapped CP payload, NEVER a 64-MiB NOR or eMMC image.
+
+    Directory must not exist, preventing accidental overwrite of unrelated or
+    protected artifacts. No camera, keys, live backups or networking is used.
+    """
+    source = Path(source).resolve()
+    private_root = (HERE / "ssh-channel").resolve()
+    if source == private_root or private_root in source.parents:
+        raise ValueError("Private key/channel directory is never a firmware input")
+    if not source.is_file() or source.stat().st_size != CP_SIZE:
+        raise ValueError("Source must be a regular file of the exact official CP size")
+    stock = source.read_bytes()
+    patched = apply_patches(stock, profile, acknowledge_experimental=acknowledge_experimental)
+    output_dir = Path(output_dir).resolve()
+    protected = [HERE / p for p in ("tmp", "ssh-channel", "output/live-backup",
+                 "output/pre-clut-backup", "output/photo-look-experimental")]
+    if any(output_dir == p.resolve() or p.resolve() in output_dir.parents for p in protected):
+        raise ValueError("Protected output directory")
+    if output_dir.exists():
+        raise FileExistsError(f"Refusing existing output directory: {output_dir}")
+    raw_payload = bswap16(patched)
+    if OSPI_CP_OFFSET + len(raw_payload) > OSPI_SIZE:
+        raise ValueError("CP payload exceeds declared NOR bounds")
+    delta = describe_delta(stock, patched)
+    manifest = {
+        "target": "ILCE-9M3 4.00", "profile": profile,
+        "status": "offline experiment only; 15-fps unlock and hardware safety NOT established",
+        "hardware_ready": False, "ap_patch_required": "not established; no AP modifications emitted",
+        "source_cpapp_sha256": sha256(stock), "source_cpapp_size": len(stock),
+        "output_cpapp": "cpapp-b.bin", "output_cpapp_sha256": sha256(patched),
+        "output_ospi_payload": "cpapp-b.ospi-bswap16.bin",
+        "output_ospi_payload_sha256": sha256(raw_payload),
+        "stock_ospi_payload_sha256": sha256(bswap16(stock)),
+        "ospi": {"cp_raw_offset": hex(OSPI_CP_OFFSET), "capacity": OSPI_SIZE,
+                 "byte_order": "bswap16", "sector_size": SECTOR_SIZE,
+                 "authority": "user-supplied hardware context, not measured by this offline build",
+                 "payload_only": True, "preserve_all_other_nor_bytes": True,
+                 "sector_count_basis": "delta against official stock CP, NOT current physical NOR"},
+        "patches": [{**p, "va": hex(p["va"]), "expected": p["expected"].hex(),
+                     "patched": p["patched"].hex()} for p in PATCHES] if profile != "stock" else [],
+        "delta": delta,
+        "preserved": ["lens ID classifier", "lens information packet filtering", "declared capability fields",
+                      "command support", "IS shift cycle clamp", "AF/motor/aperture routines",
+                      "cadence table floor", "other 33-ms floor flag", "MMU and boot code", "AP"],
+        "limitations": ["No measured third-party lens metadata", "No full AF-C/hardware timing simulation",
+                        "No proven 66-ms vendor-only patch", "No flash instructions or device operations"],
+    }
+    output_dir.mkdir(parents=True, exist_ok=False)
+    (output_dir / "cpapp-b.bin").write_bytes(patched)
+    (output_dir / "cpapp-b.ospi-bswap16.bin").write_bytes(raw_payload)
+    (output_dir / "build-manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     return manifest
 
 
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--source", type=Path, default=STOCK_CPAPP)
+    parser.add_argument("--output", type=Path, default=OUT_DIR)
+    parser.add_argument("--profile", choices=("stock", PROFILE), default="stock")
+    parser.add_argument("--acknowledge-experimental", action="store_true")
+    args = parser.parse_args()
+    print(json.dumps(build(args.source, args.output, profile=args.profile,
+                           acknowledge_experimental=args.acknowledge_experimental), indent=2))
+
+
 if __name__ == "__main__":
-    m = build()
-    print(json.dumps(m, indent=2))
+    main()
