@@ -1,0 +1,947 @@
+{
+  "schema_version": 1,
+  "stock_sha256": "81a40044a4a2f5ec498a3666d0ba4c1a9256d9ec9fa4cceb08227e42ea6d211d",
+  "custom_sha256": "0fe68e79d305cc7b29562a728eb6fbea6d35cff40a894a9f956e48caf46d83e7",
+  "fields": [
+    {
+      "name": "current_lens_id",
+      "property_id": 8223,
+      "getter_va": 42433236,
+      "ram_va": 130087840,
+      "size": 4,
+      "registration_va": 84356208,
+      "proof_ranges": [
+        [
+          42433236,
+          20
+        ],
+        [
+          45473808,
+          104
+        ],
+        [
+          84356208,
+          24
+        ],
+        [
+          76054723,
+          16
+        ]
+      ],
+      "enums": {}
+    },
+    {
+      "name": "current_lens_name",
+      "property_id": 9211,
+      "getter_va": 42458412,
+      "ram_va": 130329880,
+      "size": 65,
+      "registration_va": 84379920,
+      "proof_ranges": [
+        [
+          42458412,
+          20
+        ],
+        [
+          47317056,
+          48
+        ],
+        [
+          84379920,
+          24
+        ],
+        [
+          76079912,
+          18
+        ]
+      ],
+      "enums": {}
+    },
+    {
+      "name": "lens_version",
+      "property_id": 4568,
+      "getter_va": 42352308,
+      "ram_va": 129667728,
+      "size": 4,
+      "registration_va": 84268488,
+      "proof_ranges": [
+        [
+          42352308,
+          20
+        ],
+        [
+          45092860,
+          104
+        ],
+        [
+          84268488,
+          24
+        ],
+        [
+          72710086,
+          13
+        ]
+      ],
+      "enums": {}
+    },
+    {
+      "name": "setting_focus_mode_menu_dial",
+      "property_id": 1595,
+      "getter_va": 42283852,
+      "ram_va": 129574272,
+      "size": 4,
+      "registration_va": 84197136,
+      "proof_ranges": [
+        [
+          42283852,
+          20
+        ],
+        [
+          45805656,
+          60
+        ],
+        [
+          84197136,
+          24
+        ],
+        [
+          72640488,
+          29
+        ],
+        [
+          94487720,
+          40
+        ],
+        [
+          83892552,
+          112
+        ],
+        [
+          74739098,
+          26
+        ],
+        [
+          74739208,
+          26
+        ],
+        [
+          73935760,
+          26
+        ],
+        [
+          74739537,
+          24
+        ],
+        [
+          74739428,
+          25
+        ],
+        [
+          73929123,
+          33
+        ],
+        [
+          73933937,
+          24
+        ]
+      ],
+      "enums": {
+        "0": "FOCUS_MODE_MENU_DIAL_AF_S",
+        "1": "FOCUS_MODE_MENU_DIAL_AF_A",
+        "2": "FOCUS_MODE_MENU_DIAL_AF_C",
+        "3": "FOCUS_MODE_MENU_DIAL_PF",
+        "4": "FOCUS_MODE_MENU_DIAL_DMF",
+        "5": "FOCUS_MODE_MENU_DIAL_SEMI_MANUAL",
+        "6": "FOCUS_MODE_MENU_DIAL_MF"
+      }
+    },
+    {
+      "name": "setting_menu_drive_mode",
+      "property_id": 1429,
+      "getter_va": 42277212,
+      "ram_va": 129568024,
+      "size": 4,
+      "registration_va": 84193152,
+      "proof_ranges": [
+        [
+          42277212,
+          20
+        ],
+        [
+          45790688,
+          60
+        ],
+        [
+          84193152,
+          24
+        ],
+        [
+          72710397,
+          24
+        ],
+        [
+          94481080,
+          40
+        ],
+        [
+          83826536,
+          272
+        ],
+        [
+          74760719,
+          28
+        ],
+        [
+          73936447,
+          25
+        ],
+        [
+          75010764,
+          33
+        ],
+        [
+          73599563,
+          29
+        ],
+        [
+          75010867,
+          33
+        ],
+        [
+          74434056,
+          22
+        ],
+        [
+          75011051,
+          25
+        ],
+        [
+          74434239,
+          27
+        ],
+        [
+          73906236,
+          24
+        ],
+        [
+          73905906,
+          26
+        ],
+        [
+          73906566,
+          25
+        ],
+        [
+          73906913,
+          33
+        ],
+        [
+          73907256,
+          27
+        ],
+        [
+          73599734,
+          35
+        ],
+        [
+          73599797,
+          22
+        ],
+        [
+          73599847,
+          26
+        ],
+        [
+          73599901,
+          23
+        ]
+      ],
+      "enums": {
+        "0": "DRIVE_MODE_1_IMAGE_SHOOTING",
+        "1": "DRIVE_MODE_CONT_SHOOTING",
+        "2": "DRIVE_MODE_CONT_SHOOTING_LIMITED",
+        "3": "DRIVE_MODE_SPD_PRIORITY_CONT",
+        "4": "DRIVE_MODE_SINGLE_BURST_SHOOTING",
+        "5": "DRIVE_MODE_SELF_TIMER",
+        "6": "DRIVE_MODE_SELF_PORTRAIT",
+        "7": "DRIVE_MODE_CONT_SELF_TIMER",
+        "8": "DRIVE_MODE_CONT_BRACKET",
+        "9": "DRIVE_MODE_BRACKET_SINGLE",
+        "10": "DRIVE_MODE_FOCUS_BRACKET",
+        "11": "DRIVE_MODE_WHITE_BALANCE_BRACKET",
+        "12": "DRIVE_MODE_DRO_ADV_BRACKET",
+        "13": "DRIVE_MODE_LOW_PASS_FILTER_BRACKET",
+        "14": "DRIVE_MODE_REMOTE_CDR",
+        "15": "DRIVE_MODE_BURST_SHOOTING",
+        "16": "DRIVE_MODE_MOTION_SHOT"
+      }
+    },
+    {
+      "name": "setting_time_shift",
+      "property_id": 1435,
+      "getter_va": 42277452,
+      "ram_va": 129568272,
+      "size": 4,
+      "registration_va": 84193296,
+      "proof_ranges": [
+        [
+          42277452,
+          20
+        ],
+        [
+          44770856,
+          116
+        ],
+        [
+          84193296,
+          24
+        ],
+        [
+          72709531,
+          19
+        ],
+        [
+          94481320,
+          40
+        ],
+        [
+          83775704,
+          32
+        ],
+        [
+          74755940,
+          14
+        ],
+        [
+          74755977,
+          15
+        ]
+      ],
+      "enums": {
+        "0": "TIME_SHIFT_ON",
+        "1": "TIME_SHIFT_OFF"
+      }
+    },
+    {
+      "name": "spot_boost_shooting_mode",
+      "property_id": 8787,
+      "getter_va": 42445948,
+      "ram_va": 130118960,
+      "size": 4,
+      "registration_va": 84369744,
+      "proof_ranges": [
+        [
+          42445948,
+          20
+        ],
+        [
+          46369068,
+          64
+        ],
+        [
+          84369744,
+          24
+        ],
+        [
+          72709502,
+          25
+        ],
+        [
+          94564200,
+          40
+        ],
+        [
+          83837384,
+          32
+        ],
+        [
+          74755794,
+          29
+        ],
+        [
+          74755852,
+          28
+        ]
+      ],
+      "enums": {
+        "0": "SPOT_BOOST_SHOOTING_MODE_OFF",
+        "1": "SPOT_BOOST_SHOOTING_MODE_ON"
+      }
+    },
+    {
+      "name": "timeshift_prohibited_status",
+      "property_id": 8791,
+      "getter_va": 42446108,
+      "ram_va": 130119088,
+      "size": 4,
+      "registration_va": 84369840,
+      "proof_ranges": [
+        [
+          42446108,
+          20
+        ],
+        [
+          45534864,
+          108
+        ],
+        [
+          84369840,
+          24
+        ],
+        [
+          72709612,
+          28
+        ],
+        [
+          94564360,
+          40
+        ],
+        [
+          83886712,
+          32
+        ],
+        [
+          74756447,
+          43
+        ],
+        [
+          74756522,
+          39
+        ]
+      ],
+      "enums": {
+        "0": "TIMESHIFT_PROHIBITED_STATUS_NOT_PROHIBITED",
+        "1": "TIMESHIFT_PROHIBITED_STATUS_PROHIBITED"
+      }
+    },
+    {
+      "name": "lens_information_pro_lens_type",
+      "property_id": 8966,
+      "getter_va": 42450340,
+      "ram_va": 130139624,
+      "size": 4,
+      "registration_va": 84374040,
+      "proof_ranges": [
+        [
+          42450340,
+          20
+        ],
+        [
+          45551992,
+          48
+        ],
+        [
+          84374040,
+          24
+        ],
+        [
+          76074240,
+          31
+        ],
+        [
+          94566640,
+          40
+        ],
+        [
+          83923672,
+          96
+        ],
+        [
+          75512202,
+          38
+        ],
+        [
+          75512240,
+          38
+        ],
+        [
+          75512278,
+          36
+        ],
+        [
+          75512314,
+          37
+        ],
+        [
+          75512351,
+          36
+        ],
+        [
+          75512387,
+          39
+        ]
+      ],
+      "enums": {
+        "0": "LENS_INFORMATION_PRO_LENS_TYPE_EMOUNT",
+        "1": "LENS_INFORMATION_PRO_LENS_TYPE_AMOUNT",
+        "2": "LENS_INFORMATION_PRO_LENS_TYPE_ARRI",
+        "3": "LENS_INFORMATION_PRO_LENS_TYPE_COOKE",
+        "4": "LENS_INFORMATION_PRO_LENS_TYPE_NONE",
+        "5": "LENS_INFORMATION_PRO_LENS_TYPE_INVALID"
+      }
+    }
+  ],
+  "proofs": [
+    {
+      "va": 29482320,
+      "size": 24,
+      "sha256": "cb94ec45d4260fd2c109a9b967b7f9355e434de4695d0dfb004c16c8218c17ce"
+    },
+    {
+      "va": 39963656,
+      "size": 96,
+      "sha256": "324257f14e9834d3a496ec71d7f910491f7dfe44fb88aa74feec39a2c6722c6e"
+    },
+    {
+      "va": 42277212,
+      "size": 20,
+      "sha256": "9a7f26c82132f93788eaade6a908c47913cbdf79fb0919e7bdc3ba9d5d1ee830"
+    },
+    {
+      "va": 42277452,
+      "size": 20,
+      "sha256": "385c4972f1ef29112e8d8de418a2f6f42ed292dcc83811edfc12f24889b1e8a6"
+    },
+    {
+      "va": 42283852,
+      "size": 20,
+      "sha256": "10183cdad145631a92e6cf3d1e670497391175c5d46a62deb21e759fa4b33274"
+    },
+    {
+      "va": 42352308,
+      "size": 20,
+      "sha256": "ef75d314367ff9faa2ca83b9ef73a0bcf15c00b61ba6c9dcad65c413cd6dc288"
+    },
+    {
+      "va": 42433236,
+      "size": 20,
+      "sha256": "695d85ee984ca03d097593f2ca2b52bfaf012eb68a2caace17f0a02240b237f7"
+    },
+    {
+      "va": 42445948,
+      "size": 20,
+      "sha256": "564621d2fb233fea8d953b35f1709f007b2e0fdbeb4362dce1423f67985fabfd"
+    },
+    {
+      "va": 42446108,
+      "size": 20,
+      "sha256": "05c41b68c3e98e2f701e76af6c68dbc782c914f5f3064d39cb4dfb66ffbf4935"
+    },
+    {
+      "va": 42450340,
+      "size": 20,
+      "sha256": "2f6f7f5e3c2c9d691a562ddba22ba689e0cc190b003df2b30221789c315ecd3a"
+    },
+    {
+      "va": 42458412,
+      "size": 20,
+      "sha256": "330ef058fa71e760ed3303d0b71c256a944e0d6eb7749ad40e2e09bb9e2ce667"
+    },
+    {
+      "va": 44770856,
+      "size": 116,
+      "sha256": "0f366777801bf50b14e5fdb74a4f84c52fd399a8a64513104ea019838d1b0966"
+    },
+    {
+      "va": 45092860,
+      "size": 104,
+      "sha256": "1d9d1386e469791d862203e8a68f14f435991405295c6ee0cb5ebd10d901db53"
+    },
+    {
+      "va": 45473808,
+      "size": 104,
+      "sha256": "a49025e611dd4b812fa74f012e74bc87e9e28310ed6e590a58116b261cfe0434"
+    },
+    {
+      "va": 45534864,
+      "size": 108,
+      "sha256": "7c3186d72c54cee7a784ba57ae56e44e4292d35b268a9a22cb81c07f1839d1b8"
+    },
+    {
+      "va": 45551992,
+      "size": 48,
+      "sha256": "d0f57b475cac25d05775a2effdc6ef7b5ba831e48777ae3780f305f00127e4a2"
+    },
+    {
+      "va": 45790688,
+      "size": 60,
+      "sha256": "ccdb3aea3de9653b125eb453e8136faf88092c6ea3968aa3d47789bd16b74ec4"
+    },
+    {
+      "va": 45805656,
+      "size": 60,
+      "sha256": "30cded71c2aad2aef6c5de0b37a4f65420d36d0c89a4c50dcaecef18de460f98"
+    },
+    {
+      "va": 46368628,
+      "size": 96,
+      "sha256": "b1b52ade141bb791efbbac276be35e65bc930f948b8d4dd7883590088879108a"
+    },
+    {
+      "va": 46369068,
+      "size": 64,
+      "sha256": "15f9e0b657e1f135d07f84250b039abf3428c9aef660cede133a8216867f4a7f"
+    },
+    {
+      "va": 47189832,
+      "size": 32,
+      "sha256": "bedc0459ccd0f057206e2dd73aa677e55b490001a5fb7fe48e543d960ea1ce0a"
+    },
+    {
+      "va": 47317056,
+      "size": 48,
+      "sha256": "87ba8b937d32fc5f763bee3c9b2af1c91db9c53d04577eb9306c267715f107e7"
+    },
+    {
+      "va": 49837204,
+      "size": 108,
+      "sha256": "a70d34da6f2481514d92aa4efc065a39e791cd1e1bc762f44f91ce26d9743cb0"
+    },
+    {
+      "va": 49837324,
+      "size": 236,
+      "sha256": "c841126c65fc2e45472a25e51fcbdc111b1a7f75c46bc75ab4e755d90783c3e9"
+    },
+    {
+      "va": 53648460,
+      "size": 156,
+      "sha256": "b81f30256085e19b0b96ad754ab204697a4f61e050d860247d20eba398f29fc8"
+    },
+    {
+      "va": 72640488,
+      "size": 29,
+      "sha256": "0d28f970d27b3b0842e92df78c0b0c0a3bac37b151d1a50a4e9060f0747239c7"
+    },
+    {
+      "va": 72709502,
+      "size": 25,
+      "sha256": "3d1a7994edce8882265da164abac3c4db4c502e1af28f5fb6f3e967704e9fd41"
+    },
+    {
+      "va": 72709531,
+      "size": 19,
+      "sha256": "46d67dfab5185831bd9fd847680de7c5ab6cd8a39ebc428721910ad61162b93a"
+    },
+    {
+      "va": 72709612,
+      "size": 28,
+      "sha256": "e5870665b0233805fde2f9ff66e4eea332df7cacc98fb26e70736d34c8af150b"
+    },
+    {
+      "va": 72710086,
+      "size": 13,
+      "sha256": "f586a5ffe031c7d67d381d50bbd1bc39c8b5737e41db3b316a988224377ee879"
+    },
+    {
+      "va": 72710397,
+      "size": 24,
+      "sha256": "3e10db05ab68b7fbb533201319d801f84e391fbd6b311561a302d1575570b8f9"
+    },
+    {
+      "va": 73599563,
+      "size": 29,
+      "sha256": "0079fd449b94a15262c2306e24c3c4888006d3e3a5a490339a275769f22a79f7"
+    },
+    {
+      "va": 73599734,
+      "size": 35,
+      "sha256": "25f0435d8544c799ecb2db7a28bd8c24ca0b5394509a662ee3e64bb50dabbab0"
+    },
+    {
+      "va": 73599797,
+      "size": 22,
+      "sha256": "9c4414e50dcf0e55f6475422ce093ecd2418eca9050afb5a3d5aa8c4a7a740ef"
+    },
+    {
+      "va": 73599847,
+      "size": 26,
+      "sha256": "e007b037051a1d474fe7601037663b454724a3fd71e97dbf53bccf3ac7486e24"
+    },
+    {
+      "va": 73599901,
+      "size": 23,
+      "sha256": "46069fcfa777635ea39bc07b586656b42c0516d816cf9a91d13eeb91f83a438d"
+    },
+    {
+      "va": 73905906,
+      "size": 26,
+      "sha256": "24ee8e7777a7f19007b4d3ac718cd182fa04b8981731de8c64604dfc00497ef9"
+    },
+    {
+      "va": 73906236,
+      "size": 24,
+      "sha256": "62dc073ea18c4b8e24cb517a09217ec85879520703003b6ea3b49f94f7e9c21f"
+    },
+    {
+      "va": 73906566,
+      "size": 25,
+      "sha256": "75d4feb667bf22f39a3dcd82f168cc47e40b42f7d607d4c4cd810cfe941a1df3"
+    },
+    {
+      "va": 73906913,
+      "size": 33,
+      "sha256": "e5b055d874421c4bab46045925072829ef765d6a1caa58ab049775c50b9896df"
+    },
+    {
+      "va": 73907256,
+      "size": 27,
+      "sha256": "9da0334ae1c8e3184fc83d10041cf783bef3f4c01c06a8802f197cd7baf6ad1f"
+    },
+    {
+      "va": 73929123,
+      "size": 33,
+      "sha256": "c4db13c841d9b89b70efca9122bd6a5698eb0521a521ddef7bc378d18c140590"
+    },
+    {
+      "va": 73933937,
+      "size": 24,
+      "sha256": "eddb3cf7628c65f9fb4f827c4ecb846d170fe103444d8b0932fbf294e4fc20f5"
+    },
+    {
+      "va": 73935760,
+      "size": 26,
+      "sha256": "834f478089a77fdc4ab9f0b9d079afd4e30f0b72464cc12d60d0683d2039aeab"
+    },
+    {
+      "va": 73936447,
+      "size": 25,
+      "sha256": "ae84d18325e8137990539d8a98cf447fb1fc60bf20e7606e6aa6fe8b4ed8a082"
+    },
+    {
+      "va": 74434056,
+      "size": 22,
+      "sha256": "edadf553bccca48fa7f9f208bbfd55fb9c7bacc82c25c6cd5435d35dec85a180"
+    },
+    {
+      "va": 74434239,
+      "size": 27,
+      "sha256": "a6d40fc997cff3f88dc0deb2ba996c9183b773fd52e34229164ca15424c17753"
+    },
+    {
+      "va": 74739098,
+      "size": 26,
+      "sha256": "7b298174611f9f78b45f2afc36108f040c2758da6bdd254df3795065903ac10a"
+    },
+    {
+      "va": 74739208,
+      "size": 26,
+      "sha256": "1f7dc954950103d3cc2833733e7e009b8cdf66ab99ef7b21801abe68603ae386"
+    },
+    {
+      "va": 74739428,
+      "size": 25,
+      "sha256": "8bcbee5a05faae3f0b6b513546224b1216c31509e9bfa320a71e0841fe542b74"
+    },
+    {
+      "va": 74739537,
+      "size": 24,
+      "sha256": "e0f380c8e5c864ad3c44afce6470eca3f5c29d2cc38e2a27eddf4d4bf1ba57a0"
+    },
+    {
+      "va": 74755794,
+      "size": 29,
+      "sha256": "733e8bc318f8013aed82756940ddc7bc52a037ab792035d0853e90e4d07b0180"
+    },
+    {
+      "va": 74755852,
+      "size": 28,
+      "sha256": "e170bb13c061a4af84b320474cbc0c44baa23f3c99f7e8a2dd6b0ff5a4067935"
+    },
+    {
+      "va": 74755940,
+      "size": 14,
+      "sha256": "efc9e5571091703561d1eed70391a272fb4f5ca15e2086dae05c8f0cc49e2512"
+    },
+    {
+      "va": 74755977,
+      "size": 15,
+      "sha256": "1a1ed080d9bab746401dfbf7e994ed7f0e7b2908465dab72dad21e27551756f8"
+    },
+    {
+      "va": 74756447,
+      "size": 43,
+      "sha256": "750f2d263a06b733e7fe5c1f8be8b31f9dbb7c4c52f0c5358d47a8306d24f5ab"
+    },
+    {
+      "va": 74756522,
+      "size": 39,
+      "sha256": "f764da6ff9eeef53c43b943ba04e405cc3e1f92a1a9c5fcfa767357e04755ed2"
+    },
+    {
+      "va": 74760719,
+      "size": 28,
+      "sha256": "fdd53012062a149c0dafd1dd48f18f9db095e440ccb6372466cdf5f4ab46bbc5"
+    },
+    {
+      "va": 75010764,
+      "size": 33,
+      "sha256": "36683cb12d4f782d817f4314c62d487e443c2ec2c5d6cba3ba99e5d8bf3d2362"
+    },
+    {
+      "va": 75010867,
+      "size": 33,
+      "sha256": "c73d013b28db5473f7a5bf2e1f5cd65e7e02f970db07f69c3e895c16963039ce"
+    },
+    {
+      "va": 75011051,
+      "size": 25,
+      "sha256": "77d4601dcdfd132c99007e7192667f35cf82bfb6483ef178d334bfe4868bc4e9"
+    },
+    {
+      "va": 75512202,
+      "size": 38,
+      "sha256": "355a38e7439eca2808fb60813c5407fd88636637088d42f2cdf66c0fcf027c39"
+    },
+    {
+      "va": 75512240,
+      "size": 38,
+      "sha256": "765b987645e2053acd036a3093a3e98182948e80d7a250819a9861d243f965ea"
+    },
+    {
+      "va": 75512278,
+      "size": 36,
+      "sha256": "60ae06a825076cdd897abe13fe11d3d874c00fd37248456f8b8ab759a882bbd3"
+    },
+    {
+      "va": 75512314,
+      "size": 37,
+      "sha256": "b014ee10deb6b5a1f47da53d1c2dc1bae904ea9be9315d5dfe7a2dd2bbde5b64"
+    },
+    {
+      "va": 75512351,
+      "size": 36,
+      "sha256": "4a89fbc67316f41cbdc5b705fa4c51ebf5820ade3d183461ca11495a14bfb438"
+    },
+    {
+      "va": 75512387,
+      "size": 39,
+      "sha256": "49abdb9ff77e1656e114a183812727d0b5804474530339ba8fb9774897a884bf"
+    },
+    {
+      "va": 76054723,
+      "size": 16,
+      "sha256": "ef15c7d00d5106744e6c9183fcf74c298aadc5f2fdfc96cff58959336bd69dfd"
+    },
+    {
+      "va": 76074240,
+      "size": 31,
+      "sha256": "0921b6dbf614a95ca669f28a8118deacb2cbd705627da8ac6d575e65693114e1"
+    },
+    {
+      "va": 76079912,
+      "size": 18,
+      "sha256": "55d2743b2b760604073252f094820917e25b3a489cfc992a1ada8a59759c57f1"
+    },
+    {
+      "va": 83775704,
+      "size": 32,
+      "sha256": "52a0404a400b2c12773c77364c0e335ec2956b4c2766f13f86f01eb8253bdf9e"
+    },
+    {
+      "va": 83826536,
+      "size": 272,
+      "sha256": "5d77da0a548be997a56581a127d65dbdd88efc3cdd04d663efa8db326f342cda"
+    },
+    {
+      "va": 83837384,
+      "size": 32,
+      "sha256": "be08f8047401feb2a1061b243aa5e2bf3b57882f7d4791d45d47c4a88052bf6f"
+    },
+    {
+      "va": 83886712,
+      "size": 32,
+      "sha256": "e3d0eccdf24ef65aafb8f5490fdd3295c6dd9b39ddb17b23121fcb7a34fd3bc8"
+    },
+    {
+      "va": 83892552,
+      "size": 112,
+      "sha256": "a182f8431aa9dcaad8577415ab61df324e6bb92afda4047f4f02a1888ed5147c"
+    },
+    {
+      "va": 83923672,
+      "size": 96,
+      "sha256": "5b0227e36d284a36f4eaa9d3a8f7b2b0a8d948b183d3d9e544a7c5487d6fadf9"
+    },
+    {
+      "va": 84193152,
+      "size": 24,
+      "sha256": "302e0e7f55ae68fec89c09327bf056223e64e6de88d6500e640f07d9278e6efb"
+    },
+    {
+      "va": 84193296,
+      "size": 24,
+      "sha256": "85f653635652d1e49c6bc584d5ebf88b4662f96ac1564f3c9de07fd680f206d9"
+    },
+    {
+      "va": 84197136,
+      "size": 24,
+      "sha256": "ed7d0d20dd4c8d198683b16f91a5d2dfd3939e5286dbd0932cd1c88a113d55d7"
+    },
+    {
+      "va": 84268488,
+      "size": 24,
+      "sha256": "0bd3fa35f2dcd9c863316551024978409e7f5d1bb6a44f92bdbfaee0a843c1e9"
+    },
+    {
+      "va": 84356208,
+      "size": 24,
+      "sha256": "96f1f40a36fb7970c3ceecf85bdc8d8060380890a68020da7ccbf86c6add65cc"
+    },
+    {
+      "va": 84369744,
+      "size": 24,
+      "sha256": "cb4ba6335d585c1ac7f706cdbb4e41cea14e257c535073786281669fefd32309"
+    },
+    {
+      "va": 84369840,
+      "size": 24,
+      "sha256": "a7623af0893fa227fe5f8af52552a8800671e0b8c7b07e6f7accfecd8d892d8f"
+    },
+    {
+      "va": 84374040,
+      "size": 24,
+      "sha256": "5ef6c455e2b6ab39fda6bccc64a6e718fab35178224d798b788fd5a218f910ee"
+    },
+    {
+      "va": 84379920,
+      "size": 24,
+      "sha256": "8721b1d050f7208360fb260463b000d7b5dd98fa829fc1f57d24ed01b570ed55"
+    },
+    {
+      "va": 94481080,
+      "size": 40,
+      "sha256": "d1e66c5b2747eac6edf82ad352ae8f4d8ffe4d21cb95fdcdb77fa1aa65888f9d"
+    },
+    {
+      "va": 94481320,
+      "size": 40,
+      "sha256": "32b02be8034a5b68eff508fada54454f7b2ef0ee0970d4fcb57b4a2a899a4b3d"
+    },
+    {
+      "va": 94487720,
+      "size": 40,
+      "sha256": "520b22a85db5cea42c4dff0f9893f189c9f2451cbffed52082d9108b174bdb6d"
+    },
+    {
+      "va": 94564200,
+      "size": 40,
+      "sha256": "153a7b6448dc01002e12e1f141ed745601f6a6ded968469b8728f7a5a1600688"
+    },
+    {
+      "va": 94564360,
+      "size": 40,
+      "sha256": "1229c2661ef17f99f72176619ff894d014b377988669c0efa27da7097769aa6a"
+    },
+    {
+      "va": 94566640,
+      "size": 40,
+      "sha256": "687f26cf93b26f003dc35ed693fda31f9f48384d9c6b5ef6811c342ee466c21e"
+    }
+  ],
+  "limitations": [
+    "AP caches are not an atomic lens handshake or CP memory snapshot.",
+    "Freshness and mounted-lens continuity unknown.",
+    "Lens-version encoding and lens-type/mount/manufacturer semantics unverified.",
+    "No CP capability vector or effective burst cap recovered."
+  ]
+}

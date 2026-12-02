@@ -9,8 +9,12 @@ It does not remove a 66-ms table floor. No claim is made that it increases actua
 third-party AF-C capture rate, that all gates have been found, or that a lens can
 safely follow the resulting cadence.
 
-Work is serial on `exp/lens-unlock`, based on `6789f80`. No camera, fastboot,
-flashing, SSH, network service, private key, or parallel agent is used. Protected
+Work is serial on `exp/lens-unlock`. The initial offline research was based on
+`6789f80`; the AP RAM follow-up below starts from `20741d0`. The initial offline
+phase used no camera, SSH, network service, private key or parallel agent.
+Later explicitly authorized read-only acquisitions and their limitations are
+recorded separately below; the latest one-shot SSH attempt timed out with no
+captured bytes. No flashing or camera writes were performed. Protected
 backup/experimental directories are neither edited nor committed. Historical
 source on `research/photo-look-apply` was inspected using `git show`, without
 checking out or modifying that branch.
@@ -1180,3 +1184,114 @@ There was no flashing, camera file/settings write, memory write, or device-memor
 read. A future acquisition needs a separately reviewed identity/layout plan for
 the actual running image and independently proven ordinary-RAM field provenance;
 the stock layout alone cannot satisfy that prerequisite.
+
+## 15. AP RAM cache proof and one-shot Phase B (2026-12-03)
+
+### Offline identity and bounded cache provenance
+
+The [read-only planner/decoder](<../tests/lens_ram_readonly.py>) and
+[proof ledger](<../tests/lens_ram_readonly_evidence.json>) verify the complete stock
+AP SHA-256 above and the complete local Custom-LUT AP SHA-256
+`0fe68e79d305cc7b29562a728eb6fbea6d35cff40a894a9f956e48caf46d83e7`.
+The Custom-LUT ELF has ten program headers at `0x5CD8000`; its original
+`PT_LOAD[0..1]` entries match stock exactly. All **91** scoped instruction,
+registration, enum-table and string ranges are byte-identical between the two
+pinned files and match the ledger digests. This is scoped offline equivalence,
+not whole-file equivalence or proof of a running image's identity.
+
+Each named registration is joined by property ID and name to a reviewed
+`ADRP X0; ADD X0,X0` (three immediate adds) `; RET` getter. The getter returns
+ordinary AP BSS storage, not a registration-table address to read as lens data.
+Setter and lens-response instruction assertions cover the corresponding cache
+writes and the bounded name copy. Enum descriptors, numeric entries and label
+strings are checked against stock bytes; no enum is guessed from a scalar value.
+Addresses below are **ELF-relative virtual addresses**, not live absolute pointers.
+
+| AP cache | ELF VA | Read size | Decoding / limitation |
+|---|---:|---:|---|
+| `current_lens_id` | `0x7C0FBA0` | 4 | Unsigned LE scalar; a 16-bit ID candidate only when <= 65535 |
+| `current_lens_name` | `0x7C4AD18` | 65 | Fixed bounded NUL-terminated buffer; no pointer chasing |
+| `lens_version` | `0x7BA9290` | 4 | Raw scalar; presentation/encoding unverified |
+| `setting_focus_mode_menu_dial` | `0x7B92580` | 4 | Enum 2 = `FOCUS_MODE_MENU_DIAL_AF_C` |
+| `setting_menu_drive_mode` | `0x7B90D18` | 4 | Enum 1 = `DRIVE_MODE_CONT_SHOOTING`; not Hi/Hi+/Mid/Lo speed |
+| `setting_time_shift` | `0x7B90E10` | 4 | 0 = `TIME_SHIFT_ON`, 1 = `TIME_SHIFT_OFF` |
+| `spot_boost_shooting_mode` | `0x7C17530` | 4 | 0 = OFF, 1 = ON |
+| `timeshift_prohibited_status` | `0x7C175B0` | 4 | 0 = NOT_PROHIBITED, 1 = PROHIBITED |
+| `lens_information_pro_lens_type` | `0x7C1C5E8` | 4 | 0 = EMOUNT, 1 = AMOUNT, 2 = ARRI, 3 = COOKE, 4 = NONE, 5 = INVALID; not manufacturer proof |
+
+Unknown enum values remain numeric with no label. The complete nine-field plan
+is **97 bytes**. It requires fresh complete process maps, a unique consistent
+Custom-LUT load bias and file identity, and cache coverage entirely within
+ordinary private anonymous `rw-p` BSS (`00:00`, inode/offset zero). File-backed,
+shared, device, named, out-of-BSS, malformed, missing or overlapping maps fail
+closed. The earlier nine file-backed rows alone cannot authorize cache reads.
+
+### Local single-shot protocol and exact outcome
+
+The untracked [builder](<../tmp/live_lens_probe/make_probe.py>) generated the
+[self-contained probe](<../tmp/live_lens_probe/probe_lens_oneshot.py>) from the
+reviewed helper, ledger and [runtime](<../tmp/live_lens_probe/probe_runtime.py>).
+The offline self-test verified all 91 ranges without opening SSH. Protocol tests
+use a fake subprocess, not a camera. Neither temporary scripts nor raw/private
+captures are committed.
+
+The runtime permits one SSH launch, `ConnectTimeout=5`, and a **25-second total
+host deadline**, including the complete installed regular-file hash. Before any
+RAM read it checks process identity, complete maps, installed file SHA-256,
+header and relocated PHT; the pinned image has no GNU build-ID note. Loaded header
+and scoped executable proof bytes are compared before cache acquisition. This
+still does not hash the entire loaded memory image. Exactly one process-start/
+maps check precedes the entire nine-field batch and one follows it; start time
+must remain unchanged and final maps must equal the pre-batch maps. There are
+four total maps acquisitions across all protocol phases, not one per field.
+These checks reduce identity/mapping races, **not** make changing cache values
+atomic or prove lens continuity/freshness.
+
+The single authorized Phase B launch returned:
+
+- **`connection_timed_out_no_retry`**, after **5.047 seconds**.
+- `ssh_attempts = 1`, `retry_allowed = false`, `camera_writes = false`.
+- Captured stdout: **0 bytes**; SHA-256
+  `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855`.
+- `full_live_image_identity_verified = false`; no live file hash, maps,
+  instruction or cache validation completed in this attempt.
+
+SSH work stopped immediately; **zero retries** were made. A timeout does not
+establish that the camera was asleep. The generated probe is built and
+self-tested for a future separately authorized attempt after wake-up; the
+consumed exclusive attempt lock is deliberately retained. This is not permission
+to reset the lock or rerun the current attempt.
+
+### Observed, inferred, and still unknown
+
+**Live observation:** connection timeout only; none of the nine AP values was
+obtained. **Offline proof:** local stock/Custom-LUT layout and scoped-byte
+identity, getter-derived BSS cache addresses, enum tables, bounded read planning
+and fail-closed mocked protocol. **Stock CP inference:** existing fixture-based
+Unicorn replays at `0xB2FC7C` (33-ms floor), `0x4509E8` (restriction masking,
+including `0x4A`) and `0xAF70E4` (FocusWait/NextCapExclusion) remain model results,
+not behavior measured for the attached lens.
+
+The actual lens ID/name/version, current focus/drive/time-shift/boost state,
+cache freshness, raw CP capability vector and effective burst limit all remain
+**unknown**. No real-lens regression or minimal ID-filter candidate is warranted.
+The [firmware builder](<../build_a9m3_lens_unlock.py>) is unchanged. No flashing,
+camera file/partition/OSPI-NOR/settings/memory writes, `/dev/mem`, device-backed
+MMIO reads, helper invocation or firmware deployment occurred.
+
+The [RAM regression suite](<../tests/test_lens_ram_readonly.py>) reads the optional
+extracted Custom-LUT ELF when present, otherwise reads only `/lib/appFw.so` from
+the existing [Custom-LUT image](<../output/photo-look-experimental/0fb1801/nflasha15_photo_look.bin>)
+through the existing offline ext2 parser. It never writes that image/directory.
+Custom-LUT-dependent tests skip when optional assets are absent; protocol tests
+skip when the untracked generated probe is absent. Asset-independent checks
+continue. Missing optional assets are not treated as successful verification.
+
+Final serial verification: **73/73 tests PASS, no skips**, across all eight
+suites: core 16, archived cadence 3, AP/stage-2 6, wait-chain 13, sensor 3,
+historical restoration 1, live-capture 12, RAM/protocol 19. The initial command
+used the wrong directory for the root-level historical restoration suite; after
+correcting that invocation, all eight suites were rerun serially and passed.
+The read-only ext2 fallback was separately exercised and verified against both
+pinned image hashes and all 91 proof ranges. A missing-assets simulation also
+checks graceful optional skips without disabling independent checks.
