@@ -57,6 +57,32 @@ class TimeshiftAP(AP):
         return bytes(self.u.mem_read(0x9000000,32))
 
 
+def ap_file_offset(raw,va,size=1):
+    """Resolve file-backed ELF64 PT_LOAD bytes; no imagebase assumptions for .data."""
+    if raw[:6]!=b'\x7fELF\x02\x01':raise ValueError('Expected little-endian ELF64')
+    phoff=struct.unpack_from('<Q',raw,32)[0]
+    entsize,count=struct.unpack_from('<HH',raw,54)
+    matches=[]
+    for i in range(count):
+        kind,flags,off,start,phys,filesz,memsz,align=struct.unpack_from('<IIQQQQQQ',raw,phoff+i*entsize)
+        if kind==1 and start<=va and va+size<=start+filesz:matches.append(off+va-start)
+    if len(matches)!=1:raise ValueError('Unmapped or ambiguous file-backed address')
+    return matches[0]
+
+
+def named_enum(raw,va,count):
+    rows={}
+    for index in range(count):
+        off=ap_file_offset(raw,va+index*16,16)
+        value,length,string_va=struct.unpack_from('<IIQ',raw,off)
+        start=ap_file_offset(raw,string_va)
+        end=raw.find(b'\x00',start,start+128)
+        if end<0:raise ValueError('Unterminated enum name')
+        if value in rows:raise ValueError('Duplicate enum value')
+        rows[value]=raw[start:end].decode('ascii')
+    return rows
+
+
 class Stage2Boundaries(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -76,6 +102,58 @@ class Stage2Boundaries(unittest.TestCase):
         self.assertEqual(rows[0]['record_status'],'KeyError')
         self.assertEqual(rows[1]['sha256'],PARAM_SHA)
         with self.assertRaises(ValueError):scan(builder.HERE/'ssh-channel/never-read')
+
+    def test_explicit_named_focus_descriptors_to_cp_receiver(self):
+        raw=builder.STOCK_AP.read_bytes()
+        self.assertEqual(builder.sha256(raw),builder.EXPECTED_AP_SHA256)
+        modes=named_enum(raw,0x5001948,7)
+        offset=ap_file_offset(raw,0x5001948,112)
+        self.assertEqual(builder.sha256(raw[offset:offset+112]),'a182f8431aa9dcaad8577415ab61df324e6bb92afda4047f4f02a1888ed5147c')
+        self.assertEqual(modes,{0:'FOCUS_MODE_MENU_DIAL_AF_S',1:'FOCUS_MODE_MENU_DIAL_AF_A',
+                               2:'FOCUS_MODE_MENU_DIAL_AF_C',3:'FOCUS_MODE_MENU_DIAL_PF',
+                               4:'FOCUS_MODE_MENU_DIAL_DMF',5:'FOCUS_MODE_MENU_DIAL_SEMI_MANUAL',
+                               6:'FOCUS_MODE_MENU_DIAL_MF'})
+        self.assertEqual(named_enum(raw,0x4FEA248,2),{0:'GENERAL_SHOOTING_MODE_STILL',1:'GENERAL_SHOOTING_MODE_MOVIE'})
+        # Registration record has explicit row count/pointer, not guessed adjacent strings.
+        self.assertEqual(struct.unpack_from('<QQ',raw,ap_file_offset(raw,0x5A1C4C0,16)),(7,0x5001948))
+        ap=FocusAP(raw);vm=CP(self.stock)
+        for mode,still,movie in ((0,2,2),(1,4,4),(2,3,1),(4,6,6),(6,0,0)):
+            for shooting,expected in ((0,still),(1,movie)):
+                message=ap.focus(mode,shooting=shooting)
+                self.assertEqual(message[8],expected,modes[mode])
+                vm.u.mem_write(OUT,message);vm.byte(0x1B0307A,0)
+                vm.u.reg_write(a.UC_ARM_REG_R1,message[8]);vm.u.reg_write(a.UC_ARM_REG_R4,OUT)
+                vm.run(0x386F8A,end=0x386FB2)
+                self.assertEqual(struct.unpack('<I',vm.read(0x16B7BC8+0x7D4,4))[0],expected)
+        # CP still AF-C=3 is not category4, ShutterType4, or sequencer mode3.
+
+    def test_named_focus_can_be_remapped_in_native_cp_snapshot(self):
+        raw=builder.STOCK_AP.read_bytes();modes=named_enum(raw,0x5001948,7)
+        ap=FocusAP(raw);source=0x16B7BC8;destination=0x2100000
+        self.assertEqual(builder.sha256(self.stock[0x95AE22-builder.CP_LOAD_BASE:0x95AE98-builder.CP_LOAD_BASE]),
+                         '11717bb51ea2effeac860e21fa59514026f67d7576e22e1c8b03bc7aafa9c09a')
+        for mode,normal in ((0,2),(1,4),(2,3),(4,6),(6,0)):
+            for selection in (0,1,2,3,4):
+                vm=CP(self.stock)
+                vm.u.mem_write(source,bytes(0xEF4))
+                message=ap.focus(mode,shooting=0)
+                vm.u.mem_write(OUT,message);vm.byte(0x1B0307A,0)
+                vm.u.reg_write(a.UC_ARM_REG_R1,message[8]);vm.u.reg_write(a.UC_ARM_REG_R4,OUT)
+                vm.run(0x386F8A,end=0x386FB2)
+                vm.word(source+0x25C,selection)
+                services=[]
+                def take(peer):services.append(('take',peer.u.reg_read(a.UC_ARM_REG_R0)));peer.ret(0)
+                def release(peer):services.append(('release',peer.u.reg_read(a.UC_ARM_REG_R0)));peer.ret(0)
+                vm.boundaries={0x638E5C:take,0x638814:release}
+                vm.run(0x95AE22,destination,count=20000)
+                expected=2 if selection==3 and normal in (3,4) else normal
+                self.assertEqual(struct.unpack('<I',vm.read(destination+0x7D4,4))[0],expected,modes[mode])
+                self.assertEqual(struct.unpack('<I',vm.read(source+0x7D4,4))[0],normal)
+                self.assertIn(0x6750C0,vm.trace) # original whole-snapshot copy
+                self.assertIn(0xB2F286,vm.trace) # stock feature stub returns0
+                self.assertEqual(services,[('take',52),('release',52)])
+        # +25C=3 semantic name remains unknown. AP's named AF-C request does not
+        # imply every downstream snapshot retains CP mode3.
 
     def test_numeric_focus_mapping_and_native_cp_store(self):
         ap=FocusAP(builder.STOCK_AP.read_bytes())

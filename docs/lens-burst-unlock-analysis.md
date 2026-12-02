@@ -503,7 +503,7 @@ absence in compressed/fragmented files. Multiple occurrences in partition 2 may
 be stale filesystem records; none is silently promoted to the active runtime
 store. No recovered cadence slice establishes a vendor-specific 66-ms floor.
 
-### 9.2 Exact numeric focus-message binding, names still qualified
+### 9.2 Exact numeric focus-message binding (named binding added in section 14)
 
 AP `330ADF4` (`set_af_mode_i`) maps menu input `0/1/2/4/6` to message byte +8
 `2/4/3/6/0` for shooting argument 0. For input 2 with shooting argument 1, output
@@ -519,8 +519,9 @@ window. AP name strings explicitly mention AF-S/AF-A/AF-C/DMF/MF, and remote
 conversion `2CAA5D4` maps 0/2/4/6 to 0/1/2/3. However the observed string inventory
 also contains HAITA-only labels interleaved with enum labels. **String-table
 order alone is not sufficient proof of exact named enum values.** Do not reuse
-the old category-4-is-AF-C shortcut. Joining named UI values and the downstream
-cadence selector remains open.
+the old category-4-is-AF-C shortcut. Section 14 subsequently resolves the named
+UI values using explicit value/name records, not this interleaved string list.
+The downstream cadence/state-selection join remains open.
 
 ### 9.3 Timeout boundary disproves an unconditional graceful-wait claim
 
@@ -924,3 +925,58 @@ executions), plus setter/getter masking controls. Branch
 windows stop at explicit endpoints before unmodeled containing-task work.
 No device access, new patch or change to firmware payload is involved.
 Round-3 verification: all six lens suites pass, **40/40 tests** in total.
+
+## 14. Explicit AF names, message values and downstream snapshot override (round 4)
+
+### Named enum binding is now stock-proven
+
+AP ELF VA `0x5001948` contains seven 16-byte descriptors `{u32 value, u32
+metadata_length, u64 name_pointer}`. These contain explicit values, not just
+ordered names. Registration stores count 7 and table pointer at `5A1C4C0/C8`;
+type-registration instructions `1886B18..1886B44` associate the adjacent record
+with `model::setting_focus_mode_menu_dial_t`. The 112 table bytes have SHA-256
+`a182f8431aa9dcaad8577415ab61df324e6bb92afda4047f4f02a1888ed5147c` and match the
+stock AP file at offset `4FF1948` (second PT_LOAD has VA/file delta 10000 hex).
+
+| Explicit AP value | Stock name | CP message +8, still | CP message +8, movie |
+|---:|---|---:|---:|
+| 0 | AF-S | 2 | 2 |
+| 1 | AF-A | 4 | 4 |
+| 2 | AF-C | 3 | 1 |
+| 3 | PF | not accepted by this wrapper | not accepted by this wrapper |
+| 4 | DMF | 6 | 6 |
+| 5 | SEMI_MANUAL | not accepted by this wrapper | not accepted by this wrapper |
+| 6 | MF | 0 | 0 |
+
+Still/movie values 0/1 are independently backed by the two explicit descriptors
+at `4FEA248`; type registration references `model::general_shooting_mode_t`.
+The [AP boundary suite](<../tests/test_lens_stage2_boundaries.py>) parses ELF
+PT_LOAD mappings, checks exact name pointers, executes `330ADF4`, and delivers
+its produced byte to the native `386F8A..386FB2` store tail. Thus **still AF-C
+maps to CP state `16B7BC8+7D4 == 3`**, with the already observed spot-state
+1/2 override to zero. This does not rename lens category 4, ShutterType 4, or
+sequencer mode 3 as AF-C; those are different domains.
+
+### Requested AF-C can change in a copied CP snapshot
+
+`95AE22`, called at `52CACA`, copies `0xEF4` bytes from `16B7BC8` to a supplied
+destination after acquiring service 52. After the copy it calls `B2F286`, whose
+stock instructions are `movs r0,#0; bx lr`. When destination +25C equals 3 and
+its AF-mode field +7D4 is 3 or 4, it rewrites **the destination** AF mode to 2.
+The source request remains unchanged. This is a real additional local override;
++25C's semantic binding is not yet proven, so it is not labeled a vendor check.
+
+Native tests cover all five accepted focus inputs and +25C values 0..4, including
+actual stock memcpy. Only lock acquisition/release are fixtures. Still AF-C and
+AF-A change to CP value 2 under +25C=3; AF-S/DMF/MF remain as received. Therefore
+observing the AP request alone cannot establish the AF state consumed by every
+subsequent capture-calculation snapshot.
+
+The named-input gap is closed; the causal join from this snapshot and its +25C
+selector to the lens-wait activation inputs remains open. No patch changes are
+introduced. A later authorized read-only observation should distinguish source
+request +7D4 from destination snapshot +7D4 and record +25C at the same time.
+
+Round-4 verification: all six serial lens suites pass, **42/42 tests**. The two
+new tests pin the named descriptor mapping and execute 25 native snapshot
+combinations. Firmware output bytes and patch profiles are unchanged.
