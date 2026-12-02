@@ -51,7 +51,13 @@ class LensWaitChainTests(unittest.TestCase):
     def setUpClass(cls):
         cls.stock=builder.STOCK_CPAPP.read_bytes();builder.verify_stock(cls.stock)
         cls.patched=builder.apply_patches(cls.stock,builder.PROFILE,acknowledge_experimental=True)
-        for lo,hi,digest in ((0xAF47AE,0xAF4808,'68faba5f419f3b66f1a0fd86be4f66d1e3e04219067c06a6e941723a25151e05'),
+        for lo,hi,digest in ((0x4FAA14,0x4FAA60,'91e8d8e58f13f34ffe8cf676a5e4759a5dc47ce64d9089ef0038f60e7ade5183'),
+                             (0xB19342,0xB1936C,'73ec210dc7f59bc68ea5ac5fda9e1a81def99c824a050fee112b1b78b02f9dfd'),
+                             (0xB19392,0xB193BA,'be07e2653e8ac24ad54bae3dbffbbbe0b0a1ab617a0bc6a7785fa9562c9641b0'),
+                             (0xB1A360,0xB1A3B0,'85d08a689a2137a988a6e3902863a59ea29fa7b01eb94c8dfb8f698dab7be3cc'),
+                             (0xB1A3B0,0xB1A42E,'6d36d49573039b657ea65b6099997409f11d0e21e7786ebc9e968401edfc9186'),
+                             (0x467EF4,0x468112,'3f68ae57a65db102c05da7c09e0774b62d59112eb9aa765486ad6b8a2564d68d'),
+                             (0xAF47AE,0xAF4808,'68faba5f419f3b66f1a0fd86be4f66d1e3e04219067c06a6e941723a25151e05'),
                              (0xB19226,0xB19254,'9e56600ad4af99dddda88dd7761fab729b2a2efef091dabf9213c36c8fdd1be5'),
                              (0xB1A006,0xB1A05C,'c140d07ca176014b7e4421db6c82f1b3806d27714c0f9db7d05d23c341d9b2b4'),
                              (0xB1A44E,0xB1A474,'40df2deb5d12edc4e40ca1890683db85a54fb523c49b87ff3bb5cee9e35f1b3c'),
@@ -99,7 +105,7 @@ class LensWaitChainTests(unittest.TestCase):
                     outputs.append((vm.read(EXCLUSION,32),events))
                     count+=1
                 self.assertEqual(outputs[0],outputs[1])
-        print(f'{count} real wait-chain runs: 0..6 conditional cycles; candidate leaves wait policy unchanged')
+        print(f'{count} real wait-chain runs: 0..6 conditional cycles; identical supplied states match (upstream policy selection may differ)')
 
     def test_id_mask_to_focuswait_to_release_delay_native_chain(self):
         # Same declared command mask, same state/timestamp. Only ID differs.
@@ -253,6 +259,105 @@ class LensWaitChainTests(unittest.TestCase):
                     self.assertEqual(vm.read(0x1BCB298,1),bytes([timed if elapsed<66000 else 0]))
         # 66000 here is a raw clock-count threshold from 2000*p>>8, not
         # independently calibrated milliseconds or a vendor-selected FPS value.
+
+    def test_capture_interval_selects_queued_sequencer_mode(self):
+        # Original capture-init selector -> thunks -> queue -> original mode setter.
+        # Native helpers reset supplied zero/empty ring buffers; no fake mode result.
+        state=0x2100000
+        for image in (self.stock,self.patched):
+            for interval in (0,8,16,32,33,66,120):
+                for flow in (0,3,4):
+                    for override in (0,1):
+                        vm=CP(image);vm.u.mem_write(state,bytes(0x7000))
+                        vm.word(state+0xBEC,flow);vm.word(state+0x9F4,interval)
+                        vm.word(0x1AA5184,0);vm.byte(0x1B03048+0xC1,override)
+                        vm.u.reg_write(a.UC_ARM_REG_R9,state)
+                        vm.u.reg_write(a.UC_ARM_REG_R11,0x1B03048)
+                        vm.u.mem_write(0x171DD50,bytes(0x100))
+                        vm.u.mem_write(0x1AA0478,bytes(0x200))
+                        vm.word(0x1AA0478+0x84,0x2151000)
+                        vm.word(0x1AA0478+0x80,0x2151100)
+                        vm.word(0x1AA07F4,0)
+                        queued=[]
+                        def queue(peer):
+                            p=peer.u.reg_read(a.UC_ARM_REG_R1)
+                            queued.append((struct.unpack('<5I',peer.read(p,20)),peer.u.reg_read(a.UC_ARM_REG_R2)))
+                            peer.ret(0)
+                        vm.boundaries={0x566464:queue,0xB0B262:lambda peer:peer.ret(0)}
+                        vm.run(0x4FAA14,end=0x4FAA5E)
+                        chosen=2 if flow==4 and (1<=interval<=32 or override) else 1
+                        self.assertEqual(queued, [((0x8D619F,0,0xB1A3B1,0,0),chosen)])
+                        self.assertEqual(struct.unpack('<I',vm.read(0x1AA5184,4))[0],0)
+                        vm.run(queued[0][0][2]&~1,queued[0][1])
+                        self.assertEqual(struct.unpack('<I',vm.read(0x1AA5184,4))[0],chosen)
+                        self.assertEqual(vm.read(0x1BD0CB1,1),bytes([chosen==2]))
+                        self.assertIn(0xAF6588,vm.trace)
+                        # Repeated request while mode !=0 is ignored, not a reswitch.
+                        queued.clear()
+                        vm.run(0xADB972,3-chosen)
+                        self.assertEqual(queued,[])
+        # Mode2 is not itself the alternate wait: B1A43A tests >2.
+
+    def test_nominal_id_patch_changes_downstream_mode_selection(self):
+        # Join the actual nominal rate result to the original capture-init selector.
+        # This exposes an indirect consequence of the existing experiment, not a
+        # new unlock profile or proof of physical FPS.
+        state=0x2100000
+        for ident,capbit in ((0x8051,0),(0xC123,0),(0xC123,0x80)):
+            pairs=[]
+            for image in (self.stock,self.patched):
+                vm=CP(image);vm.lens(ident,byte51=capbit)
+                nominal=vm.joined_primary_cadence(120,3)
+                vm.word(state+0xBEC,4);vm.word(state+0x9F4,nominal)
+                vm.word(0x1AA5184,0);vm.byte(0x1B03048+0xC1,0)
+                vm.u.reg_write(a.UC_ARM_REG_R9,state);vm.u.reg_write(a.UC_ARM_REG_R11,0x1B03048)
+                queued=[]
+                def queue(peer):
+                    p=peer.u.reg_read(a.UC_ARM_REG_R1)
+                    queued.append((struct.unpack('<5I',peer.read(p,20)),peer.u.reg_read(a.UC_ARM_REG_R2)))
+                    peer.ret(0)
+                vm.boundaries={0x566464:queue,0xB0B262:lambda peer:peer.ret(0)}
+                vm.run(0x4FAA14,end=0x4FAA5E)
+                self.assertEqual(len(queued),1)
+                pairs.append((nominal,queued[0][1]))
+            self.assertEqual(pairs,[(33,1),(8,2)] if ident==0xC123 and capbit==0 else [(8,2),(8,2)])
+
+    def test_mode2_activation_is_a_separate_queued_transition(self):
+        for image in (self.stock,self.patched):
+            for initial in (0,1,2,3,4,5):
+                vm=CP(image)
+                vm.u.mem_write(LENS_WAIT,bytes(0x100));vm.word(LENS_WAIT,0x13B7584)
+                # 1AA5184 lies inside this broad fixture reset range; set AFTER reset.
+                vm.word(0x1AA5184,initial)
+                queued=[]
+                def queue(peer):
+                    p=peer.u.reg_read(a.UC_ARM_REG_R1)
+                    queued.append(struct.unpack('<5I',peer.read(p,20)));peer.ret(0)
+                vm.boundaries={0x566464:queue,0xB0B262:lambda peer:peer.ret(0)}
+                vm.run(0xB19392)
+                self.assertEqual(queued,[(0x7A6F35,0,0xB1A361,0,0)] if initial==2 else [])
+                if initial!=2:continue
+                for send_result,expected in ((0,4),(0x4F,4),(1,3)):
+                    vm.word(0x1AA5184,2)
+                    vm.boundaries[0x467EF4]=lambda peer:peer.ret(send_result)
+                    vm.run(0xB1A360)
+                    self.assertEqual(struct.unpack('<I',vm.read(0x1AA5184,4))[0],expected)
+                    self.assertEqual(vm.run(0xB1A43A),1)
+                    self.assertIn(0xB1A43A,vm.trace)
+        # Numeric return 0 is not proof of sending: native no-support path returns 0.
+        for image in (self.stock,self.patched):
+            vm=CP(image);vm.lens(0xC123);vm.word(0x1AB7428+8,3)
+            vm.u.mem_write(LENS_WAIT,bytes(0x100));vm.word(LENS_WAIT,0x13B7584)
+            vm.word(0x1AA5184,2)
+            vm.boundaries={0xB0B262:lambda peer:peer.ret(0)}
+            vm.run(0xB1A360)
+            self.assertIn(0x467EF4,vm.trace)
+            self.assertIn(0x467F8E,vm.trace) # native unsupported/no-send return0
+            self.assertNotIn(0xB4C304,vm.trace)
+            self.assertEqual(struct.unpack('<I',vm.read(0x1AA5184,4))[0],4)
+            self.assertEqual(vm.run(0xB1A43A),1)
+        # Alternate mode can be entered without a real command being sent. This is
+        # not evidence that communication completed or that the alternate policy is safe.
 
     def test_disabled_gate_and_zero_period_controls(self):
         for image in (self.stock,self.patched):

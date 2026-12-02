@@ -809,3 +809,79 @@ cycle, slow physical ACK, and an unrelated sensor/aperture minimum. Existing
 archived dumps contain no such time-correlated evidence. Their absence does not
 make every remaining static question hardware-only: named AF-C binding, AP
 prohibition producers and state-selection causality still need static work.
+
+## 12. Nominal interval selects a different sequencer mode (goal round 2)
+
+The original claim that the experiment leaves waiting unchanged must be scoped:
+**waiting code bytes are unchanged, but runtime mode selection can change**.
+The builder now includes `preservation_scope` and `indirect_effects` in new
+manifests. CP payload bytes, one-byte delta and physical sector identity remain
+unchanged; no new profile is introduced and hardware readiness remains false.
+
+### Capture-init selector and deferred mode setter
+
+In the verified window `4FAA14..4FAA5E`, capture state +BEC selects flow:
+
+```
+if flow == 4 and (1 <= nominal_interval <= 32 or debug_1B03048[C1] != 0):
+    requested_mode = 2
+else:
+    requested_mode = 1
+ADB972 -> B0B0DC -> B19342(requested_mode)
+```
+
+`B19342` only admits the request while current `1AA5184 == 0`. It constructs a
+queue descriptor via `B2D608`: callback `B1A3B1` (Thumb), argument=requested mode.
+Before queue delivery, current mode remains zero. After explicit test delivery,
+original `B1A3B0` writes mode 1/2, runs native AF buffer resets, and calls `B1E310`,
+which sets byte `1BD0CB1` iff mode is 2. The tests supply empty ring buffers and
+execute the reset instructions; they do not stub the mode setter's answer.
+
+42 combinations per image, 84 paired-image executions (interval 0/8/16/32/33/66/120, flows 0/3/4, override
+0/1) are replayed. A request made after the mode is nonzero is not re-queued.
+Mode 2 alone does **not** select the alternate wait: `B1A43A` tests `mode > 2`.
+
+A joined test uses the real `B2FC7C -> BD18A2 -> 554D54` output, not a manually
+selected interval. With otherwise identical fixture state and requested 120:
+
+| Fixture | Stock nominal / queued mode | Existing experiment nominal / queued mode |
+|---|---|---|
+| ID 8051, bit7 clear | 8 / 2 | 8 / 2 |
+| ID C123, bit7 clear | 33 / 1 | 8 / 2 |
+| ID C123, bit7 set | 8 / 2 | 8 / 2 |
+
+This proves a downstream control-policy consequence. It still does not establish
+actual named AF-C state or frame timestamps for a physical lens.
+
+### Mode 2 activation and a misleading zero return
+
+`B19392`, called at `B1CD90/B1D404` under another state flag, queues callback
+`B1A361` only when current mode is 2. Deferred `B1A360` resets the old sequencer,
+writes mode 3, then calls `467EF4(1,0)`. Return 0 or 0x4F advances to mode 4;
+other returns leave mode 3. Either 3 or 4 makes `B1A43A` select the alternate wait.
+
+Crucially, `467EF4` has an actual **no-support/no-send return-zero path** at
+`467F8E -> 468108`: checks include a separate state value (3/4/6), command 0x4F,
+or command 0x63 with its additional capability predicate. Replaying a record with
+both commands unsupported still advances `B1A360` to mode 4 without reaching
+`B4C304`. Thus mode 4 and return zero cannot be reported as proof that a lens
+accepted a high-speed command. Tests cover this original path with no send-result
+stub, separately from the explicit result-boundary cases.
+
+The causal chain is now tighter: the ID-based nominal cap can keep the system on
+mode 1; lifting it can select mode 2, which can later activate modes 3/4 and the
+alternate wait policy. The upstream flag that triggers activation, real lens
+command responses and final cadence still require proof. This indirect effect
+strengthens the reason **not to describe the existing experiment as safe**.
+
+### Verification and next discriminator
+
+The wait suite now contains eleven tests, adding the capture selector, joined
+nominal-result consequence, and deferred activation/no-send control. Existing
+lower-capability Sony-like controls remain intact. A future separately authorized
+read-only trace must additionally record `4FAA14` inputs/output, mode request
+queue admission/delivery, `B19392` activation, `467EF4` branch/return and whether
+`B4C304` was actually invoked. Do not equate return codes with physical ACKs.
+
+Round-2 verification: **38/38 lens tests PASS** across the six serial suites;
+new per-span hashes pin the mode-selection instructions to official stock.

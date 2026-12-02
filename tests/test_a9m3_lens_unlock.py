@@ -103,6 +103,8 @@ class LensUnlockTests(unittest.TestCase):
             self.assertEqual(manifest["output_ospi_payload_sha256"], builder.sha256(swapped))
             self.assertEqual(json.loads((dest / "build-manifest.json").read_text()), manifest)
             self.assertFalse(manifest["hardware_ready"])
+            self.assertEqual(len(manifest["indirect_effects"]),2)
+            self.assertIn("not global runtime timing equivalence",manifest["preservation_scope"])
             self.assertEqual({p.name for p in dest.iterdir()}, {"cpapp-b.bin", "cpapp-b.ospi-bswap16.bin", "build-manifest.json"})
             with self.assertRaises(FileExistsError):
                 builder.build(output_dir=dest)

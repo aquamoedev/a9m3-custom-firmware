@@ -143,6 +143,10 @@ def build(source: Path = STOCK_CPAPP, output_dir: Path = OUT_DIR, *, profile: st
         "preserved": ["lens ID classifier", "lens information packet filtering", "declared capability fields",
                       "command support", "IS shift cycle clamp", "AF/motor/aperture routines",
                       "cadence table floor", "other 33-ms floor flag", "MMU and boot code", "AP"],
+        "preservation_scope": "Code bytes and local declared fields only; not global runtime timing equivalence",
+        "indirect_effects": (["Nominal interval can cross <=32-ms capture-init threshold and select sequencer mode 2 instead of 1",
+                              "Downstream wait code is unchanged but selected runtime policy can change"]
+                             if profile != "stock" else []),
         "limitations": ["No measured third-party lens metadata", "No full AF-C/hardware timing simulation",
                         "No proven 66-ms vendor-only patch", "No flash instructions or device operations"],
     }
