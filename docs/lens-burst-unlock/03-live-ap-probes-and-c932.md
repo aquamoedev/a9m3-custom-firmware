@@ -453,3 +453,66 @@ were rerun from the beginning and passed:
 | [Sensor cadence](<../../tests/test_lens_sensor_cadence.py>) | 3 |
 | [Stage 2 boundaries](<../../tests/test_lens_stage2_boundaries.py>) | 6 |
 | [Wait chain](<../../tests/test_lens_wait_chain.py>) | 13 |
+
+### Second saved C932 capture: AF-C and continuous drive (offline Session 2)
+
+The already-completed second read-only capture returned `status=captured` in
+**1.719 s**, with `ssh_attempts=1`, `retry_allowed=false`, and `camera_writes=false`.
+This session made **no connection or new acquisition**. The operator reported
+**AF-C + Hi+**; the AP cache independently records AF-C and continuous drive,
+not the Hi+ speed tier. The [sanitized AF-C/continuous fixture](<../../tests/lens_c932_afc_cont_snapshot.json>)
+was exported offline after checking the saved raw capture SHA-256:
+
+`a09332e2050c457d0bb035dedf91e03dd5a8d9f203403e2bfeb7edc198899346`
+
+All nine `END_CACHE_0..8` framed values were extracted from those exact bytes and
+re-decoded with the evidence-backed decoder; the result equals the saved private
+report. Only allowlisted facts are exported, not private transport metadata.
+The captured ELF header/program-header table also matches the sanitized layout.
+
+| AP cache | Exact raw little-endian hex / bytes | Decoded value | Versus MF/single-shot |
+|---|---|---|---|
+| `current_lens_id` | `32c90000` | 51506 / `0xC932` | Unchanged |
+| `current_lens_name` | ASCII `SAMYANG AF 35mm F2.8` + 45 NUL bytes (65 bytes total) | `SAMYANG AF 35mm F2.8` | Unchanged |
+| `lens_version` | `03000900` | 589827 / `0x00090003` | Unchanged |
+| `setting_focus_mode_menu_dial` | `02000000` | 2 / `FOCUS_MODE_MENU_DIAL_AF_C` | `06000000`, 6 / `FOCUS_MODE_MENU_DIAL_MF` -> 2 |
+| `setting_menu_drive_mode` | `01000000` | 1 / `DRIVE_MODE_CONT_SHOOTING` | `00000000`, 0 / `DRIVE_MODE_1_IMAGE_SHOOTING` -> 1 |
+| `setting_time_shift` | `01000000` | 1 / `TIME_SHIFT_OFF` | Unchanged |
+| `spot_boost_shooting_mode` | `00000000` | 0 / `SPOT_BOOST_SHOOTING_MODE_OFF` | Unchanged |
+| `timeshift_prohibited_status` | `00000000` | 0 / `TIMESHIFT_PROHIBITED_STATUS_NOT_PROHIBITED` | Unchanged |
+| `lens_information_pro_lens_type` | `05000000` | 5 / `LENS_INFORMATION_PRO_LENS_TYPE_INVALID` | Unchanged |
+
+Compared with the [first sanitized capture](<../../tests/lens_c932_snapshot.json>),
+**only focus and drive changed**; the other seven raw fields are byte-for-byte
+identical. This establishes that those two caches updated between captures,
+not that the seven unchanged fields are fresh or that either batch was atomic.
+The earlier MF/single-shot-only limitation above is historical, not the current
+inventory of saved observations.
+
+The [C932 regressions](<../../tests/test_lens_real_id_c932.py>) feed each decoded
+focus enum into the existing stock-hash-pinned `FocusAP` Unicorn helper in the
+[stage-2 suite](<../../tests/test_lens_stage2_boundaries.py>). Stock AP instructions
+at `0x330ADF4` produce still-focus message byte 8 as **AP 2 -> CP still AF mode 3**,
+versus **AP 6 -> CP 0** for the earlier MF capture. Still shooting, change=0 and
+spot=0 are controlled replay inputs. This is **offline stock-AP instruction
+replay of observed AP enums**, not observation of a live CP message or CP state.
+
+Evidence boundaries remain explicit:
+
+- `DRIVE_MODE_CONT_SHOOTING=1` does **not** independently distinguish **Hi+ from
+  Hi/Mid/Lo**. `operator_reported_mode="AF-C + Hi+"` is separate from AP evidence;
+  `ap_cache_distinguishes_hiplus_tier=false`.
+- `snapshot_atomic=false` and `cache_freshness_verified=false`; freshness of the
+  seven unchanged caches remains unverified.
+- `loaded_scoped_instruction_identity_verified=true` covers 70 executable ranges
+  from 91 offline proof ranges. `full_live_image_identity_verified=false` and
+  `installed_regular_file_identity_verified=false` remain unchanged.
+- `cp_capability_vector=null`, including whether C932 declares `0x4A`, and
+  `effective_burst_limit=null`. No physical burst rate, CP response or safety
+  conclusion follows from this differential observation.
+- The builder is untouched and `hardware_ready=false`; this session creates no
+  firmware and authorizes no live follow-up.
+
+Session 2 adds three C932 tests (11 total); the current ten-suite serial result
+is recorded in the [lean index](<../lens-burst-unlock-analysis.md>). Historical
+verification totals above remain unchanged.

@@ -49,6 +49,88 @@ class SavedCapture(unittest.TestCase):
                            'raw_capture_sha256': 'd0db4cce3737b32f4be914c8a3f66b6f899d86ef1e778d158b39edb6e6c7728e'}.items():
             self.assertEqual(saved[key], value)
 
+    def test_afc_cont_exact_nine_fields_and_observation_boundaries(self):
+        saved = json.loads((HERE / 'lens_c932_afc_cont_snapshot.json').read_text())
+        values = {
+            'current_lens_id': ('32c90000', 51506, None),
+            'lens_version': ('03000900', 589827, None),
+            'setting_focus_mode_menu_dial': ('02000000', 2, 'FOCUS_MODE_MENU_DIAL_AF_C'),
+            'setting_menu_drive_mode': ('01000000', 1, 'DRIVE_MODE_CONT_SHOOTING'),
+            'setting_time_shift': ('01000000', 1, 'TIME_SHIFT_OFF'),
+            'spot_boost_shooting_mode': ('00000000', 0, 'SPOT_BOOST_SHOOTING_MODE_OFF'),
+            'timeshift_prohibited_status': ('00000000', 0, 'TIMESHIFT_PROHIBITED_STATUS_NOT_PROHIBITED'),
+            'lens_information_pro_lens_type': ('05000000', 5, 'LENS_INFORMATION_PRO_LENS_TYPE_INVALID'),
+        }
+        blobs = {k: bytes.fromhex(v) for k, v in saved['raw_fields_hex'].items()}
+        self.assertEqual(set(blobs), set(values) | {'current_lens_name'})
+        decoded = ram.decode_caches(ram.load_evidence(), blobs)
+        self.assertEqual(decoded, saved['decoded'])
+        for name, (raw, value, enum) in values.items():
+            with self.subTest(field=name):
+                self.assertEqual(blobs[name].hex(), raw)
+                self.assertEqual(decoded[name], {'raw_u32': value, 'enum': enum})
+        self.assertEqual(blobs['current_lens_name'], b'SAMYANG AF 35mm F2.8'.ljust(65, b'\0'))
+        self.assertEqual(decoded['current_lens_name'], 'SAMYANG AF 35mm F2.8')
+        self.assertEqual(decoded['raw_16_bit_id_candidate'], 0xC932)
+        self.assertIs(decoded['cache_freshness_verified'], False)
+        for key in ('cp_capability_vector', 'effective_burst_limit'):
+            self.assertIsNone(decoded[key])
+            self.assertIsNone(saved[key])
+        for key in ('camera_writes', 'snapshot_atomic', 'retry_allowed',
+                    'full_live_image_identity_verified', 'installed_regular_file_identity_verified',
+                    'ap_cache_distinguishes_hiplus_tier', 'cache_freshness_verified'):
+            self.assertIs(saved[key], False)
+        self.assertIs(saved['loaded_scoped_instruction_identity_verified'], True)
+        for key, value in {
+                'schema': 1, 'status': 'captured', 'elapsed_seconds': 1.719, 'ssh_attempts': 1,
+                'offline_proof_ranges': 91, 'loaded_instruction_ranges': 70,
+                'operator_reported_mode': 'AF-C + Hi+',
+                'raw_capture_sha256': 'a09332e2050c457d0bb035dedf91e03dd5a8d9f203403e2bfeb7edc198899346',
+                'observed_changes_vs_mf_single_shot': [
+                    'setting_focus_mode_menu_dial', 'setting_menu_drive_mode']}.items():
+            self.assertEqual(saved[key], value)
+
+    def test_afc_cont_only_two_fields_changed(self):
+        before = json.loads((HERE / 'lens_c932_snapshot.json').read_text())
+        after = json.loads((HERE / 'lens_c932_afc_cont_snapshot.json').read_text())
+        old, new = before['raw_fields_hex'], after['raw_fields_hex']
+        self.assertEqual(set(old), set(new))
+        changed = {key for key in old if old[key] != new[key]}
+        self.assertEqual(changed, {'setting_focus_mode_menu_dial', 'setting_menu_drive_mode'})
+        self.assertEqual(changed, set(after['observed_changes_vs_mf_single_shot']))
+        self.assertEqual(len(set(old) - changed), 7)
+        for key in set(old) - changed:
+            with self.subTest(unchanged=key):
+                self.assertEqual(old[key], new[key])
+                self.assertEqual(bytes.fromhex(old[key]), bytes.fromhex(new[key]))
+        for key, prior, current in (
+                ('setting_focus_mode_menu_dial', (6, 'FOCUS_MODE_MENU_DIAL_MF'),
+                 (2, 'FOCUS_MODE_MENU_DIAL_AF_C')),
+                ('setting_menu_drive_mode', (0, 'DRIVE_MODE_1_IMAGE_SHOOTING'),
+                 (1, 'DRIVE_MODE_CONT_SHOOTING'))):
+            for saved, (value, enum) in ((before, prior), (after, current)):
+                self.assertEqual(int.from_bytes(bytes.fromhex(saved['raw_fields_hex'][key]), 'little'), value)
+                self.assertEqual(saved['decoded'][key], {'raw_u32': value, 'enum': enum})
+
+    def test_observed_focus_enums_in_offline_stock_ap_replay(self):
+        # Reuse the AP Unicorn subclass with bounded stock focus-message instructions.
+        # This is NOT a live CP observation; other replay inputs are controlled, not captured.
+        from test_lens_stage2_boundaries import FocusAP
+        ap = FocusAP(model.builder.STOCK_AP.read_bytes())
+        for fixture, ap_mode, cp_still_mode in (
+                ('lens_c932_snapshot.json', 6, 0),
+                ('lens_c932_afc_cont_snapshot.json', 2, 3)):
+            with self.subTest(fixture=fixture):
+                saved = json.loads((HERE / fixture).read_text())
+                blobs = {k: bytes.fromhex(v) for k, v in saved['raw_fields_hex'].items()}
+                observed = ram.decode_caches(ram.load_evidence(), blobs)
+                mode = observed['setting_focus_mode_menu_dial']['raw_u32']
+                self.assertEqual(mode, ap_mode)
+                message = ap.focus(mode, change=0, shooting=0, spot=0)
+                self.assertEqual(message[8], cp_still_mode)
+                self.assertEqual(ap.trace[0], 0x330ADF4)
+                self.assertTrue(all(0x330ADF4 <= pc < 0x330B040 for pc in ap.trace))
+
     def test_sanitized_fixture_hygiene(self):
         # Descriptive SSH comments and ssh_attempts metadata are not transports.
         patterns = (
@@ -58,7 +140,8 @@ class SavedCapture(unittest.TestCase):
             r'/(?:home|Users)/', r'\\\\[\w.-]+\\', r'\bid_(?:rsa|ed25519)\b',
             r'(?i)\b(?:serial(?:_number)?|endpoint|hostname|private_key)\s*[=:]\s*[\"\']?\w+',
         )
-        for name in ('lens_c932_snapshot.json', 'lens_probe_protocol_fixture.py', 'lens_c932_replay.py'):
+        for name in ('lens_c932_snapshot.json', 'lens_c932_afc_cont_snapshot.json',
+                     'lens_probe_protocol_fixture.py', 'lens_c932_replay.py'):
             text = (HERE / name).read_text(encoding='utf-8')
             with self.subTest(file=name):
                 for pattern in patterns:

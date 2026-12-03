@@ -3,7 +3,7 @@
 ## Executive status
 
 **Offline research only: not a proven 15-fps unlock and not hardware-ready.**
-`hardware_ready=false`. The builder is unchanged by this documentation refactor.
+`hardware_ready=false`. The builder remains unchanged in Session 2.
 Its default remains stock; the acknowledged one-byte cadence experiment is not
 proof of higher physical AF-C frame rate or of safe lens operation.
 
@@ -12,7 +12,7 @@ All original prose, tables, addresses, hashes, caveats, and checkpoint history
 are retained in the topic documents. Original section numbering is preserved,
 including the two historical section-15 headings; it is not a new chronology.
 
-Task A performs no SSH, camera access, acquisition, or deployment.
+Session 2 performs no SSH, camera access, acquisition, or deployment.
 Historical live probes were explicitly authorized and strictly read-only.
 Their records do not authorize any future probe, instrumentation, or write.
 
@@ -27,7 +27,7 @@ Their records do not authorize any future probe, instrumentation, or write.
 | C932 cadence-only replay | Hi+ 8 ms / queued mode 2; stock command inventory retained | Queued mode is not physical frame rate |
 | Command-mask diagnostic | 66 to 99 admitted commands under a full synthetic declaration vector | In-memory diagnostic only; not a builder profile |
 | AP identity proof | 91 offline ranges; 70 loaded executable scoped ranges | Neither whole-live-image nor installed-file identity is verified |
-| Lens regression coverage | Ten suites, 96/96 PASS, zero skips | Bounded offline tests; not a whole-camera or all-repository claim |
+| Lens regression coverage | Ten suites, 99/99 PASS, zero skips | Bounded offline tests; not a whole-camera or all-repository claim |
 
 ## Topic directory
 
@@ -67,11 +67,25 @@ See topic 04 for exact hashes, coordinates, closure limits, and regression scope
 - Read topic 03 for the latest saved C932 observations and their explicit split
   from synthetic stock-CP model inferences.
 - Earlier checkpoint counts, failed probes, and unknown-lens statements remain
-  historical evidence. The final C932 section records the later successful
-  acquisition and its historical nine-suite total rather than erasing that history.
+  historical evidence. Topic 03 retains the first acquisition and nine-suite total,
+  then adds the AF-C/continuous differential observation without erasing history.
 - Read topic 04 for the offline channel audit and its explicit residuals.
 - Supplementary archived-dump results and numeric AP-to-CP binding are retained
   intact in topic 02 §9; the later named AF binding is in topic 01 §14.
+
+## AF-C / continuous differential observation
+
+Session 2 is entirely offline; the second read-only capture had already succeeded
+in **1.719 s**. [Topic 03](<lens-burst-unlock/03-live-ap-probes-and-c932.md>) records
+its digest and exact nine fields; the [sanitized fixture](<../tests/lens_c932_afc_cont_snapshot.json>)
+contains no private transport metadata. Only focus **MF 6 -> AF-C 2** and drive
+**single-shot 0 -> continuous 1** changed; seven raw fields are identical.
+Operator-reported **Hi+** is separate: `DRIVE_MODE_CONT_SHOOTING=1` does not
+independently distinguish Hi+ from Hi/Mid/Lo. Offline stock-AP replay maps the
+observed AF-C **2 -> CP still mode 3**, versus MF **6 -> CP 0**; this is not live
+CP observation. `snapshot_atomic=false` and `cache_freshness_verified=false`;
+unchanged-cache freshness, declared `0x4A`, CP capability vector and effective
+physical burst rate remain unverified. No builder change or hardware promotion.
 
 ## Two gates, two distinct claims
 
@@ -107,7 +121,7 @@ certificate. Exact masks, downstream addresses, timers, and outputs are in 03.
 - Historical cache reads were non-atomic; cache freshness remains unverified.
 - `cp_capability_vector=null` and `effective_burst_limit=null` remain unknown.
 - No camera writes, network operations, private-key reads, or live retries are
-  part of Task C. Protected backup/experimental paths stay untouched.
+  part of Session 2. Protected backup/experimental paths stay untouched.
 
 ## Serial regression verification
 
@@ -123,26 +137,26 @@ The detailed historical verification records remain in topics 01 and 03.
 | [CP observation channels](<../tests/test_lens_cp_channels.py>) | 12 |
 | [Live capture](<../tests/test_lens_live_capture.py>) | 12 |
 | [RAM/protocol](<../tests/test_lens_ram_readonly.py>) | 22 |
-| [Real C932 ID](<../tests/test_lens_real_id_c932.py>) | 8 |
+| [Real C932 ID](<../tests/test_lens_real_id_c932.py>) | 11 |
 | [Sensor cadence](<../tests/test_lens_sensor_cadence.py>) | 3 |
 | [Stage 2 boundaries](<../tests/test_lens_stage2_boundaries.py>) | 6 |
 | [Wait chain](<../tests/test_lens_wait_chain.py>) | 13 |
-| **Total** | **96** |
+| **Total** | **99** |
 
-Task C reruns all ten suites serially: **96/96 PASS, zero failures,
+Session 2 reran all ten suites serially: **99/99 PASS, zero failures,
 zero errors, zero skips**. This does not claim all repository functions pass or
 replace the explicit historical custom-sound opt-in test limitation in topic 01.
 
 ## Preservation and scope
 
 Each original top-level section appears exactly once in the topic documents.
-Section bodies are unchanged except for relative Markdown link relocation.
+Historical section bodies retain their relative Markdown link relocation.
 The original introductory title/preamble is retained with the first topic.
 Breadcrumbs point back to this index; every relative file link is checked on disk.
 
-The [builder](<../build_a9m3_lens_unlock.py>) and prior tests remain unchanged.
-Task C includes only this index, topic 04, and the new offline channel suite.
-Modules 01–03 retain their original section bodies and historical checkpoints.
+The [builder](<../build_a9m3_lens_unlock.py>) remains unchanged. Session 2 adds
+the sanitized AF-C fixture and three C932 tests, updates this index, and appends
+topic 03; other suites and historical checkpoints remain unchanged.
 Untracked working material and channel data are excluded from the commit.
 
 ## Remaining research
