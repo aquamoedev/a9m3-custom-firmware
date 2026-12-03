@@ -123,6 +123,18 @@ certificate. Exact masks, downstream addresses, timers, and outputs are in 03.
 - No camera writes, network operations, private-key reads, or live retries are
   part of Session 2. Protected backup/experimental paths stay untouched.
 
+## Third saved capture: AF-C + H (Hi)
+
+The [sanitized Hi fixture](<../tests/lens_c932_afc_hi_snapshot.json>) records a
+historical **2.141 s** read-only capture: **15 caches / 121 bytes / 162 proof ranges**.
+All nine original caches equal capture #2; only AF-C and continuous drive differ
+from capture #1. Six new AP settings record **HI=1, limited LOW=2**, and dial
+**Hi+ 0/120 fps, Hi 0/30 fps, Mid 2/15 fps, Lo 4/5 fps** (enum labels only).
+Earlier captures omitted those six caches: no live Hi+ -> Hi differential exists.
+These are not measured sensor cadence, lens FPS-cap proof, or CP capabilities.
+See [topic 03](<lens-burst-unlock/03-live-ap-probes-and-c932.md>) for exact identities,
+scoped verification and non-atomic/freshness limits. This session is entirely offline.
+
 ## Serial regression verification
 
 Run from the repository root with the existing adjacent Python environment.
@@ -136,14 +148,14 @@ The detailed historical verification records remain in topics 01 and 03.
 | [Archived cadence](<../tests/test_lens_archived_cadence.py>) | 3 |
 | [CP observation channels](<../tests/test_lens_cp_channels.py>) | 12 |
 | [Live capture](<../tests/test_lens_live_capture.py>) | 12 |
-| [RAM/protocol](<../tests/test_lens_ram_readonly.py>) | 22 |
-| [Real C932 ID](<../tests/test_lens_real_id_c932.py>) | 11 |
+| [RAM/protocol](<../tests/test_lens_ram_readonly.py>) | 26 |
+| [Real C932 ID](<../tests/test_lens_real_id_c932.py>) | 14 |
 | [Sensor cadence](<../tests/test_lens_sensor_cadence.py>) | 3 |
 | [Stage 2 boundaries](<../tests/test_lens_stage2_boundaries.py>) | 6 |
 | [Wait chain](<../tests/test_lens_wait_chain.py>) | 13 |
-| **Total** | **99** |
+| **Total** | **106** |
 
-Session 2 reran all ten suites serially: **99/99 PASS, zero failures,
+After all edits, all ten suites passed serially: **106/106 PASS, zero failures,
 zero errors, zero skips**. This does not claim all repository functions pass or
 replace the explicit historical custom-sound opt-in test limitation in topic 01.
 
@@ -154,9 +166,10 @@ Historical section bodies retain their relative Markdown link relocation.
 The original introductory title/preamble is retained with the first topic.
 Breadcrumbs point back to this index; every relative file link is checked on disk.
 
-The [builder](<../build_a9m3_lens_unlock.py>) remains unchanged. Session 2 adds
-the sanitized AF-C fixture and three C932 tests, updates this index, and appends
-topic 03; other suites and historical checkpoints remain unchanged.
+The [builder](<../build_a9m3_lens_unlock.py>) remains unchanged (`hardware_ready=false`).
+This commit adds the sanitized Hi capture, extends RAM evidence and regressions,
+and updates this index and topic 03; historical checkpoints remain unchanged.
+Protected backup/experimental paths and untracked working material stay untouched.
 Untracked working material and channel data are excluded from the commit.
 
 ## Remaining research

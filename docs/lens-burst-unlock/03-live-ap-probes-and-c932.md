@@ -516,3 +516,56 @@ Evidence boundaries remain explicit:
 Session 2 adds three C932 tests (11 total); the current ten-suite serial result
 is recorded in the [lean index](<../lens-burst-unlock-analysis.md>). Historical
 verification totals above remain unchanged.
+
+### Third saved C932 capture: AF-C + H (Hi), expanded AP caches
+
+The [self-contained RAM evidence](<../../tests/lens_ram_readonly_evidence.json>)
+extends the read-only probe from **9 caches / 97 bytes / 91 proof ranges** to
+**15 caches / 121 bytes / 162 stock==Custom-LUT proof ranges**. The expanded
+probe's recorded offline self-tests passed **9/9**; this is separate from the
+repository regression totals below. Six newly proved caches are each **4 bytes**:
+
+| AP cache | Property ID | Getter / RAM address | Capture #3 value |
+|---|---|---|---|
+| `setting_drive_mode_cont_shooting` | `0x851` | `0x28579BC` / `0x7B96CD0` | 1 / `HI` |
+| `setting_drive_mode_cont_shooting_limited` | `0x852` | `0x28579E4` / `0x7B96CF8` | 2 / `LOW` |
+| `setting_drive_mode_dial_hi_plus_in_electric_shutter` | `0x596` | Evidence-backed 4-byte cache | 0 / 120 fps setting |
+| `setting_drive_mode_dial_hi_in_electric_shutter` | `0x597` | Evidence-backed 4-byte cache | 0 / 30 fps setting |
+| `setting_drive_mode_dial_mid_in_electric_shutter` | `0x598` | Evidence-backed 4-byte cache | 2 / 15 fps setting |
+| `setting_drive_mode_dial_lo_in_electric_shutter` | `0x599` | Evidence-backed 4-byte cache | 4 / 5 fps setting |
+
+The already-completed third live read-only capture, operator-reported **AF-C +
+H (Hi)**, is preserved in the [sanitized Hi fixture](<../../tests/lens_c932_afc_hi_snapshot.json>).
+It completed in **2.141 s**, with `ssh_attempts=1`, `retry_allowed=false`,
+`camera_writes=false`, and raw SHA-256 (`raw_capture_sha256` in the fixture):
+
+`c1017bd846184c6e01805f64c3a38477fbdd844718a6c49016fad20869e57259`
+
+All **nine original caches match capture #2 (AF-C + Hi+) verbatim**. Against
+capture #1 (MF + single), exactly the same two caches differ:
+`setting_focus_mode_menu_dial` is 2 / `FOCUS_MODE_MENU_DIAL_AF_C`, and
+`setting_menu_drive_mode` is 1 / `DRIVE_MODE_CONT_SHOOTING`. The seven other
+original raw fields remain identical. The new continuous-shooting cache records
+`HI`; unlike the generic drive cache, it distinguishes the configured tier.
+
+Boundaries remain strict:
+
+- Captures #1 and #2 **did not probe the six new caches**. There is therefore
+  **no live Hi+ -> Hi differential** for those caches, including the limited cache.
+- The limited and four electronic-shutter dial caches are **AP settings**, not
+  measured physical sensor cadence, not proof of a lens-dependent effective FPS
+  cap, and not CP capability observations. Enum fps labels are settings only.
+- `loaded_scoped_instruction_identity_verified=true` covers **123 loaded
+  instruction ranges** from 162 offline proofs; `full_live_image_identity_verified=false`
+  and `installed_regular_file_identity_verified=false` remain explicit.
+- `snapshot_atomic=false`, `cache_freshness_verified=false`,
+  `cp_capability_vector=null`, and `effective_burst_limit=null`; unchanged cache
+  bytes do not establish freshness or an atomic camera state.
+- This documentation/verification session is **entirely offline**, with no SSH,
+  camera access, network operations, or new acquisition. Transport counts above
+  describe saved historical evidence only. The builder remains unchanged with
+  `hardware_ready=false`; no firmware is produced or live follow-up authorized.
+
+The updated RAM/protocol and C932 suites contain **26** and **14** tests. All ten
+suites were rerun serially after documentation edits: **106/106 PASS, 0 failures,
+0 errors, 0 skips**. Historical checkpoints above retain their original totals.

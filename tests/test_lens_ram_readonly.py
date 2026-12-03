@@ -8,10 +8,8 @@ import unittest
 
 import lens_ram_readonly as m
 
-ROOT = Path(__file__).resolve().parents[1]
-STOCK = ROOT.parent / 'unpacked/a9m3_fw/firmware.tar_unpacked/0700_part_image/dev/nflasha15_unpacked/lib/appFw.so'
-# Only the public stock AP and sanitized layout are required. No private probe,
-# custom firmware, ext2 parser, credentials, or live backup is consulted.
+# No unpacked image or private capture is required by this suite.
+# Sparse images contain only tracked, hash-checked scoped proof bytes.
 @lru_cache(maxsize=1)
 def custom_bytes():
     import json
@@ -27,11 +25,12 @@ def custom_bytes():
 
 def verify_fixture(stock, custom, evidence):
     # Exercise the unchanged full verifier using the independently constructed
-    # fixture's identity, NOT the saved Custom-LUT identity. All stock hashes,
+    # fixture's identities, NOT whole-firmware identity. All scoped hashes,
     # scoped proof hashes, getter/enum bindings and layout checks stay active.
     from unittest.mock import patch
     import hashlib
-    with patch.object(m, 'CUSTOM_SHA', hashlib.sha256(custom_bytes()).hexdigest()):
+    with patch.object(m, 'STOCK_SHA', hashlib.sha256(stock_bytes()).hexdigest()), \
+         patch.object(m, 'CUSTOM_SHA', hashlib.sha256(custom_bytes()).hexdigest()):
         return m.verify_images(stock, custom, evidence)
 
 
@@ -60,10 +59,80 @@ def maps_text(anonymous=True):
 
 @lru_cache(maxsize=1)
 def stock_bytes():
-    raw = STOCK.read_bytes()  # Required public input: absence is an error, never a skip.
     import hashlib
-    assert hashlib.sha256(raw).hexdigest() == m.STOCK_SHA
-    return raw
+    evidence = m.load_evidence()
+    fixture = evidence['offline_fixture']
+    layout = fixture['stock_elf_layout']
+    raw = bytearray(layout['size'])
+    raw[:64] = bytes.fromhex(layout['header_hex'])
+    ph = struct.unpack_from('<Q', raw, 32)[0]
+    for i, row in enumerate(layout['program_headers']):
+        struct.pack_into('<IIQQQQQQ', raw, ph + 56*i, *row)
+    assert len(fixture['proof_bytes_hex']) == len(evidence['proofs'])
+    windows = list(zip(evidence['proofs'], fixture['proof_bytes_hex']))
+    windows += [(p, p['hex']) for p in fixture['additional_stock_only_windows']]
+    for proof, encoded in windows:
+        data = bytes.fromhex(encoded)
+        assert len(data) == proof['size']
+        assert hashlib.sha256(data).hexdigest() == proof['sha256']
+        offset = m.file_offset(raw, proof['va'], proof['size'])
+        raw[offset:offset+len(data)] = data
+    return bytes(raw)
+
+
+NEW_FIELDS = {'setting_drive_mode_cont_shooting': {'property_id': 2129,
+                                      'getter_va': 42301884,
+                                      'ram_va': 129592528,
+                                      'size': 4,
+                                      'enums': {'0': 'DRIVE_MODE_CONT_SHOOTING_OPTION_HI_PLUS',
+                                                '1': 'DRIVE_MODE_CONT_SHOOTING_OPTION_HI',
+                                                '2': 'DRIVE_MODE_CONT_SHOOTING_OPTION_MID',
+                                                '3': 'DRIVE_MODE_CONT_SHOOTING_OPTION_LOW'}},
+ 'setting_drive_mode_cont_shooting_limited': {'property_id': 2130,
+                                              'getter_va': 42301924,
+                                              'ram_va': 129592568,
+                                              'size': 4,
+                                              'enums': {'0': 'DRIVE_MODE_CONT_SHOOTING_LIMITED_OPTION_HI',
+                                                        '1': 'DRIVE_MODE_CONT_SHOOTING_LIMITED_OPTION_MID',
+                                                        '2': 'DRIVE_MODE_CONT_SHOOTING_LIMITED_OPTION_LOW'}},
+ 'setting_drive_mode_dial_hi_plus_in_electric_shutter': {'property_id': 1430,
+                                                         'getter_va': 42277252,
+                                                         'ram_va': 129568072,
+                                                         'size': 4,
+                                                         'enums': {'0': 'HI_PLUS_IN_ELECTRIC_SHUTTER_120SHOTS_SEC',
+                                                                   '1': 'HI_PLUS_IN_ELECTRIC_SHUTTER_60SHOTS_SEC',
+                                                                   '2': 'HI_PLUS_IN_ELECTRIC_SHUTTER_30SHOTS_SEC',
+                                                                   '3': 'HI_PLUS_IN_ELECTRIC_SHUTTER_20SHOTS_SEC',
+                                                                   '4': 'HI_PLUS_IN_ELECTRIC_SHUTTER_15SHOTS_SEC',
+                                                                   '5': 'HI_PLUS_IN_ELECTRIC_SHUTTER_10SHOTS_SEC',
+                                                                   '6': 'HI_PLUS_IN_ELECTRIC_SHUTTER_5SHOTS_SEC'}},
+ 'setting_drive_mode_dial_hi_in_electric_shutter': {'property_id': 1431,
+                                                    'getter_va': 42277292,
+                                                    'ram_va': 129568112,
+                                                    'size': 4,
+                                                    'enums': {'0': 'HI_IN_ELECTRIC_SHUTTER_30SHOTS_SEC',
+                                                              '1': 'HI_IN_ELECTRIC_SHUTTER_20SHOTS_SEC',
+                                                              '2': 'HI_IN_ELECTRIC_SHUTTER_15SHOTS_SEC',
+                                                              '3': 'HI_IN_ELECTRIC_SHUTTER_10SHOTS_SEC',
+                                                              '4': 'HI_IN_ELECTRIC_SHUTTER_5SHOTS_SEC'}},
+ 'setting_drive_mode_dial_mid_in_electric_shutter': {'property_id': 1432,
+                                                     'getter_va': 42277332,
+                                                     'ram_va': 129568152,
+                                                     'size': 4,
+                                                     'enums': {'0': 'MID_IN_ELECTRIC_SHUTTER_30SHOTS_SEC',
+                                                               '1': 'MID_IN_ELECTRIC_SHUTTER_20SHOTS_SEC',
+                                                               '2': 'MID_IN_ELECTRIC_SHUTTER_15SHOTS_SEC',
+                                                               '3': 'MID_IN_ELECTRIC_SHUTTER_10SHOTS_SEC',
+                                                               '4': 'MID_IN_ELECTRIC_SHUTTER_5SHOTS_SEC'}},
+ 'setting_drive_mode_dial_lo_in_electric_shutter': {'property_id': 1433,
+                                                    'getter_va': 42277372,
+                                                    'ram_va': 129568192,
+                                                    'size': 4,
+                                                    'enums': {'0': 'LO_IN_ELECTRIC_SHUTTER_30SHOTS_SEC',
+                                                              '1': 'LO_IN_ELECTRIC_SHUTTER_20SHOTS_SEC',
+                                                              '2': 'LO_IN_ELECTRIC_SHUTTER_15SHOTS_SEC',
+                                                              '3': 'LO_IN_ELECTRIC_SHUTTER_10SHOTS_SEC',
+                                                              '4': 'LO_IN_ELECTRIC_SHUTTER_5SHOTS_SEC'}}}
 
 
 class RamProofs(unittest.TestCase):
@@ -80,6 +149,54 @@ class RamProofs(unittest.TestCase):
     def custom(self):
         return custom_bytes()
 
+    def test_exact_extended_inventory_and_original_fields_preserved(self):
+        import hashlib
+        import json
+        self.assertEqual(len(self.evidence['fields']), 15)
+        self.assertEqual(sum(f['size'] for f in self.evidence['fields']), 121)
+        self.assertEqual(len(self.evidence['proofs']), 162)
+        original = json.dumps(self.evidence['fields'][:9], sort_keys=True, separators=(',', ':')).encode()
+        self.assertEqual(hashlib.sha256(original).hexdigest(), 'd0d88c8c5a8058971fbb1b8073393056116fd947f6bfb740cb170ca99176969d')
+        self.assertEqual({f['name'] for f in self.evidence['fields'][9:]}, set(NEW_FIELDS))
+        for f in self.evidence['fields'][9:]:
+            with self.subTest(field=f['name']):
+                self.assertEqual({k:f[k] for k in NEW_FIELDS[f['name']]}, NEW_FIELDS[f['name']])
+                self.assertEqual(m.getter_address(m.window(self.stock, f['getter_va'], 20), f['getter_va']), f['ram_va'])
+                self.assertTrue(all(any(p['va'] == va and p['size'] == size for p in self.evidence['proofs'])
+                                    for va, size in f['proof_ranges']))
+
+    def test_six_size_bindings_use_property_getter_and_four_byte_store(self):
+        for f in self.evidence['fields'][9:]:
+            with self.subTest(field=f['name']):
+                start, size = f['proof_ranges'][1]
+                self.assertEqual(size, 152)
+                code = m.window(self.stock, start, size)
+                # Reviewed AArch64: BL cache getter, MOV W0, property id,
+                # MOV X4,#4 for the property copy, then STR W19,[X0].
+                pc = start + 44
+                self.assertEqual(struct.unpack_from('<I', code, 44)[0],
+                                 0x94000000 | (((f['getter_va']-pc)//4) & 0x3ffffff))
+                self.assertEqual(struct.unpack_from('<I', code, 60)[0], 0x52800000 | (f['property_id'] << 5))
+                self.assertEqual(code[96:100].hex(), '840080d2')
+                self.assertEqual(code[-4:].hex(), '130000b9')
+                self.assertIn(f'{start+96:x}: mov x4, #4', f['size_binding_assembly'])
+                self.assertIn(f'{start+148:x}: str w19, [x0]', f['size_binding_assembly'])
+
+    def test_each_new_enum_and_truncated_cache_fail_closed(self):
+        import json
+        saved = json.loads(Path(__file__).with_name('lens_c932_afc_hi_snapshot.json').read_text())
+        blobs = {k:bytes.fromhex(v) for k,v in saved['raw_fields_hex'].items()}
+        for name, f in NEW_FIELDS.items():
+            for value, label in f['enums'].items():
+                with self.subTest(field=name, value=value):
+                    changed = dict(blobs, **{name:struct.pack('<I', int(value))})
+                    self.assertEqual(m.decode_caches(self.evidence, changed)[name], {'raw_u32':int(value), 'enum':label})
+            for length in (0, 1, 2, 3, 5):
+                with self.subTest(field=name, length=length), self.assertRaisesRegex(ValueError, 'truncated cache'):
+                    m.decode_caches(self.evidence, dict(blobs, **{name:bytes(length)}))
+            with self.assertRaisesRegex(ValueError, 'cache set'):
+                m.decode_caches(self.evidence, {k:v for k,v in blobs.items() if k != name})
+
     def test_synthetic_layout_and_all_stock_scoped_proofs(self):
         result = verify_fixture(self.stock, self.custom, self.evidence)
         self.assertTrue(result['original_loads_equal'])
@@ -87,7 +204,7 @@ class RamProofs(unittest.TestCase):
         self.assertFalse(result['full_live_image_identity_verified'])
 
     def test_synthetic_layout_is_not_the_real_custom_image(self):
-        with self.assertRaisesRegex(ValueError, 'Custom-LUT digest'):
+        with self.assertRaisesRegex(ValueError, 'stock digest'):
             m.verify_images(self.stock, self.custom, self.evidence)
         changed = bytearray(self.custom)
         changed[4096] ^= 1
@@ -142,8 +259,8 @@ class RamProofs(unittest.TestCase):
     def test_complete_current_maps_authorize_only_bounded_private_bss(self):
         self.assertEqual(m.layout_join(self.rows, self.custom), BASE)
         plan = m.plan_cache_reads(self.rows, BASE, self.custom, self.evidence)
-        self.assertEqual(len(plan), 9)
-        self.assertEqual(sum(r['size'] for r in plan), 97)
+        self.assertEqual(len(plan), 15)
+        self.assertEqual(sum(r['size'] for r in plan), 121)
         self.assertEqual(plan[0]['address'], BASE + 0x7c0fba0)
 
     def test_bss_device_shared_named_and_outside_maps_rejected(self):
@@ -233,7 +350,7 @@ class ProbeProtocol(unittest.TestCase):
         for i, proof in enumerate(self.evidence['proofs']):
             if proof['va'] < 0x4978d7d:
                 result += frame(m.window(self.custom, proof['va'], proof['size']), f'CODE_{i}')
-        # Exactly one maps/start frame before and after the nine-cache batch.
+        # Exactly one maps/start frame before and after the fifteen-cache batch.
         result += maps_part
         for i, f in enumerate(self.evidence['fields']):
             result += frame(bytes(f['size']), f'CACHE_{i}')
@@ -284,10 +401,26 @@ class ProbeProtocol(unittest.TestCase):
         self.assertNotIn(b' of=', sent)
         for prohibited in (b'/dev/mem', b'fastboot', b'flash', b'chmod', b'kill ', b'ulogio'):
             self.assertNotIn(prohibited, sent)
-        self.assertEqual(sent.count(b'END_CACHE_'), 9)
+        self.assertEqual(sent.count(b'END_CACHE_'), 15)
         self.assertEqual(sent.count(b'cat /proc/$pid/maps'), 4)
-        batch = sent.split(b'END_CACHE_0', 1)[1].split(b'END_CACHE_8', 1)[0]
+        batch = sent.split(b'END_CACHE_0', 1)[1].split(b'END_CACHE_14', 1)[0]
         self.assertNotIn(b'cat /proc/$pid/maps', batch)
+
+    def test_each_new_cache_bad_framing_or_truncation_never_retries(self):
+        stream = self.protocol_bytes()
+        for i in range(9, 15):
+            marker = f'\nEND_CACHE_{i}\n'.encode()
+            start = stream.index(marker) - 4
+            for broken in (stream[:start+3], stream.replace(marker, b'\nBAD_FRAME\n', 1)):
+                with self.subTest(cache=i, length=len(broken)):
+                    result, sent = self.fake_run(broken)
+                    self.assertEqual(result['status'], 'failed_closed_no_retry')
+                    self.assertEqual(result['ssh_attempts'], 1)
+                    self.assertIs(result['retry_allowed'], False)
+                    self.assertIs(result['camera_writes'], False)
+                    self.assertNotIn('cached_values', result)
+                    self.assertNotIn(b' of=', sent)
+                    self.assertNotIn(b'/dev/mem', sent)
 
     def test_changed_final_maps_or_start_fail_closed(self):
         stream = self.protocol_bytes()

@@ -479,6 +479,631 @@
         "4": "LENS_INFORMATION_PRO_LENS_TYPE_NONE",
         "5": "LENS_INFORMATION_PRO_LENS_TYPE_INVALID"
       }
+    },
+    {
+      "name": "setting_drive_mode_cont_shooting",
+      "property_id": 2129,
+      "getter_va": 42301884,
+      "ram_va": 129592528,
+      "size": 4,
+      "registration_va": 84209952,
+      "proof_ranges": [
+        [
+          42301884,
+          20
+        ],
+        [
+          44884364,
+          152
+        ],
+        [
+          84209952,
+          24
+        ],
+        [
+          72645330,
+          33
+        ],
+        [
+          94502720,
+          40
+        ],
+        [
+          83941384,
+          64
+        ],
+        [
+          74017416,
+          40
+        ],
+        [
+          74017493,
+          35
+        ],
+        [
+          74017565,
+          36
+        ],
+        [
+          74017638,
+          36
+        ],
+        [
+          42301904,
+          20
+        ]
+      ],
+      "enums": {
+        "0": "DRIVE_MODE_CONT_SHOOTING_OPTION_HI_PLUS",
+        "1": "DRIVE_MODE_CONT_SHOOTING_OPTION_HI",
+        "2": "DRIVE_MODE_CONT_SHOOTING_OPTION_MID",
+        "3": "DRIVE_MODE_CONT_SHOOTING_OPTION_LOW"
+      },
+      "size_binding_assembly": [
+        "2ace18c: mov x29, sp",
+        "2ace190: stp x19, x20, [sp, #0x10]",
+        "2ace194: mov x19, x0",
+        "2ace198: str x21, [sp, #0x20]",
+        "2ace19c: add x20, x29, #0x40",
+        "2ace1a0: bl #0x28579d0",
+        "2ace1a4: ldr w1, [x19]",
+        "2ace1a8: str w1, [x0, #0x10]",
+        "2ace1ac: mov x0, x20",
+        "2ace1b0: bl #0x18f9ccc",
+        "2ace1b4: ldr x19, [x29, #0x48]",
+        "2ace1b8: bl #0x28579bc",
+        "2ace1bc: mov x21, x0",
+        "2ace1c0: bl #0x28579d0",
+        "2ace1c4: stp x21, x0, [x29, #0x50]",
+        "2ace1c8: mov w0, #0x851",
+        "2ace1cc: str x19, [x29, #0x68]",
+        "2ace1d0: strb wzr, [x29, #0x64]",
+        "2ace1d4: strb wzr, [x29, #0x65]",
+        "2ace1d8: str w0, [x29, #0x60]",
+        "2ace1dc: bl #0x28579d0",
+        "2ace1e0: ldr w19, [x0, #0x10]",
+        "2ace1e4: add x3, x29, #0x3c",
+        "2ace1e8: ldr x0, [x29, #0x58]",
+        "2ace1ec: mov x4, #4",
+        "2ace1f0: ldr w1, [x29, #0x60]",
+        "2ace1f4: ldr x2, [x0, #8]",
+        "2ace1f8: str w19, [x29, #0x3c]",
+        "2ace1fc: ldr x0, [x29, #0x68]",
+        "2ace200: cbz x2, #0x2ace24c",
+        "2ace204: bl #0x34595e0",
+        "2ace208: ldr x0, [x29, #0x58]",
+        "2ace20c: ldr x0, [x0, #8]",
+        "2ace210: str w19, [x0]",
+        "2ace214: mov w0, #1",
+        "2ace218: strb w0, [x29, #0x65]",
+        "2ace21c: ldr x0, [x29, #0x50]",
+        "2ace220: str w19, [x0]"
+      ]
+    },
+    {
+      "name": "setting_drive_mode_cont_shooting_limited",
+      "property_id": 2130,
+      "getter_va": 42301924,
+      "ram_va": 129592568,
+      "size": 4,
+      "registration_va": 84209976,
+      "proof_ranges": [
+        [
+          42301924,
+          20
+        ],
+        [
+          44884572,
+          152
+        ],
+        [
+          84209976,
+          24
+        ],
+        [
+          75898986,
+          41
+        ],
+        [
+          94502760,
+          40
+        ],
+        [
+          84009896,
+          48
+        ],
+        [
+          75629178,
+          43
+        ],
+        [
+          75629221,
+          44
+        ],
+        [
+          75629265,
+          44
+        ],
+        [
+          42301944,
+          20
+        ]
+      ],
+      "enums": {
+        "0": "DRIVE_MODE_CONT_SHOOTING_LIMITED_OPTION_HI",
+        "1": "DRIVE_MODE_CONT_SHOOTING_LIMITED_OPTION_MID",
+        "2": "DRIVE_MODE_CONT_SHOOTING_LIMITED_OPTION_LOW"
+      },
+      "size_binding_assembly": [
+        "2ace25c: mov x29, sp",
+        "2ace260: stp x19, x20, [sp, #0x10]",
+        "2ace264: mov x19, x0",
+        "2ace268: str x21, [sp, #0x20]",
+        "2ace26c: add x20, x29, #0x40",
+        "2ace270: bl #0x28579f8",
+        "2ace274: ldr w1, [x19]",
+        "2ace278: str w1, [x0, #0x10]",
+        "2ace27c: mov x0, x20",
+        "2ace280: bl #0x18f9ccc",
+        "2ace284: ldr x19, [x29, #0x48]",
+        "2ace288: bl #0x28579e4",
+        "2ace28c: mov x21, x0",
+        "2ace290: bl #0x28579f8",
+        "2ace294: stp x21, x0, [x29, #0x50]",
+        "2ace298: mov w0, #0x852",
+        "2ace29c: str x19, [x29, #0x68]",
+        "2ace2a0: strb wzr, [x29, #0x64]",
+        "2ace2a4: strb wzr, [x29, #0x65]",
+        "2ace2a8: str w0, [x29, #0x60]",
+        "2ace2ac: bl #0x28579f8",
+        "2ace2b0: ldr w19, [x0, #0x10]",
+        "2ace2b4: add x3, x29, #0x3c",
+        "2ace2b8: ldr x0, [x29, #0x58]",
+        "2ace2bc: mov x4, #4",
+        "2ace2c0: ldr w1, [x29, #0x60]",
+        "2ace2c4: ldr x2, [x0, #8]",
+        "2ace2c8: str w19, [x29, #0x3c]",
+        "2ace2cc: ldr x0, [x29, #0x68]",
+        "2ace2d0: cbz x2, #0x2ace31c",
+        "2ace2d4: bl #0x34595e0",
+        "2ace2d8: ldr x0, [x29, #0x58]",
+        "2ace2dc: ldr x0, [x0, #8]",
+        "2ace2e0: str w19, [x0]",
+        "2ace2e4: mov w0, #1",
+        "2ace2e8: strb w0, [x29, #0x65]",
+        "2ace2ec: ldr x0, [x29, #0x50]",
+        "2ace2f0: str w19, [x0]"
+      ]
+    },
+    {
+      "name": "setting_drive_mode_dial_hi_plus_in_electric_shutter",
+      "property_id": 1430,
+      "getter_va": 42277252,
+      "ram_va": 129568072,
+      "size": 4,
+      "registration_va": 84193176,
+      "proof_ranges": [
+        [
+          42277252,
+          20
+        ],
+        [
+          44769772,
+          152
+        ],
+        [
+          84193176,
+          24
+        ],
+        [
+          75813213,
+          52
+        ],
+        [
+          94481120,
+          40
+        ],
+        [
+          84076200,
+          112
+        ],
+        [
+          75646749,
+          41
+        ],
+        [
+          75646790,
+          40
+        ],
+        [
+          75646830,
+          40
+        ],
+        [
+          75646870,
+          40
+        ],
+        [
+          75646910,
+          40
+        ],
+        [
+          75646950,
+          40
+        ],
+        [
+          75646990,
+          39
+        ],
+        [
+          42277272,
+          20
+        ]
+      ],
+      "enums": {
+        "0": "HI_PLUS_IN_ELECTRIC_SHUTTER_120SHOTS_SEC",
+        "1": "HI_PLUS_IN_ELECTRIC_SHUTTER_60SHOTS_SEC",
+        "2": "HI_PLUS_IN_ELECTRIC_SHUTTER_30SHOTS_SEC",
+        "3": "HI_PLUS_IN_ELECTRIC_SHUTTER_20SHOTS_SEC",
+        "4": "HI_PLUS_IN_ELECTRIC_SHUTTER_15SHOTS_SEC",
+        "5": "HI_PLUS_IN_ELECTRIC_SHUTTER_10SHOTS_SEC",
+        "6": "HI_PLUS_IN_ELECTRIC_SHUTTER_5SHOTS_SEC"
+      },
+      "size_binding_assembly": [
+        "2ab21ec: mov x29, sp",
+        "2ab21f0: stp x19, x20, [sp, #0x10]",
+        "2ab21f4: mov x19, x0",
+        "2ab21f8: str x21, [sp, #0x20]",
+        "2ab21fc: add x20, x29, #0x40",
+        "2ab2200: bl #0x2851998",
+        "2ab2204: ldr w1, [x19]",
+        "2ab2208: str w1, [x0, #0x10]",
+        "2ab220c: mov x0, x20",
+        "2ab2210: bl #0x18f9ccc",
+        "2ab2214: ldr x19, [x29, #0x48]",
+        "2ab2218: bl #0x2851984",
+        "2ab221c: mov x21, x0",
+        "2ab2220: bl #0x2851998",
+        "2ab2224: stp x21, x0, [x29, #0x50]",
+        "2ab2228: mov w0, #0x596",
+        "2ab222c: str x19, [x29, #0x68]",
+        "2ab2230: strb wzr, [x29, #0x64]",
+        "2ab2234: strb wzr, [x29, #0x65]",
+        "2ab2238: str w0, [x29, #0x60]",
+        "2ab223c: bl #0x2851998",
+        "2ab2240: ldr w19, [x0, #0x10]",
+        "2ab2244: add x3, x29, #0x3c",
+        "2ab2248: ldr x0, [x29, #0x58]",
+        "2ab224c: mov x4, #4",
+        "2ab2250: ldr w1, [x29, #0x60]",
+        "2ab2254: ldr x2, [x0, #8]",
+        "2ab2258: str w19, [x29, #0x3c]",
+        "2ab225c: ldr x0, [x29, #0x68]",
+        "2ab2260: cbz x2, #0x2ab22ac",
+        "2ab2264: bl #0x34595e0",
+        "2ab2268: ldr x0, [x29, #0x58]",
+        "2ab226c: ldr x0, [x0, #8]",
+        "2ab2270: str w19, [x0]",
+        "2ab2274: mov w0, #1",
+        "2ab2278: strb w0, [x29, #0x65]",
+        "2ab227c: ldr x0, [x29, #0x50]",
+        "2ab2280: str w19, [x0]"
+      ]
+    },
+    {
+      "name": "setting_drive_mode_dial_hi_in_electric_shutter",
+      "property_id": 1431,
+      "getter_va": 42277292,
+      "ram_va": 129568112,
+      "size": 4,
+      "registration_va": 84193200,
+      "proof_ranges": [
+        [
+          42277292,
+          20
+        ],
+        [
+          44769980,
+          152
+        ],
+        [
+          84193200,
+          24
+        ],
+        [
+          75813308,
+          47
+        ],
+        [
+          94481160,
+          40
+        ],
+        [
+          84053768,
+          80
+        ],
+        [
+          75646575,
+          35
+        ],
+        [
+          75646610,
+          35
+        ],
+        [
+          75646645,
+          35
+        ],
+        [
+          75646680,
+          35
+        ],
+        [
+          75646715,
+          34
+        ],
+        [
+          42277312,
+          20
+        ]
+      ],
+      "enums": {
+        "0": "HI_IN_ELECTRIC_SHUTTER_30SHOTS_SEC",
+        "1": "HI_IN_ELECTRIC_SHUTTER_20SHOTS_SEC",
+        "2": "HI_IN_ELECTRIC_SHUTTER_15SHOTS_SEC",
+        "3": "HI_IN_ELECTRIC_SHUTTER_10SHOTS_SEC",
+        "4": "HI_IN_ELECTRIC_SHUTTER_5SHOTS_SEC"
+      },
+      "size_binding_assembly": [
+        "2ab22bc: mov x29, sp",
+        "2ab22c0: stp x19, x20, [sp, #0x10]",
+        "2ab22c4: mov x19, x0",
+        "2ab22c8: str x21, [sp, #0x20]",
+        "2ab22cc: add x20, x29, #0x40",
+        "2ab22d0: bl #0x28519c0",
+        "2ab22d4: ldr w1, [x19]",
+        "2ab22d8: str w1, [x0, #0x10]",
+        "2ab22dc: mov x0, x20",
+        "2ab22e0: bl #0x18f9ccc",
+        "2ab22e4: ldr x19, [x29, #0x48]",
+        "2ab22e8: bl #0x28519ac",
+        "2ab22ec: mov x21, x0",
+        "2ab22f0: bl #0x28519c0",
+        "2ab22f4: stp x21, x0, [x29, #0x50]",
+        "2ab22f8: mov w0, #0x597",
+        "2ab22fc: str x19, [x29, #0x68]",
+        "2ab2300: strb wzr, [x29, #0x64]",
+        "2ab2304: strb wzr, [x29, #0x65]",
+        "2ab2308: str w0, [x29, #0x60]",
+        "2ab230c: bl #0x28519c0",
+        "2ab2310: ldr w19, [x0, #0x10]",
+        "2ab2314: add x3, x29, #0x3c",
+        "2ab2318: ldr x0, [x29, #0x58]",
+        "2ab231c: mov x4, #4",
+        "2ab2320: ldr w1, [x29, #0x60]",
+        "2ab2324: ldr x2, [x0, #8]",
+        "2ab2328: str w19, [x29, #0x3c]",
+        "2ab232c: ldr x0, [x29, #0x68]",
+        "2ab2330: cbz x2, #0x2ab237c",
+        "2ab2334: bl #0x34595e0",
+        "2ab2338: ldr x0, [x29, #0x58]",
+        "2ab233c: ldr x0, [x0, #8]",
+        "2ab2340: str w19, [x0]",
+        "2ab2344: mov w0, #1",
+        "2ab2348: strb w0, [x29, #0x65]",
+        "2ab234c: ldr x0, [x29, #0x50]",
+        "2ab2350: str w19, [x0]"
+      ]
+    },
+    {
+      "name": "setting_drive_mode_dial_mid_in_electric_shutter",
+      "property_id": 1432,
+      "getter_va": 42277332,
+      "ram_va": 129568152,
+      "size": 4,
+      "registration_va": 84193224,
+      "proof_ranges": [
+        [
+          42277332,
+          20
+        ],
+        [
+          44770188,
+          152
+        ],
+        [
+          84193224,
+          24
+        ],
+        [
+          75813399,
+          48
+        ],
+        [
+          94481200,
+          40
+        ],
+        [
+          84059944,
+          80
+        ],
+        [
+          75646396,
+          36
+        ],
+        [
+          75646432,
+          36
+        ],
+        [
+          75646468,
+          36
+        ],
+        [
+          75646504,
+          36
+        ],
+        [
+          75646540,
+          35
+        ],
+        [
+          42277352,
+          20
+        ]
+      ],
+      "enums": {
+        "0": "MID_IN_ELECTRIC_SHUTTER_30SHOTS_SEC",
+        "1": "MID_IN_ELECTRIC_SHUTTER_20SHOTS_SEC",
+        "2": "MID_IN_ELECTRIC_SHUTTER_15SHOTS_SEC",
+        "3": "MID_IN_ELECTRIC_SHUTTER_10SHOTS_SEC",
+        "4": "MID_IN_ELECTRIC_SHUTTER_5SHOTS_SEC"
+      },
+      "size_binding_assembly": [
+        "2ab238c: mov x29, sp",
+        "2ab2390: stp x19, x20, [sp, #0x10]",
+        "2ab2394: mov x19, x0",
+        "2ab2398: str x21, [sp, #0x20]",
+        "2ab239c: add x20, x29, #0x40",
+        "2ab23a0: bl #0x28519e8",
+        "2ab23a4: ldr w1, [x19]",
+        "2ab23a8: str w1, [x0, #0x10]",
+        "2ab23ac: mov x0, x20",
+        "2ab23b0: bl #0x18f9ccc",
+        "2ab23b4: ldr x19, [x29, #0x48]",
+        "2ab23b8: bl #0x28519d4",
+        "2ab23bc: mov x21, x0",
+        "2ab23c0: bl #0x28519e8",
+        "2ab23c4: stp x21, x0, [x29, #0x50]",
+        "2ab23c8: mov w0, #0x598",
+        "2ab23cc: str x19, [x29, #0x68]",
+        "2ab23d0: strb wzr, [x29, #0x64]",
+        "2ab23d4: strb wzr, [x29, #0x65]",
+        "2ab23d8: str w0, [x29, #0x60]",
+        "2ab23dc: bl #0x28519e8",
+        "2ab23e0: ldr w19, [x0, #0x10]",
+        "2ab23e4: add x3, x29, #0x3c",
+        "2ab23e8: ldr x0, [x29, #0x58]",
+        "2ab23ec: mov x4, #4",
+        "2ab23f0: ldr w1, [x29, #0x60]",
+        "2ab23f4: ldr x2, [x0, #8]",
+        "2ab23f8: str w19, [x29, #0x3c]",
+        "2ab23fc: ldr x0, [x29, #0x68]",
+        "2ab2400: cbz x2, #0x2ab244c",
+        "2ab2404: bl #0x34595e0",
+        "2ab2408: ldr x0, [x29, #0x58]",
+        "2ab240c: ldr x0, [x0, #8]",
+        "2ab2410: str w19, [x0]",
+        "2ab2414: mov w0, #1",
+        "2ab2418: strb w0, [x29, #0x65]",
+        "2ab241c: ldr x0, [x29, #0x50]",
+        "2ab2420: str w19, [x0]"
+      ]
+    },
+    {
+      "name": "setting_drive_mode_dial_lo_in_electric_shutter",
+      "property_id": 1433,
+      "getter_va": 42277372,
+      "ram_va": 129568192,
+      "size": 4,
+      "registration_va": 84193248,
+      "proof_ranges": [
+        [
+          42277372,
+          20
+        ],
+        [
+          44770396,
+          152
+        ],
+        [
+          84193248,
+          24
+        ],
+        [
+          75813490,
+          47
+        ],
+        [
+          94481240,
+          40
+        ],
+        [
+          84053848,
+          80
+        ],
+        [
+          75646222,
+          35
+        ],
+        [
+          75646257,
+          35
+        ],
+        [
+          75646292,
+          35
+        ],
+        [
+          75646327,
+          35
+        ],
+        [
+          75646362,
+          34
+        ],
+        [
+          42277392,
+          20
+        ]
+      ],
+      "enums": {
+        "0": "LO_IN_ELECTRIC_SHUTTER_30SHOTS_SEC",
+        "1": "LO_IN_ELECTRIC_SHUTTER_20SHOTS_SEC",
+        "2": "LO_IN_ELECTRIC_SHUTTER_15SHOTS_SEC",
+        "3": "LO_IN_ELECTRIC_SHUTTER_10SHOTS_SEC",
+        "4": "LO_IN_ELECTRIC_SHUTTER_5SHOTS_SEC"
+      },
+      "size_binding_assembly": [
+        "2ab245c: mov x29, sp",
+        "2ab2460: stp x19, x20, [sp, #0x10]",
+        "2ab2464: mov x19, x0",
+        "2ab2468: str x21, [sp, #0x20]",
+        "2ab246c: add x20, x29, #0x40",
+        "2ab2470: bl #0x2851a10",
+        "2ab2474: ldr w1, [x19]",
+        "2ab2478: str w1, [x0, #0x10]",
+        "2ab247c: mov x0, x20",
+        "2ab2480: bl #0x18f9ccc",
+        "2ab2484: ldr x19, [x29, #0x48]",
+        "2ab2488: bl #0x28519fc",
+        "2ab248c: mov x21, x0",
+        "2ab2490: bl #0x2851a10",
+        "2ab2494: stp x21, x0, [x29, #0x50]",
+        "2ab2498: mov w0, #0x599",
+        "2ab249c: str x19, [x29, #0x68]",
+        "2ab24a0: strb wzr, [x29, #0x64]",
+        "2ab24a4: strb wzr, [x29, #0x65]",
+        "2ab24a8: str w0, [x29, #0x60]",
+        "2ab24ac: bl #0x2851a10",
+        "2ab24b0: ldr w19, [x0, #0x10]",
+        "2ab24b4: add x3, x29, #0x3c",
+        "2ab24b8: ldr x0, [x29, #0x58]",
+        "2ab24bc: mov x4, #4",
+        "2ab24c0: ldr w1, [x29, #0x60]",
+        "2ab24c4: ldr x2, [x0, #8]",
+        "2ab24c8: str w19, [x29, #0x3c]",
+        "2ab24cc: ldr x0, [x29, #0x68]",
+        "2ab24d0: cbz x2, #0x2ab251c",
+        "2ab24d4: bl #0x34595e0",
+        "2ab24d8: ldr x0, [x29, #0x58]",
+        "2ab24dc: ldr x0, [x0, #8]",
+        "2ab24e0: str w19, [x0]",
+        "2ab24e4: mov w0, #1",
+        "2ab24e8: strb w0, [x29, #0x65]",
+        "2ab24ec: ldr x0, [x29, #0x50]",
+        "2ab24f0: str w19, [x0]"
+      ]
     }
   ],
   "proofs": [
@@ -498,6 +1123,46 @@
       "sha256": "9a7f26c82132f93788eaade6a908c47913cbdf79fb0919e7bdc3ba9d5d1ee830"
     },
     {
+      "va": 42277252,
+      "size": 20,
+      "sha256": "5684f93541f3a359a8540901fa652326cd477d887fcc5167f1b928cce5b70fc0"
+    },
+    {
+      "va": 42277272,
+      "size": 20,
+      "sha256": "b562abd93b63a67fe287288a28b0b171a2c3b0f80e7412947233060d646ff8ff"
+    },
+    {
+      "va": 42277292,
+      "size": 20,
+      "sha256": "e7a927e898a7c5982ecbadc62e7b4eb9fed81b12e955c4231fa5b8a80d6f8817"
+    },
+    {
+      "va": 42277312,
+      "size": 20,
+      "sha256": "0b0dddffcc02062d6e176fe7c5d17046b3a2f63807fbc5dea99db7282570c09b"
+    },
+    {
+      "va": 42277332,
+      "size": 20,
+      "sha256": "81d75cb68b0777cf0ea4cfcfd364230af66d8e8a4dea3aea9625de8b2c451321"
+    },
+    {
+      "va": 42277352,
+      "size": 20,
+      "sha256": "5d6b2da667a3663c404b3a1c6c6efd646d913f9fb20ea4cf34d1e6d912d4709c"
+    },
+    {
+      "va": 42277372,
+      "size": 20,
+      "sha256": "0d79e764ee393875513ab4e917abe09ed8bd7c046c51720c154676f0dde9d835"
+    },
+    {
+      "va": 42277392,
+      "size": 20,
+      "sha256": "a7acafab626e626867941a679cd0a001200dc2f71d2eecbcffe4d6d38a1b1cc8"
+    },
+    {
       "va": 42277452,
       "size": 20,
       "sha256": "385c4972f1ef29112e8d8de418a2f6f42ed292dcc83811edfc12f24889b1e8a6"
@@ -506,6 +1171,26 @@
       "va": 42283852,
       "size": 20,
       "sha256": "10183cdad145631a92e6cf3d1e670497391175c5d46a62deb21e759fa4b33274"
+    },
+    {
+      "va": 42301884,
+      "size": 20,
+      "sha256": "1fa605c08ed89ddec1f9c17f79d1615c04f7fb948bb0bb282299c2282d8a044b"
+    },
+    {
+      "va": 42301904,
+      "size": 20,
+      "sha256": "f36f4d1f51b9cc0968664979b4f3992f6f483f773ca2e4c3c14d2f61d49cd1b7"
+    },
+    {
+      "va": 42301924,
+      "size": 20,
+      "sha256": "9c0cbe53293045801892703a91dc057eecf5af98216fd568ddb21f8d7cf87952"
+    },
+    {
+      "va": 42301944,
+      "size": 20,
+      "sha256": "b23c50ace7568bfbf3d9b0d07c023296c301d8adfd9b83a7c88ed6b473a8dd23"
     },
     {
       "va": 42352308,
@@ -538,9 +1223,39 @@
       "sha256": "330ef058fa71e760ed3303d0b71c256a944e0d6eb7749ad40e2e09bb9e2ce667"
     },
     {
+      "va": 44769772,
+      "size": 152,
+      "sha256": "f510614c039b503cc77793b9bf1edc9731f1491eb16bdb2a7a565299d50cdb44"
+    },
+    {
+      "va": 44769980,
+      "size": 152,
+      "sha256": "2b219075f1aee9778621e7fef4c60d6c18406f92e7334e60d495b3042e5a2fed"
+    },
+    {
+      "va": 44770188,
+      "size": 152,
+      "sha256": "2d5b8487dd70a520b07fca45f827ac5782474f4a46718b9335d25a3b5d11c42e"
+    },
+    {
+      "va": 44770396,
+      "size": 152,
+      "sha256": "ede2785c8a39e27afbad958a77dd7e33bec47ad7970f461551f2a3c4183d407f"
+    },
+    {
       "va": 44770856,
       "size": 116,
       "sha256": "0f366777801bf50b14e5fdb74a4f84c52fd399a8a64513104ea019838d1b0966"
+    },
+    {
+      "va": 44884364,
+      "size": 152,
+      "sha256": "b1bb506fe8d5abf837ba4e71dd289e91c910d80ee84ee4d71e2a7a9ad48afc77"
+    },
+    {
+      "va": 44884572,
+      "size": 152,
+      "sha256": "fe36eb586d576bd21e9484f9cd8ce04e4a789a7985212354f95df81748a9ece8"
     },
     {
       "va": 45092860,
@@ -611,6 +1326,11 @@
       "va": 72640488,
       "size": 29,
       "sha256": "0d28f970d27b3b0842e92df78c0b0c0a3bac37b151d1a50a4e9060f0747239c7"
+    },
+    {
+      "va": 72645330,
+      "size": 33,
+      "sha256": "f048f18da6fb0472d8fd498c549830328c7cc32e4e29b5f792e5a81f1a8d2150"
     },
     {
       "va": 72709502,
@@ -706,6 +1426,26 @@
       "va": 73936447,
       "size": 25,
       "sha256": "ae84d18325e8137990539d8a98cf447fb1fc60bf20e7606e6aa6fe8b4ed8a082"
+    },
+    {
+      "va": 74017416,
+      "size": 40,
+      "sha256": "18e436b70338e39b777a010e0447b964d1bfcfce2d4d3cc09787fd32ef0654aa"
+    },
+    {
+      "va": 74017493,
+      "size": 35,
+      "sha256": "2f2d572cdaef7eabd80ff4f1fcf8efad99c284102d34e64ac66e020e03717f10"
+    },
+    {
+      "va": 74017565,
+      "size": 36,
+      "sha256": "f43fb9e2f3956328a3197e8b27b3ef5d929971a07d84cfed7feb93851657b4c9"
+    },
+    {
+      "va": 74017638,
+      "size": 36,
+      "sha256": "beb76f3db25243a6470cb6e1e94b1bf624b045f3a3a85338b436ff94cbdf4f2c"
     },
     {
       "va": 74434056,
@@ -818,6 +1558,156 @@
       "sha256": "49abdb9ff77e1656e114a183812727d0b5804474530339ba8fb9774897a884bf"
     },
     {
+      "va": 75629178,
+      "size": 43,
+      "sha256": "4442d14d4df834a039a0a1bf63347137f58274a98d20fc641e184aa01d111e6e"
+    },
+    {
+      "va": 75629221,
+      "size": 44,
+      "sha256": "c52e4335a991875e3c07d98a2b1acb125724de6bd8657998a42333d40d2f1cde"
+    },
+    {
+      "va": 75629265,
+      "size": 44,
+      "sha256": "e52334d558d4c8bdbde1ed55f660063ce7122df2b4296267d6fcee02a5027874"
+    },
+    {
+      "va": 75646222,
+      "size": 35,
+      "sha256": "55f2a2ab0a1c81c0ff47e9ed98527ca62435715f1b34279f6fd3da6b41fd4b99"
+    },
+    {
+      "va": 75646257,
+      "size": 35,
+      "sha256": "48b36dbb18e870f43ee46d9a83dcd657d8644fbd802543150080a2b952db31f1"
+    },
+    {
+      "va": 75646292,
+      "size": 35,
+      "sha256": "cde160b5a15816a43fcd18af0bd92214966472951063cf58e1e1207399e72091"
+    },
+    {
+      "va": 75646327,
+      "size": 35,
+      "sha256": "b42ab3e88e8597615c25e8f23a61b015d8741b9601995b41beccfb01c4e90bb1"
+    },
+    {
+      "va": 75646362,
+      "size": 34,
+      "sha256": "3e0808d6617e8498bba55f5a0df8f10c442750f54a0e2994140fd6db1da3ba85"
+    },
+    {
+      "va": 75646396,
+      "size": 36,
+      "sha256": "a322cd25c2c4d33792fa34384693a0e864cafad27a3a082816c5f187dd0bd4cf"
+    },
+    {
+      "va": 75646432,
+      "size": 36,
+      "sha256": "2d995c24f78f8af5ae93cddb102067bb066ea2be0374c8fec75e9b0ae03974e6"
+    },
+    {
+      "va": 75646468,
+      "size": 36,
+      "sha256": "f8dc7d8dd2884e130d52c6aa0c991979d4579b3c7d73cafe2204253fd9d3fc33"
+    },
+    {
+      "va": 75646504,
+      "size": 36,
+      "sha256": "ed86cf034908111c3b3c0365b372216f2099a1f320cefdb8903b3e011b05b722"
+    },
+    {
+      "va": 75646540,
+      "size": 35,
+      "sha256": "51d634f6ebcc93ab05a88267c38c3c9d7692b47687413d088c21a251b8837d75"
+    },
+    {
+      "va": 75646575,
+      "size": 35,
+      "sha256": "3213ebb11400dd7bd2e1511e96639b06dd8cfb53a1d921fd7a8f2e0a360f0d07"
+    },
+    {
+      "va": 75646610,
+      "size": 35,
+      "sha256": "0a4d755c4cf152f9551a36abeb49d7a7690a9c5578890b7dc97bee4412e8942b"
+    },
+    {
+      "va": 75646645,
+      "size": 35,
+      "sha256": "daa09abaec227bf0ecc1559aeb7f67324357e2d856c11e96b9b7965ce57b0819"
+    },
+    {
+      "va": 75646680,
+      "size": 35,
+      "sha256": "03f93b3cf8464655dec8343f9987a8917299d8afb2cbbc932d6224fc1834af91"
+    },
+    {
+      "va": 75646715,
+      "size": 34,
+      "sha256": "18279ea1a04d24037ccf7a1536a702f91a62fdcf06a84e02994f22f82e8ae6d6"
+    },
+    {
+      "va": 75646749,
+      "size": 41,
+      "sha256": "db862f72ff0929ce9faa8c913ffddd367ff3b0b6df0a79e22571925c0af4919f"
+    },
+    {
+      "va": 75646790,
+      "size": 40,
+      "sha256": "3ff240945ee4726d02ea7260295eba1369d63496cb4c2ce9baec9e4854b84579"
+    },
+    {
+      "va": 75646830,
+      "size": 40,
+      "sha256": "6a0de89f29cbb934996854b36ae73afcd0e3745aa68427254ea9daa643715982"
+    },
+    {
+      "va": 75646870,
+      "size": 40,
+      "sha256": "f05b5fcdff90251d27717f6aaf2cb96820daa513a0c3ecc9eba9c864d25c3652"
+    },
+    {
+      "va": 75646910,
+      "size": 40,
+      "sha256": "6a32f8ec9764129d0e2eded3a99f752fc821330821ea8dd4a783e448c704929c"
+    },
+    {
+      "va": 75646950,
+      "size": 40,
+      "sha256": "276b5a4e26c2638a1b1c3c97c3049e720ee0741b7e880e1459299f4a6703e729"
+    },
+    {
+      "va": 75646990,
+      "size": 39,
+      "sha256": "d5cb04b53eae49e6c4ba00525e8e9ea7523d423ca81d2c7dc7272470f1839e29"
+    },
+    {
+      "va": 75813213,
+      "size": 52,
+      "sha256": "1cab6b7e524a77b4e927f9e5fb3b378e26c56959a9d1239e5ddf9bc79bdae361"
+    },
+    {
+      "va": 75813308,
+      "size": 47,
+      "sha256": "984c4a28b43f024a3dcdcfd7d25e013bcd88d01e2a860799f24a31c27014763f"
+    },
+    {
+      "va": 75813399,
+      "size": 48,
+      "sha256": "b323c1951844f893fee9d3b65aca9bdd258a837b61c74e2db01a22cebafc3cf4"
+    },
+    {
+      "va": 75813490,
+      "size": 47,
+      "sha256": "1c8c84d33adc5f19b01a61da1725086539edd082ae9d1247db2fcdfa6fe2798c"
+    },
+    {
+      "va": 75898986,
+      "size": 41,
+      "sha256": "b4e422f259b505e0937889d6f3a2a159bb9de0d77b4ddbabe65f13c42202c56b"
+    },
+    {
       "va": 76054723,
       "size": 16,
       "sha256": "ef15c7d00d5106744e6c9183fcf74c298aadc5f2fdfc96cff58959336bd69dfd"
@@ -863,9 +1753,59 @@
       "sha256": "5b0227e36d284a36f4eaa9d3a8f7b2b0a8d948b183d3d9e544a7c5487d6fadf9"
     },
     {
+      "va": 83941384,
+      "size": 64,
+      "sha256": "985094f53fd529d2fbe587f58981bf3f045bcc28a48125b6a8d08cdbb97bd095"
+    },
+    {
+      "va": 84009896,
+      "size": 48,
+      "sha256": "267a27bb6f6c0d9d769cccc41337ef90f39194f1f442ff911a498a94f8a0365e"
+    },
+    {
+      "va": 84053768,
+      "size": 80,
+      "sha256": "cfd363a39abccbf29f2ed3ba82dedda51acc02f2abd72db8d3a50bfdae2003d0"
+    },
+    {
+      "va": 84053848,
+      "size": 80,
+      "sha256": "f224e9409ceddfd2bcd8ccf22d9df68e58cafaf780326acb20eec3f94175a819"
+    },
+    {
+      "va": 84059944,
+      "size": 80,
+      "sha256": "e98d6609a88a5a76bae6cb612083183b23d3157b4fdf5952fc32923366e2751b"
+    },
+    {
+      "va": 84076200,
+      "size": 112,
+      "sha256": "2b114e5f6662fa0b8d0457d28bfd47a57ace5cf04aa729e67d59e89002cf6c5d"
+    },
+    {
       "va": 84193152,
       "size": 24,
       "sha256": "302e0e7f55ae68fec89c09327bf056223e64e6de88d6500e640f07d9278e6efb"
+    },
+    {
+      "va": 84193176,
+      "size": 24,
+      "sha256": "e4622872b02f5e309035c0be20da41930cb355b01256d71342befea6d82a4b10"
+    },
+    {
+      "va": 84193200,
+      "size": 24,
+      "sha256": "e787169c479e28efc00711c46fbc9e241d22b25c658bb868cd828d541fc381f3"
+    },
+    {
+      "va": 84193224,
+      "size": 24,
+      "sha256": "0f2f4d233571407950d6912c82bb426599b32b04c25e4362b25e7e01e33e7db1"
+    },
+    {
+      "va": 84193248,
+      "size": 24,
+      "sha256": "842cad8aa1e343ac88336a08f8275ce2cffc5bbe391f3a892c0c8d37c8d1baae"
     },
     {
       "va": 84193296,
@@ -876,6 +1816,16 @@
       "va": 84197136,
       "size": 24,
       "sha256": "ed7d0d20dd4c8d198683b16f91a5d2dfd3939e5286dbd0932cd1c88a113d55d7"
+    },
+    {
+      "va": 84209952,
+      "size": 24,
+      "sha256": "ab10f44b6c97483b137ca84f4558d361e80594a6462a1a52e92d8c0f16cf4ea7"
+    },
+    {
+      "va": 84209976,
+      "size": 24,
+      "sha256": "11aa53542e957871027ee76289eb622da91eb21414fc64ad025aa246ab3b6b42"
     },
     {
       "va": 84268488,
@@ -913,6 +1863,26 @@
       "sha256": "d1e66c5b2747eac6edf82ad352ae8f4d8ffe4d21cb95fdcdb77fa1aa65888f9d"
     },
     {
+      "va": 94481120,
+      "size": 40,
+      "sha256": "8adb0fb1f7072ae0b60f64ca5f404780e8ef2b31a4e87d0c5595acfefb0430dd"
+    },
+    {
+      "va": 94481160,
+      "size": 40,
+      "sha256": "8284d1a35c831ecb41f113ebf6a61d72e14db02c733586b4b1fca6ab6f7d8ab7"
+    },
+    {
+      "va": 94481200,
+      "size": 40,
+      "sha256": "f3dc82ad7ebe0796d09357616affc7cee06a0c0e46fe3a2ca495b95e5c816534"
+    },
+    {
+      "va": 94481240,
+      "size": 40,
+      "sha256": "8edbed8e5bbbd4a7b3878c62126845d551f6241dcffd0616b5a350b4eac2004f"
+    },
+    {
       "va": 94481320,
       "size": 40,
       "sha256": "32b02be8034a5b68eff508fada54454f7b2ef0ee0970d4fcb57b4a2a899a4b3d"
@@ -921,6 +1891,16 @@
       "va": 94487720,
       "size": 40,
       "sha256": "520b22a85db5cea42c4dff0f9893f189c9f2451cbffed52082d9108b174bdb6d"
+    },
+    {
+      "va": 94502720,
+      "size": 40,
+      "sha256": "a03df5ab61bffc97a2f6aa81727b1003b3beb4c92e3d20c46251f49bef658466"
+    },
+    {
+      "va": 94502760,
+      "size": 40,
+      "sha256": "6353776cb21c0b833f0736c702be7657d1ec8eb802c2c7b4914b749d1a37d733"
     },
     {
       "va": 94564200,
@@ -942,6 +1922,257 @@
     "AP caches are not an atomic lens handshake or CP memory snapshot.",
     "Freshness and mounted-lens continuity unknown.",
     "Lens-version encoding and lens-type/mount/manufacturer semantics unverified.",
-    "No CP capability vector or effective burst cap recovered."
-  ]
+    "No CP capability vector or effective burst cap recovered.",
+    "Limited continuous tier is a setting, not proof of a lens-dependent effective FPS cap.",
+    "Four per-tier electronic shutter settings are not measured sensor cadence."
+  ],
+  "new_field_count": 6,
+  "cache_read_bytes": 121,
+  "offline_fixture": {
+    "authority": "Scoped stock bytes pinned to recorded stock==Custom-LUT proof hashes; sparse reconstructions are synthetic, not complete firmware images.",
+    "stock_elf_layout": {
+      "size": 97216960,
+      "header_hex": "7f454c460201010300000000000000000300b70001000000d0e27b010000000040000000000000000063cb05000000000000000040003800060040001b001a00",
+      "program_headers": [
+        [
+          1,
+          5,
+          0,
+          0,
+          0,
+          77041021,
+          77041021,
+          65536
+        ],
+        [
+          1,
+          6,
+          77042008,
+          77107544,
+          77107544,
+          20172920,
+          79602600,
+          65536
+        ],
+        [
+          2,
+          6,
+          88437048,
+          88502584,
+          88502584,
+          784,
+          784,
+          8
+        ],
+        [
+          1685382480,
+          4,
+          77016004,
+          77016004,
+          77016004,
+          2764,
+          2764,
+          4
+        ],
+        [
+          1685382481,
+          6,
+          0,
+          0,
+          0,
+          0,
+          0,
+          16
+        ],
+        [
+          1685382482,
+          4,
+          77042008,
+          77107544,
+          77107544,
+          11837096,
+          11837096,
+          1
+        ]
+      ]
+    },
+    "proof_bytes_hex": [
+      "fd7bbfa9fd0300917dd5309461c780d2fd7bc1a8c0035fd6",
+      "fd7bbda9840080d2fd030091f35301a9f30300aaf403012a011040b9000440f9a3b30091020440f9600e40f9b42f00b9e20100b469f23894600640f9000440f9140000b92000805260560039600240f9140000b92000805260520039e00313aa",
+      "009902b000800e910078409100e02591c0035fd6",
+      "009902b000800e910078409100a02691c0035fd6",
+      "009902b000800e910078409100c02691c0035fd6",
+      "009902b000800e910078409100402791c0035fd6",
+      "009902b000800e910078409100602791c0035fd6",
+      "009902b000800e910078409100e02791c0035fd6",
+      "009902b000800e910078409100002891c0035fd6",
+      "009902b000800e910078409100802891c0035fd6",
+      "009902b000800e910078409100a02891c0035fd6",
+      "009902b000800e910078409100c02991c0035fd6",
+      "e09802f000800e910080409100800791c0035fd6",
+      "c09802f000800e910090409100c02491c0035fd6",
+      "c09802f000800e910090409100e02491c0035fd6",
+      "c09802f000800e910090409100602591c0035fd6",
+      "c09802f000800e910090409100802591c0035fd6",
+      "609802f000800e9100d8409100c03b91c0035fd6",
+      "c09702f000800e910074429100002091c0035fd6",
+      "c097029000800e910094429100400691c0035fd6",
+      "c097029000800e910094429100400891c0035fd6",
+      "a09702f000800e9100a8429100200991c0035fd6",
+      "a09702b000800e910060439100e02591c0035fd6",
+      "fd030091f35301a9f30300aaf51300f9b4030191e67df697610240b9011000b9e00314aaaf1eb997b32740f9db7df697f50300aade7df697b50305a9c0b28052b33700f9bf930139bf970139a06300b9d77df697131040b9a3f30091a02f40f9840080d2a16340b9020440f9b33f00b9a03740f9620200b4df9c2694a02f40f9000440f9130000b920008052a0970139a02b40f9130000b9",
+      "fd030091f35301a9f30300aaf51300f9b4030191bc7df697610240b9011000b9e00314aa7b1eb997b32740f9b17df697f50300aab47df697b50305a9e0b28052b33700f9bf930139bf970139a06300b9ad7df697131040b9a3f30091a02f40f9840080d2a16340b9020440f9b33f00b9a03740f9620200b4ab9c2694a02f40f9000440f9130000b920008052a0970139a02b40f9130000b9",
+      "fd030091f35301a9f30300aaf51300f9b4030191927df697610240b9011000b9e00314aa471eb997b32740f9877df697f50300aa8a7df697b50305a900b38052b33700f9bf930139bf970139a06300b9837df697131040b9a3f30091a02f40f9840080d2a16340b9020440f9b33f00b9a03740f9620200b4779c2694a02f40f9000440f9130000b920008052a0970139a02b40f9130000b9",
+      "fd030091f35301a9f30300aaf51300f9b4030191687df697610240b9011000b9e00314aa131eb997b32740f95d7df697f50300aa607df697b50305a920b38052b33700f9bf930139bf970139a06300b9597df697131040b9a3f30091a02f40f9840080d2a16340b9020440f9b33f00b9a03740f9620200b4439c2694a02f40f9000440f9130000b920008052a0970139a02b40f9130000b9",
+      "097df697f50300aa0c7df697b50305a960b38052b33700f9bf930139bf970139a06300b9057df697131040b9a3f30091a02f40f9840080d2a16340b9020440f9b33f00b9a03740f9620200b4db9b2694a02f40f9000440f9130000b920008052a0970139a02b40f9130000b920008052a0930139",
+      "fd030091f35301a9f30300aaf51300f9b40301910c26f697610240b9011000b9e00314aac7aeb897b32740f90126f697f50300aa0426f697b50305a9200a8152b33700f9bf930139bf970139a06300b9fd25f697131040b9a3f30091a02f40f9840080d2a16340b9020440f9b33f00b9a03740f9620200b4f72c2694a02f40f9000440f9130000b920008052a0970139a02b40f9130000b9",
+      "fd030091f35301a9f30300aaf51300f9b4030191e225f697610240b9011000b9e00314aa93aeb897b32740f9d725f697f50300aada25f697b50305a9400a8152b33700f9bf930139bf970139a06300b9d325f697131040b9a3f30091a02f40f9840080d2a16340b9020440f9b33f00b9a03740f9620200b4c32c2694a02f40f9000440f9130000b920008052a0970139a02b40f9130000b9",
+      "ae8bf597f50300aab18bf597b50305a9003b8252b33700f9bf930139bf970139a06300b9aa8bf597131040b9a3f30091a02f40f9a16340b9020440f9b33f00b9a03740f9620200b40e66f697a02f40f9000440f9130000b920008052a0970139a02b40f9130000b9",
+      "b166f497f50300aab466f497b50305a9e0038452b33700f9bf930139bf970139a06300b9ad66f497131040b9a3f30091a02f40f9a16340b9020440f9b33f00b9a03740f9620200b409f2f497a02f40f9000440f9130000b920008052a0970139a02b40f9130000b9",
+      "a337f497f50300aaa637f497b50305a9e04a8452b33700f9bf930139bf970139a06300b99f37f497131040b9a3f30091a02f40f9840080d2a16340b9020440f9b33f00b9a03740f9620200b4c1b12394a02f40f9000440f9130000b920008052a0970139a02b40f9130000b9",
+      "0b2bf497f50300aa0e2bf497b50305a9c0608452b33700f9bf930139bf970139a06300b9072bf497131040b9a3f30091",
+      "df98f297f50300aae298f297b50304a9a0b28052b32f00f9bf530139b3030191bf570139a05300b9da98f297011040b9e00313aa7dc5e997e00313aa",
+      "bd90f297f50300aac090f297b50304a960c78052b32f00f9bf530139b3030191bf570139a05300b9b890f297011040b9e00313aaf63eec97e00313aa",
+      "fd7bbda9840080d2fd030091f35301a9f30300aaf403012a011040b9000440f9a3b30091020440f9600e40f9b42f00b9e20100b48e832094600640f9000440f9140000b92000805260560039600240f9140000b92000805260520039e00313aa",
+      "d408f197f50300aad708f197b50304a9604a8452b32f00f9bf530139b3030191bf570139a05300b9cf08f197011040b9e00313aa85ffff97e00313aa6ad6e697",
+      "fd7bbda9220880d2fd030091f35301a9f30300aaf55b02a95cf3aa9760024139",
+      "3b77ed97f60300aa3e77ed97e00319aa617f84528de01c9481320291e00316aaba83ff97607f8452bbbae097b94753f9",
+      "fd7bbda9840080d2fd030091f35301a9f30300aaf403012a011040b9000440f9a3b30091020440f9600e40f9b42f00b9e20100b446481394600640f9000440f9140000b92000805260560039600240f9140000b92000805260520039e00313aaf35341a9fd7bc3a8c0035fd6",
+      "fd7bb8a9fd030091f35301a9a1030291f40300aa001440b9f55b02a9a03b00b9a0e300913f7cbca92e100d94a04340b9a001003402aa0090a19300d000aa009042400f91218c149100940e9163028052033d1394f35341a9f55b42a9fd7bc8a8c0035fd6b5c30091e00315aad125f79756c1e397000040b9801a00b997eaa5971f04007161000054a04f40b9c0020034b6430191e00316aac625f797bf2f00f94ac1e397f30300aa4dc1e397b30306a9e0038452a14f40b9b3830191bfd30139a07300b9e00313aabfd70139bf3f00f9aeffff97e00313aa9fffff97e00316aa92ffff97801a40b9a14f40b9",
+      "fd7bbca9020080d2fd030091f35301a9f30301aa010040b9a0008052bf1300f9b4830091a12700b9a1a30091a0830039a0298852bf1f00f9a04700793f7c00a99fbb0494a3474079e10314aaa4a30091200080526000b272050380d2020180d209efff97a03340b91f3c4071e1079f1a610200b9e1000054a06b4079600600b9a03b40b9600a00b9a07b4079600e00b9f35341a9fd7bc4a8c0035fd6",
+      "73657474696e675f666f6375735f6d6f64655f6d656e755f6469616c00",
+      "73657474696e675f64726976655f6d6f64655f636f6e745f73686f6f74696e6700",
+      "73706f745f626f6f73745f73686f6f74696e675f6d6f646500",
+      "73657474696e675f74696d655f736869667400",
+      "74696d6573686966745f70726f686962697465645f73746174757300",
+      "6c656e735f76657273696f6e00",
+      "73657474696e675f6d656e755f64726976655f6d6f646500",
+      "44524956455f4d4f44455f5350445f5052494f524954595f434f4e5400",
+      "44524956455f4d4f44455f4c4f575f504153535f46494c5445525f425241434b455400",
+      "44524956455f4d4f44455f52454d4f54455f43445200",
+      "44524956455f4d4f44455f42555253545f53484f4f54494e4700",
+      "44524956455f4d4f44455f4d4f54494f4e5f53484f5400",
+      "44524956455f4d4f44455f425241434b45545f53494e474c4500",
+      "44524956455f4d4f44455f434f4e545f425241434b455400",
+      "44524956455f4d4f44455f464f4355535f425241434b455400",
+      "44524956455f4d4f44455f57484954455f42414c414e43455f425241434b455400",
+      "44524956455f4d4f44455f44524f5f4144565f425241434b455400",
+      "464f4355535f4d4f44455f4d454e555f4449414c5f53454d495f4d414e55414c00",
+      "464f4355535f4d4f44455f4d454e555f4449414c5f4d4600",
+      "464f4355535f4d4f44455f4d454e555f4449414c5f41465f4300",
+      "44524956455f4d4f44455f434f4e545f53484f4f54494e4700",
+      "44524956455f4d4f44455f434f4e545f53484f4f54494e475f4f5054494f4e5f48495f504c555300",
+      "44524956455f4d4f44455f434f4e545f53484f4f54494e475f4f5054494f4e5f484900",
+      "44524956455f4d4f44455f434f4e545f53484f4f54494e475f4f5054494f4e5f4d494400",
+      "44524956455f4d4f44455f434f4e545f53484f4f54494e475f4f5054494f4e5f4c4f5700",
+      "44524956455f4d4f44455f53454c465f54494d455200",
+      "44524956455f4d4f44455f434f4e545f53454c465f54494d455200",
+      "464f4355535f4d4f44455f4d454e555f4449414c5f41465f5300",
+      "464f4355535f4d4f44455f4d454e555f4449414c5f41465f4100",
+      "464f4355535f4d4f44455f4d454e555f4449414c5f444d4600",
+      "464f4355535f4d4f44455f4d454e555f4449414c5f504600",
+      "53504f545f424f4f53545f53484f4f54494e475f4d4f44455f4f464600",
+      "53504f545f424f4f53545f53484f4f54494e475f4d4f44455f4f4e00",
+      "54494d455f53484946545f4f4e00",
+      "54494d455f53484946545f4f464600",
+      "54494d4553484946545f50524f484942495445445f5354415455535f4e4f545f50524f4849424954454400",
+      "54494d4553484946545f50524f484942495445445f5354415455535f50524f4849424954454400",
+      "44524956455f4d4f44455f315f494d4147455f53484f4f54494e4700",
+      "44524956455f4d4f44455f434f4e545f53484f4f54494e475f4c494d4954454400",
+      "44524956455f4d4f44455f53494e474c455f42555253545f53484f4f54494e4700",
+      "44524956455f4d4f44455f53454c465f504f52545241495400",
+      "4c454e535f494e464f524d4154494f4e5f50524f5f4c454e535f545950455f454d4f554e5400",
+      "4c454e535f494e464f524d4154494f4e5f50524f5f4c454e535f545950455f414d4f554e5400",
+      "4c454e535f494e464f524d4154494f4e5f50524f5f4c454e535f545950455f4152524900",
+      "4c454e535f494e464f524d4154494f4e5f50524f5f4c454e535f545950455f434f4f4b4500",
+      "4c454e535f494e464f524d4154494f4e5f50524f5f4c454e535f545950455f4e4f4e4500",
+      "4c454e535f494e464f524d4154494f4e5f50524f5f4c454e535f545950455f494e56414c494400",
+      "44524956455f4d4f44455f434f4e545f53484f4f54494e475f4c494d495445445f4f5054494f4e5f484900",
+      "44524956455f4d4f44455f434f4e545f53484f4f54494e475f4c494d495445445f4f5054494f4e5f4d494400",
+      "44524956455f4d4f44455f434f4e545f53484f4f54494e475f4c494d495445445f4f5054494f4e5f4c4f5700",
+      "4c4f5f494e5f454c4543545249435f534855545445525f333053484f54535f53454300",
+      "4c4f5f494e5f454c4543545249435f534855545445525f323053484f54535f53454300",
+      "4c4f5f494e5f454c4543545249435f534855545445525f313553484f54535f53454300",
+      "4c4f5f494e5f454c4543545249435f534855545445525f313053484f54535f53454300",
+      "4c4f5f494e5f454c4543545249435f534855545445525f3553484f54535f53454300",
+      "4d49445f494e5f454c4543545249435f534855545445525f333053484f54535f53454300",
+      "4d49445f494e5f454c4543545249435f534855545445525f323053484f54535f53454300",
+      "4d49445f494e5f454c4543545249435f534855545445525f313553484f54535f53454300",
+      "4d49445f494e5f454c4543545249435f534855545445525f313053484f54535f53454300",
+      "4d49445f494e5f454c4543545249435f534855545445525f3553484f54535f53454300",
+      "48495f494e5f454c4543545249435f534855545445525f333053484f54535f53454300",
+      "48495f494e5f454c4543545249435f534855545445525f323053484f54535f53454300",
+      "48495f494e5f454c4543545249435f534855545445525f313553484f54535f53454300",
+      "48495f494e5f454c4543545249435f534855545445525f313053484f54535f53454300",
+      "48495f494e5f454c4543545249435f534855545445525f3553484f54535f53454300",
+      "48495f504c55535f494e5f454c4543545249435f534855545445525f31323053484f54535f53454300",
+      "48495f504c55535f494e5f454c4543545249435f534855545445525f363053484f54535f53454300",
+      "48495f504c55535f494e5f454c4543545249435f534855545445525f333053484f54535f53454300",
+      "48495f504c55535f494e5f454c4543545249435f534855545445525f323053484f54535f53454300",
+      "48495f504c55535f494e5f454c4543545249435f534855545445525f313553484f54535f53454300",
+      "48495f504c55535f494e5f454c4543545249435f534855545445525f313053484f54535f53454300",
+      "48495f504c55535f494e5f454c4543545249435f534855545445525f3553484f54535f53454300",
+      "73657474696e675f64726976655f6d6f64655f6469616c5f68695f706c75735f696e5f656c6563747269635f7368757474657200",
+      "73657474696e675f64726976655f6d6f64655f6469616c5f68695f696e5f656c6563747269635f7368757474657200",
+      "73657474696e675f64726976655f6d6f64655f6469616c5f6d69645f696e5f656c6563747269635f7368757474657200",
+      "73657474696e675f64726976655f6d6f64655f6469616c5f6c6f5f696e5f656c6563747269635f7368757474657200",
+      "73657474696e675f64726976655f6d6f64655f636f6e745f73686f6f74696e675f6c696d6974656400",
+      "63757272656e745f6c656e735f696400",
+      "6c656e735f696e666f726d6174696f6e5f70726f5f6c656e735f7479706500",
+      "63757272656e745f6c656e735f6e616d6500",
+      "000000000e00000064af740400000000010000000f00000089af740400000000",
+      "000000001c0000000fc274040000000001000000190000003f2e6804000000000200000021000000cc92780400000000030000001d0000004b0a63040000000004000000210000003393780400000000050000001600000008c66f04000000000600000019000000eb93780400000000070000001b000000bfc66f040000000008000000180000003cb8670400000000090000001a000000f2b66704000000000a0000001900000086b96704000000000b00000021000000e1ba6704000000000c0000001b00000038bc6704000000000d00000023000000f60a6304000000000e00000016000000350b6304000000000f0000001a000000670b63040000000010000000170000009d0b630400000000",
+      "000000001d000000d2ae740400000000010000001c0000000caf740400000000",
+      "000000002b0000005fb17404000000000100000027000000aab1740400000000",
+      "000000001a0000009a6d740400000000010000001a000000086e740400000000020000001a000000902b6804000000000300000018000000516f7404000000000400000019000000e46e7404000000000500000021000000a31168040000000006000000180000007124680400000000",
+      "00000000260000008a398004000000000100000026000000b0398004000000000200000024000000d6398004000000000300000025000000fa3980040000000004000000240000001f3a8004000000000500000027000000433a800400000000",
+      "0000000028000000886a6904000000000100000023000000d56a69040000000002000000240000001d6b6904000000000300000024000000666b690400000000",
+      "000000002b0000007a02820400000000010000002c000000a502820400000000020000002c000000d102820400000000",
+      "00000000230000006f46820400000000010000002300000092468204000000000200000023000000b5468204000000000300000023000000d8468204000000000400000022000000fb46820400000000",
+      "00000000230000000e4582040000000001000000230000003145820400000000020000002300000054458204000000000300000023000000774582040000000004000000220000009a45820400000000",
+      "0000000024000000bc458204000000000100000024000000e045820400000000020000002400000004468204000000000300000024000000284682040000000004000000230000004c46820400000000",
+      "00000000290000001d478204000000000100000028000000464782040000000002000000280000006e47820400000000030000002800000096478204000000000400000028000000be478204000000000500000028000000e64782040000000006000000270000000e48820400000000",
+      "00000000950500001800000000000000fd78550400000000",
+      "000000009605000034000000000000005dd1840400000000",
+      "00000000970500002f00000000000000bcd1840400000000",
+      "0000000098050000300000000000000017d2840400000000",
+      "00000000990500002f0000000000000072d2840400000000",
+      "000000009b05000013000000000000009b75550400000000",
+      "000000003b0600001d00000000000000e867540400000000",
+      "00000000510800002100000000000000d27a540400000000",
+      "000000005208000029000000000000006a20860400000000",
+      "01000000d81100000d00000000000000c677550400000000",
+      "010000001f2000001000000000000000c380880400000000",
+      "000000005322000019000000000000007e75550400000000",
+      "00000000572200001c00000000000000ec75550400000000",
+      "00000000062300001f0000000000000000cd880400000000",
+      "03000000fb230000120000000000000028e3880400000000",
+      "95050000010000000000000000000000000000000000000011000000000000006817ff0400000000",
+      "9605000001000000000000000000000000000000000000000700000000000000a8e6020500000000",
+      "9705000001000000000000000000000000000000000000000500000000000000088f020500000000",
+      "980500000100000000000000000000000000000000000000050000000000000028a7020500000000",
+      "9905000001000000000000000000000000000000000000000500000000000000588f020500000000",
+      "9b05000001000000000000000000000000000000000000000200000000000000d850fe0400000000",
+      "3b060000010000000000000000000000000000000000000007000000000000004819000500000000",
+      "510800000100000000000000000000000000000000000000040000000000000008d8000500000000",
+      "5208000001000000000000000000000000000000000000000300000000000000a8e3010500000000",
+      "5322000001000000000000000000000000000000000000000200000000000000c841ff0400000000",
+      "57220000010000000000000000000000000000000000000002000000000000007802000500000000",
+      "0623000001000000000000000000000000000000000000000600000000000000d892000500000000"
+    ],
+    "additional_stock_only_windows": [
+      {
+        "va": 45552092,
+        "size": 8,
+        "hex": "a02b40f9130000b9",
+        "sha256": "4549c9688d389743f8c525a97e73e57eca47565882aa9d7ed157e91c444809eb"
+      },
+      {
+        "va": 40627376,
+        "size": 8,
+        "hex": "600240f9140000b9",
+        "sha256": "255fabf2e5696af59ed84bd685f1ce7f628bae32cd4347f64937b51859505805"
+      }
+    ]
+  }
 }
