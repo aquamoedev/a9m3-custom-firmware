@@ -27,7 +27,7 @@ Their records do not authorize any future probe, instrumentation, or write.
 | C932 cadence-only replay | Hi+ 8 ms / queued mode 2; stock command inventory retained | Queued mode is not physical frame rate |
 | Command-mask diagnostic | 66 to 99 admitted commands under a full synthetic declaration vector | In-memory diagnostic only; not a builder profile |
 | AP identity proof | 91 offline ranges; 70 loaded executable scoped ranges | Neither whole-live-image nor installed-file identity is verified |
-| Lens regression coverage | Ten suites, 99/99 PASS, zero skips | Bounded offline tests; not a whole-camera or all-repository claim |
+| Lens regression coverage | Ten suites, 110/110 PASS, zero skips | Bounded offline tests; not a whole-camera or all-repository claim |
 
 ## Topic directory
 
@@ -130,10 +130,21 @@ historical **2.141 s** read-only capture: **15 caches / 121 bytes / 162 proof ra
 All nine original caches equal capture #2; only AF-C and continuous drive differ
 from capture #1. Six new AP settings record **HI=1, limited LOW=2**, and dial
 **Hi+ 0/120 fps, Hi 0/30 fps, Mid 2/15 fps, Lo 4/5 fps** (enum labels only).
-Earlier captures omitted those six caches: no live Hi+ -> Hi differential exists.
+Captures #1 and #2 omitted those six caches; capture #3 alone gave no tier differential.
 These are not measured sensor cadence, lens FPS-cap proof, or CP capabilities.
 See [topic 03](<lens-burst-unlock/03-live-ap-probes-and-c932.md>) for exact identities,
 scoped verification and non-atomic/freshness limits. This session is entirely offline.
+
+## Fourth saved capture: AF-C + Hi+ (15 caches)
+
+The [sanitized fourth fixture](<../tests/lens_c932_afc_hiplus_15cache_snapshot.json>) records
+**2.234 s**, **15 caches / 121 bytes / 162 proof ranges**. Against capture #3,
+**exactly 1 of 15** changed: continuous tier **HI=1 -> HI_PLUS=0**
+(`01000000 -> 00000000`). All other 14 match bit-for-bit: limited **LOW=2**,
+dial **120/30/15/5** labels, and all nine original caches (also equal capture #2).
+This is a live AP setting differential, not sensor cadence, a lens-dependent cap,
+or CP capability evidence. Unchanged LOW proves neither active nor lens-driven
+limiting. Freshness and atomicity remain unverified; see topic 03 for the digest.
 
 ## Serial regression verification
 
@@ -149,13 +160,13 @@ The detailed historical verification records remain in topics 01 and 03.
 | [CP observation channels](<../tests/test_lens_cp_channels.py>) | 12 |
 | [Live capture](<../tests/test_lens_live_capture.py>) | 12 |
 | [RAM/protocol](<../tests/test_lens_ram_readonly.py>) | 26 |
-| [Real C932 ID](<../tests/test_lens_real_id_c932.py>) | 14 |
+| [Real C932 ID](<../tests/test_lens_real_id_c932.py>) | 18 |
 | [Sensor cadence](<../tests/test_lens_sensor_cadence.py>) | 3 |
 | [Stage 2 boundaries](<../tests/test_lens_stage2_boundaries.py>) | 6 |
 | [Wait chain](<../tests/test_lens_wait_chain.py>) | 13 |
-| **Total** | **106** |
+| **Total** | **110** |
 
-After all edits, all ten suites passed serially: **106/106 PASS, zero failures,
+After all edits, all ten suites passed serially: **110/110 PASS, zero failures,
 zero errors, zero skips**. This does not claim all repository functions pass or
 replace the explicit historical custom-sound opt-in test limitation in topic 01.
 
@@ -167,7 +178,7 @@ The original introductory title/preamble is retained with the first topic.
 Breadcrumbs point back to this index; every relative file link is checked on disk.
 
 The [builder](<../build_a9m3_lens_unlock.py>) remains unchanged (`hardware_ready=false`).
-This commit adds the sanitized Hi capture, extends RAM evidence and regressions,
+This commit adds the sanitized fourth capture and exact-differential regressions,
 and updates this index and topic 03; historical checkpoints remain unchanged.
 Protected backup/experimental paths and untracked working material stay untouched.
 Untracked working material and channel data are excluded from the commit.

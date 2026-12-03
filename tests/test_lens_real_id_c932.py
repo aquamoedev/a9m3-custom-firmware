@@ -205,9 +205,103 @@ class SavedCapture(unittest.TestCase):
             self.assertTrue(set(NEW_FIELDS).isdisjoint(prior['decoded']))
         self.assertIs(saved['decoded']['cache_freshness_verified'], False)
 
+    def test_afc_hiplus_fifteen_fields_and_capture_metadata(self):
+        saved = json.loads((HERE / 'lens_c932_afc_hiplus_15cache_snapshot.json').read_text())
+        hi = json.loads((HERE / 'lens_c932_afc_hi_snapshot.json').read_text())
+        self.assertEqual(set(saved), set(hi))
+        blobs = {name: bytes.fromhex(raw) for name, raw in saved['raw_fields_hex'].items()}
+        self.assertEqual(set(blobs), set(hi['raw_fields_hex']))
+        self.assertEqual(len(blobs), 15)
+        self.assertEqual(sum(map(len, blobs.values())), 121)
+        self.assertEqual(decode_saved(blobs), saved['decoded'])
+        for key, value in {
+                'schema': 1, 'status': 'captured', 'operator_reported_mode': 'AF-C + Hi+',
+                'elapsed_seconds': 2.234, 'ssh_attempts': 1, 'cache_read_bytes': 121,
+                'field_count': 15, 'proof_range_count': 162, 'offline_proof_ranges': 162,
+                'loaded_instruction_ranges': 123,
+                'raw_capture_sha256': 'e79bcc482e280777876f1d2c27e9c1144ed06b455d70b7c147831f5a88500851',
+        }.items():
+            self.assertEqual(saved[key], value)
+        self.assertEqual(saved['authority'], hi['authority'])
+        self.assertEqual(saved['custom_elf_layout'], hi['custom_elf_layout'])
+        self.assertEqual(saved['observed_changes_vs_mf_single_shot'],
+                         hi['observed_changes_vs_mf_single_shot'])
+        for key in ('retry_allowed', 'camera_writes', 'snapshot_atomic',
+                    'full_live_image_identity_verified', 'installed_regular_file_identity_verified',
+                    'cache_freshness_verified'):
+            self.assertIs(saved[key], False)
+        self.assertIs(saved['loaded_scoped_instruction_identity_verified'], True)
+        self.assertIs(saved['ap_cache_distinguishes_hiplus_tier'], True)
+        self.assertNotIn('verified_load_bias', saved)
+
+    def test_afc_hi_to_hiplus_exact_one_of_fifteen_raw_differential(self):
+        hi, plus = [json.loads((HERE / name).read_text()) for name in
+                    ('lens_c932_afc_hi_snapshot.json', 'lens_c932_afc_hiplus_15cache_snapshot.json')]
+        field = 'setting_drive_mode_cont_shooting'
+        self.assertEqual(len(hi['raw_fields_hex']), 15)
+        self.assertEqual(set(hi['raw_fields_hex']), set(plus['raw_fields_hex']))
+        for section in ('raw_fields_hex', 'decoded'):
+            self.assertEqual(set(hi[section]), set(plus[section]))
+            self.assertEqual({n for n in hi[section] if hi[section][n] != plus[section][n]}, {field})
+        for capture, raw, value, enum in (
+                (hi, '01000000', 1, 'DRIVE_MODE_CONT_SHOOTING_OPTION_HI'),
+                (plus, '00000000', 0, 'DRIVE_MODE_CONT_SHOOTING_OPTION_HI_PLUS')):
+            self.assertEqual(capture['raw_fields_hex'][field], raw)
+            self.assertEqual(capture['decoded'][field], {'raw_u32': value, 'enum': enum})
+        unchanged = set(hi['raw_fields_hex']) - {field}
+        self.assertEqual(len(unchanged), 14)
+        for name in unchanged:
+            with self.subTest(field=name):
+                self.assertEqual(bytes.fromhex(hi['raw_fields_hex'][name]),
+                                 bytes.fromhex(plus['raw_fields_hex'][name]))
+                self.assertEqual(hi['decoded'][name], plus['decoded'][name])
+        for name, raw, value, enum in (
+                ('setting_drive_mode_cont_shooting_limited', '02000000', 2,
+                 'DRIVE_MODE_CONT_SHOOTING_LIMITED_OPTION_LOW'),
+                ('setting_drive_mode_dial_hi_plus_in_electric_shutter', '00000000', 0,
+                 'HI_PLUS_IN_ELECTRIC_SHUTTER_120SHOTS_SEC'),
+                ('setting_drive_mode_dial_hi_in_electric_shutter', '00000000', 0,
+                 'HI_IN_ELECTRIC_SHUTTER_30SHOTS_SEC'),
+                ('setting_drive_mode_dial_mid_in_electric_shutter', '02000000', 2,
+                 'MID_IN_ELECTRIC_SHUTTER_15SHOTS_SEC'),
+                ('setting_drive_mode_dial_lo_in_electric_shutter', '04000000', 4,
+                 'LO_IN_ELECTRIC_SHUTTER_5SHOTS_SEC')):
+            for capture in (hi, plus):
+                self.assertEqual(capture['raw_fields_hex'][name], raw)
+                self.assertEqual(capture['decoded'][name], {'raw_u32': value, 'enum': enum})
+
+    def test_afc_hiplus_original_nine_match_capture_two_verbatim(self):
+        second = json.loads((HERE / 'lens_c932_afc_cont_snapshot.json').read_text())
+        names = set(second['raw_fields_hex'])
+        self.assertEqual(len(names), 9)
+        for fixture in ('lens_c932_afc_hi_snapshot.json', 'lens_c932_afc_hiplus_15cache_snapshot.json'):
+            saved = json.loads((HERE / fixture).read_text())
+            for section in ('raw_fields_hex', 'decoded'):
+                self.assertEqual({n: saved[section][n] for n in names},
+                                 {n: second[section][n] for n in names})
+
+    def test_afc_hiplus_live_tier_differential_preserves_evidence_boundaries(self):
+        saved = json.loads((HERE / 'lens_c932_afc_hiplus_15cache_snapshot.json').read_text())
+        # AP setting changes do not measure cadence, lens caps, or CP capabilities.
+        # LOW unchanged in Hi and Hi+ proves neither active nor lens-driven limiting.
+        self.assertEqual(saved['evidence_boundaries'], {
+            'continuous_shooting_caches_are_ap_settings': True,
+            'measured_sensor_cadence_verified': False,
+            'lens_dependent_effective_fps_cap_verified': False,
+            'live_hi_to_hi_plus_differential_on_fifteen_caches': True,
+            'first_two_captures_probed_new_caches': False,
+            'limited_mode_active_verified': False,
+            'limited_mode_lens_driven_verified': False,
+        })
+        for scope in (saved, saved['decoded']):
+            self.assertIs(scope['cache_freshness_verified'], False)
+            self.assertIsNone(scope['cp_capability_vector'])
+            self.assertIsNone(scope['effective_burst_limit'])
+
     def test_sanitized_fixture_hygiene(self):
         # Descriptive SSH comments and ssh_attempts metadata are not transports.
         patterns = (
+            r'(?i)\b(?:[0-9a-f]{2}:){5}[0-9a-f]{2}\b', r'"verified_load_bias"\s*:',
             r'-----BEGIN [^-\n]*PRIVATE KEY-----', r'\b(?:ssh|scp|sftp)\s+-',
             r'\b(?:ssh|https?|tcp)://', r'\b(?:\d{1,3}\.){3}\d{1,3}\b',
             r'\b[\w.-]+@[\w.-]+\.[A-Za-z]{2,}\b', r'\b[A-Za-z]:[\\/]',
@@ -215,7 +309,8 @@ class SavedCapture(unittest.TestCase):
             r'(?i)\b(?:serial(?:_number)?|endpoint|hostname|private_key)\s*[=:]\s*[\"\']?\w+',
         )
         for name in ('lens_c932_snapshot.json', 'lens_c932_afc_cont_snapshot.json',
-                     'lens_c932_afc_hi_snapshot.json', 'lens_ram_readonly_evidence.json',
+                     'lens_c932_afc_hi_snapshot.json', 'lens_c932_afc_hiplus_15cache_snapshot.json',
+                     'lens_ram_readonly_evidence.json',
                      'lens_probe_protocol_fixture.py', 'lens_c932_replay.py'):
             text = (HERE / name).read_text(encoding='utf-8')
             with self.subTest(file=name):

@@ -569,3 +569,52 @@ Boundaries remain strict:
 The updated RAM/protocol and C932 suites contain **26** and **14** tests. All ten
 suites were rerun serially after documentation edits: **106/106 PASS, 0 failures,
 0 errors, 0 skips**. Historical checkpoints above retain their original totals.
+
+
+### Fourth saved C932 capture: AF-C + Hi+ (15-cache differential)
+
+For operator-reported **AF-C + Hi+**, the saved authoritative probe
+report recorded `status=captured`, **2.234 s**, **15 caches / 121 bytes**, and
+**162 stock==Custom-LUT proof ranges** (123 loaded scoped instruction ranges).
+The later summary's `status=error` / `AssertionError` is a post-processing error,
+not the probe outcome. Its raw cache bytes decode to the successful report's
+values. The [sanitized fourth fixture](<../../tests/lens_c932_afc_hiplus_15cache_snapshot.json>)
+uses the same schema as capture #3: `raw_fields_hex` holds all 15 exact raw values,
+`decoded` holds the reported `cached_values`, and `raw_capture_sha256` stores
+this recorded raw digest (`raw_sha256` in the source report):
+
+`e79bcc482e280777876f1d2c27e9c1144ed06b455d70b7c147831f5a88500851`
+
+Against [capture #3, AF-C + Hi](<../../tests/lens_c932_afc_hi_snapshot.json>),
+**exactly 1 of 15 caches changed**:
+
+| AP cache (count) | Capture #3: Hi | Capture #4: Hi+ | Differential |
+|---|---|---|---|
+| `setting_drive_mode_cont_shooting` (1), ID `0x851`, RAM VA `0x7B96CD0` | `01000000`, 1 / `DRIVE_MODE_CONT_SHOOTING_OPTION_HI` | `00000000`, 0 / `DRIVE_MODE_CONT_SHOOTING_OPTION_HI_PLUS` | Only changed cache |
+| `setting_drive_mode_cont_shooting_limited` (1) | `02000000`, 2 / LOW | Identical | Unchanged |
+| `setting_drive_mode_dial_hi_plus_in_electric_shutter` (1) | `00000000`, 0 / 120 shots/sec | Identical | Unchanged |
+| `setting_drive_mode_dial_hi_in_electric_shutter` (1) | `00000000`, 0 / 30 shots/sec | Identical | Unchanged |
+| `setting_drive_mode_dial_mid_in_electric_shutter` (1) | `02000000`, 2 / 15 shots/sec | Identical | Unchanged |
+| `setting_drive_mode_dial_lo_in_electric_shutter` (1) | `04000000`, 4 / 5 shots/sec | Identical | Unchanged |
+| Original lens ID/name/version, focus, drive, time-shift, boost, prohibited status, pro-lens type (9) | Capture #2 bytes | Identical to captures #2 and #3 | All nine unchanged |
+
+**Evidence boundaries:** this is a live AP tier-setting differential, not measured
+physical sensor cadence, a lens-dependent effective burst cap, or a CP capability
+vector. The four shots/sec values are setting enum labels, not measured rates.
+Limited LOW remaining unchanged in both Hi and Hi+ does **not** by itself prove
+whether limited mode is active or lens-driven. `cache_freshness_verified=false`,
+`snapshot_atomic=false`, `cp_capability_vector=null`, and `effective_burst_limit=null`.
+`loaded_scoped_instruction_identity_verified=true` does not extend to whole-image
+or installed-file identity: both corresponding verification flags remain false.
+
+Historical transport metadata is `ssh_attempts=1`, `retry_allowed=false`,
+`camera_writes=false`; this task made **zero SSH, camera, or network accesses**.
+Only sanitized allowlisted facts are committed: no IP/MAC addresses, private host
+paths, serials, keys, or raw ASLR load bias. The builder is unchanged and remains
+`hardware_ready=false`; no new live authorization or deployment is implied.
+
+Four additional C932 regressions pin the metadata, exact 1-of-15 raw/decoded
+change, nine-field equality with capture #2, and evidence boundaries. Fixture
+hygiene also covers capture #4. The C932 suite now has **18 tests**; all ten suites
+pass serially: **110/110 PASS, 0 failures, 0 errors, 0 skips**. Prior checkpoints
+above retain their historical totals.
