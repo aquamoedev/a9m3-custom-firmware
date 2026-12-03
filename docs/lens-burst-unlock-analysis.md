@@ -27,7 +27,8 @@ Their records do not authorize any future probe, instrumentation, or write.
 | C932 cadence-only replay | Hi+ 8 ms / queued mode 2; stock command inventory retained | Queued mode is not physical frame rate |
 | Command-mask diagnostic | 66 to 99 admitted commands under a full synthetic declaration vector | In-memory diagnostic only; not a builder profile |
 | AP identity proof | 91 offline ranges; 70 loaded executable scoped ranges | Neither whole-live-image nor installed-file identity is verified |
-| Lens regression coverage | Ten suites, 110/110 PASS, zero skips | Bounded offline tests; not a whole-camera or all-repository claim |
+| AP limited-drive audit | Mode-2 table association; all 13 limited getter sites classified | No causal selector, confirmed CP-fed cache, or effective-FPS property proved |
+| Lens regression coverage | Projected eleven suites / 124 tests (14 new planned); historical ten-suite 110 PASS | Projection is not a new execution result; bounded offline scope |
 
 ## Topic directory
 
@@ -37,6 +38,22 @@ Their records do not authorize any future probe, instrumentation, or write.
 | [02 — Wait chain and Stage 2 boundaries](<lens-burst-unlock/02-wait-chain-and-stage2-boundaries.md>) | §§6, 8–13: safety, open obligations, historical dump search, numeric AF messages, timeout boundaries, command support, release waiting, activation gates |
 | [03 — Historical AP probes and C932](<lens-burst-unlock/03-live-ap-probes-and-c932.md>) | Historical §§15, 16, second 15, 17: read-only acquisitions, Custom-LUT proof ranges, AP RAM cache evidence, C932 replay and latest regression table |
 | [04 — CP observation channels](<lens-burst-unlock/04-cp-observation-channels.md>) | Offline direct-materialization inventory, pointer/copy closures, alog safety rejection, and explicit residual uncertainties |
+| [05 — AP limited drive and lens caches](<lens-burst-unlock/05-ap-limited-drive-and-lens-caches.md>) | Exact direct-reference census, mode-2 table, fourteen option filters, lens caches, downstream AP path, and explicit nonclaims |
+
+## Offline AP limited-drive verdict
+
+[Topic 05](<lens-burst-unlock/05-ap-limited-drive-and-lens-caches.md>) records the finalized
+bounded audit: `0x851` has 32 value / 34 descriptor BL references; `0x852` has
+12 value BL + one tail B / 17 descriptor BL references, with all 13 value sites
+classified. `(0x595,2)` stores limited reader/setter pointers; the causal selector
+and shooting-time consumer remain unresolved. Fourteen drive-limit properties
+support option filtering, not measured FPS. Lens caches `0x1466`, `0x1467`, and
+`0x22FC` do not establish CP producers or effective burst rate. The AP update reads
+normal `0x851`; tag `0x3333` is not a proved CP opcode. All 843 proof ranges match
+stock/custom: 50,558 compared bytes **including overlaps**, not whole-image equality.
+The [self-contained fixture](<../tests/lens_ap_limited_audit_fixture.json>) and
+[planned 14-test suite](<../tests/test_lens_ap_limited_audit.py>) need no private
+transport metadata or untracked audit JSON. No camera, SSH, or network access.
 
 ## Offline CP observation-channel verdict
 
@@ -152,7 +169,7 @@ Run from the repository root with the existing adjacent Python environment.
 No dependencies are installed and no optional-asset skips are accepted.
 The detailed historical verification records remain in topics 01 and 03.
 
-| Suite | Passing tests |
+| Suite | Historical passing / planned new tests |
 |---|---:|
 | [Core unlock](<../tests/test_a9m3_lens_unlock.py>) | 16 |
 | [Historical cadence restoration](<../test_burst_cadence_candidate.py>) | 1 |
@@ -164,11 +181,14 @@ The detailed historical verification records remain in topics 01 and 03.
 | [Sensor cadence](<../tests/test_lens_sensor_cadence.py>) | 3 |
 | [Stage 2 boundaries](<../tests/test_lens_stage2_boundaries.py>) | 6 |
 | [Wait chain](<../tests/test_lens_wait_chain.py>) | 13 |
-| **Total** | **110** |
+| [AP limited drive and lens caches](<../tests/test_lens_ap_limited_audit.py>) | 14 planned |
+| **Projected total: eleven suites** | **124** |
 
-After all edits, all ten suites passed serially: **110/110 PASS, zero failures,
-zero errors, zero skips**. This does not claim all repository functions pass or
-replace the explicit historical custom-sound opt-in test limitation in topic 01.
+Historical checkpoint: ten suites passed serially, **110/110 PASS, zero failures,
+zero errors, zero skips**. The new fourteen-test suite projects **11 suites / 124
+tests**, pending integrated execution; this is not a new PASS claim. Earlier
+counts remain historical, not contradictions. Neither total claims all repository
+functions pass or replaces topic 01's historical custom-sound opt-in limitation.
 
 ## Preservation and scope
 
@@ -178,16 +198,16 @@ The original introductory title/preamble is retained with the first topic.
 Breadcrumbs point back to this index; every relative file link is checked on disk.
 
 The [builder](<../build_a9m3_lens_unlock.py>) remains unchanged (`hardware_ready=false`).
-This commit adds the sanitized fourth capture and exact-differential regressions,
-and updates this index and topic 03; historical checkpoints remain unchanged.
+The fourth capture and exact-differential regressions are historical work.
+The current offline addition documents the bounded AP audit and its self-contained
+fixture/tests; no staging or commit is performed. Historical checkpoints remain.
 Protected backup/experimental paths and untracked working material stay untouched.
-Untracked working material and channel data are excluded from the commit.
 
 ## Remaining research
 
-Further offline research must close the explicit residuals in topic 04 without
-confusing observation channels with modification mechanisms. Real CP capability-
-vector evidence remains absent from the confirmed observations.
+Further offline research must close the explicit residuals in topics 04 and 05
+without confusing table association with selection, or observation channels with
+modification mechanisms. Real CP capability-vector evidence remains absent.
 Actual named AF-C operation, lens command responses, exposure timestamps, and
 physical safety remain separate obligations; see topic 02 and the C932 caveats.
 A future authorization is required for any live observation. This index grants
