@@ -261,5 +261,10 @@ names. Per-slice digests validate recorded slices; they do not independently
 rediscover the census or establish whole-image identity. The integration also
 reverified the original 843-range comparison; neither range set is a live capture.
 These checks preserve bounded evidence and explicit unknowns rather than
-manufacture runtime observations. The index distinguishes historical counts from
-the projected eleven-suite / 124-test integration total (14 new tests planned).
+manufacture runtime observations. All eleven suites passed serially: **124 tests,
+zero failures, errors, or skips**, including 14 new self-contained tests. The
+original ten-suite checkpoint remains historical at 110 tests. The new suite also
+passes with only its module and fixture copied into an isolated temporary folder.
+Run individual test files with `python -B -m unittest discover -s tests -p
+"test_lens_ap_limited_audit.py"`; use `-s .` for the root cadence-restoration suite.
+Capstone is required: missing dependencies fail rather than skip.

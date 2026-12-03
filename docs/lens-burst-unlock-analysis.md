@@ -28,7 +28,7 @@ Their records do not authorize any future probe, instrumentation, or write.
 | Command-mask diagnostic | 66 to 99 admitted commands under a full synthetic declaration vector | In-memory diagnostic only; not a builder profile |
 | AP identity proof | 91 offline ranges; 70 loaded executable scoped ranges | Neither whole-live-image nor installed-file identity is verified |
 | AP limited-drive audit | Mode-2 table association; all 13 limited getter sites classified | No causal selector, confirmed CP-fed cache, or effective-FPS property proved |
-| Lens regression coverage | Projected eleven suites / 124 tests (14 new planned); historical ten-suite 110 PASS | Projection is not a new execution result; bounded offline scope |
+| Lens regression coverage | Eleven suites, 124/124 PASS, zero failures/errors/skips | Serial offline rerun; historical ten-suite checkpoint remains 110 |
 
 ## Topic directory
 
@@ -52,7 +52,7 @@ support option filtering, not measured FPS. Lens caches `0x1466`, `0x1467`, and
 normal `0x851`; tag `0x3333` is not a proved CP opcode. All 843 proof ranges match
 stock/custom: 50,558 compared bytes **including overlaps**, not whole-image equality.
 The [self-contained fixture](<../tests/lens_ap_limited_audit_fixture.json>) and
-[planned 14-test suite](<../tests/test_lens_ap_limited_audit.py>) need no private
+[14-test suite](<../tests/test_lens_ap_limited_audit.py>) need no private
 transport metadata or untracked audit JSON. No camera, SSH, or network access.
 
 ## Offline CP observation-channel verdict
@@ -169,7 +169,7 @@ Run from the repository root with the existing adjacent Python environment.
 No dependencies are installed and no optional-asset skips are accepted.
 The detailed historical verification records remain in topics 01 and 03.
 
-| Suite | Historical passing / planned new tests |
+| Suite | Passing tests |
 |---|---:|
 | [Core unlock](<../tests/test_a9m3_lens_unlock.py>) | 16 |
 | [Historical cadence restoration](<../test_burst_cadence_candidate.py>) | 1 |
@@ -181,14 +181,14 @@ The detailed historical verification records remain in topics 01 and 03.
 | [Sensor cadence](<../tests/test_lens_sensor_cadence.py>) | 3 |
 | [Stage 2 boundaries](<../tests/test_lens_stage2_boundaries.py>) | 6 |
 | [Wait chain](<../tests/test_lens_wait_chain.py>) | 13 |
-| [AP limited drive and lens caches](<../tests/test_lens_ap_limited_audit.py>) | 14 planned |
-| **Projected total: eleven suites** | **124** |
+| [AP limited drive and lens caches](<../tests/test_lens_ap_limited_audit.py>) | 14 |
+| **Total: eleven suites** | **124** |
 
-Historical checkpoint: ten suites passed serially, **110/110 PASS, zero failures,
-zero errors, zero skips**. The new fourteen-test suite projects **11 suites / 124
-tests**, pending integrated execution; this is not a new PASS claim. Earlier
-counts remain historical, not contradictions. Neither total claims all repository
-functions pass or replaces topic 01's historical custom-sound opt-in limitation.
+Historical checkpoint: ten suites passed serially, **110/110 PASS**. After this
+addition, all eleven suites passed serially: **124/124 PASS, zero failures, zero
+errors, zero skips**. Earlier counts remain historical, not contradictions.
+Neither total claims all repository functions pass or replaces topic 01's
+historical custom-sound opt-in limitation.
 
 ## Preservation and scope
 
@@ -200,7 +200,7 @@ Breadcrumbs point back to this index; every relative file link is checked on dis
 The [builder](<../build_a9m3_lens_unlock.py>) remains unchanged (`hardware_ready=false`).
 The fourth capture and exact-differential regressions are historical work.
 The current offline addition documents the bounded AP audit and its self-contained
-fixture/tests; no staging or commit is performed. Historical checkpoints remain.
+fixture/tests; only these four documentation/test files enter this commit.
 Protected backup/experimental paths and untracked working material stay untouched.
 
 ## Remaining research
