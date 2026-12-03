@@ -1,0 +1,172 @@
+{
+  "schema": 1,
+  "authority": "saved non-atomic AP cache observation; not CP capability evidence",
+  "status": "captured",
+  "elapsed_seconds": 1.516,
+  "ssh_attempts": 1,
+  "retry_allowed": false,
+  "camera_writes": false,
+  "snapshot_atomic": false,
+  "full_live_image_identity_verified": false,
+  "installed_regular_file_identity_verified": false,
+  "loaded_scoped_instruction_identity_verified": true,
+  "raw_capture_sha256": "d0db4cce3737b32f4be914c8a3f66b6f899d86ef1e778d158b39edb6e6c7728e",
+  "raw_fields_hex": {
+    "current_lens_id": "32c90000",
+    "current_lens_name": "53414d59414e472041462033356d6d2046322e38000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+    "lens_version": "03000900",
+    "setting_focus_mode_menu_dial": "06000000",
+    "setting_menu_drive_mode": "00000000",
+    "setting_time_shift": "01000000",
+    "spot_boost_shooting_mode": "00000000",
+    "timeshift_prohibited_status": "00000000",
+    "lens_information_pro_lens_type": "05000000"
+  },
+  "decoded": {
+    "current_lens_id": {
+      "raw_u32": 51506,
+      "enum": null
+    },
+    "current_lens_name": "SAMYANG AF 35mm F2.8",
+    "lens_version": {
+      "raw_u32": 589827,
+      "enum": null
+    },
+    "setting_focus_mode_menu_dial": {
+      "raw_u32": 6,
+      "enum": "FOCUS_MODE_MENU_DIAL_MF"
+    },
+    "setting_menu_drive_mode": {
+      "raw_u32": 0,
+      "enum": "DRIVE_MODE_1_IMAGE_SHOOTING"
+    },
+    "setting_time_shift": {
+      "raw_u32": 1,
+      "enum": "TIME_SHIFT_OFF"
+    },
+    "spot_boost_shooting_mode": {
+      "raw_u32": 0,
+      "enum": "SPOT_BOOST_SHOOTING_MODE_OFF"
+    },
+    "timeshift_prohibited_status": {
+      "raw_u32": 0,
+      "enum": "TIMESHIFT_PROHIBITED_STATUS_NOT_PROHIBITED"
+    },
+    "lens_information_pro_lens_type": {
+      "raw_u32": 5,
+      "enum": "LENS_INFORMATION_PRO_LENS_TYPE_INVALID"
+    },
+    "raw_16_bit_id_candidate": 51506,
+    "cache_freshness_verified": false,
+    "cp_capability_vector": null,
+    "effective_burst_limit": null
+  },
+  "offline_proof_ranges": 91,
+  "loaded_instruction_ranges": 70,
+  "custom_elf_layout": {
+    "size": 97714176,
+    "header_hex": "7f454c460201010300000000000000000300b70001000000d0e27b01000000000080cd05000000000063cb050000000000000000400038000a0040001b001a00",
+    "program_headers": [
+      [
+        1,
+        5,
+        0,
+        0,
+        0,
+        77041021,
+        77041021,
+        65536
+      ],
+      [
+        1,
+        6,
+        77042008,
+        77107544,
+        77107544,
+        20172920,
+        79602600,
+        65536
+      ],
+      [
+        2,
+        6,
+        88437048,
+        88502584,
+        88502584,
+        784,
+        784,
+        8
+      ],
+      [
+        1685382480,
+        4,
+        77016004,
+        77016004,
+        77016004,
+        2764,
+        2764,
+        4
+      ],
+      [
+        1685382481,
+        6,
+        0,
+        0,
+        0,
+        0,
+        0,
+        16
+      ],
+      [
+        1685382482,
+        4,
+        77042008,
+        77107544,
+        77107544,
+        11837096,
+        11837096,
+        1
+      ],
+      [
+        1,
+        5,
+        97255424,
+        156762112,
+        156762112,
+        131072,
+        131072,
+        65536
+      ],
+      [
+        1,
+        6,
+        97386496,
+        156893184,
+        156893184,
+        65536,
+        65536,
+        65536
+      ],
+      [
+        1,
+        5,
+        97452032,
+        156958720,
+        156958720,
+        196608,
+        196608,
+        65536
+      ],
+      [
+        1,
+        6,
+        97648640,
+        157155328,
+        157155328,
+        65536,
+        65536,
+        65536
+      ]
+    ]
+  }
+}

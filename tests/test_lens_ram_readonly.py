@@ -10,32 +10,29 @@ import lens_ram_readonly as m
 
 ROOT = Path(__file__).resolve().parents[1]
 STOCK = ROOT.parent / 'unpacked/a9m3_fw/firmware.tar_unpacked/0700_part_image/dev/nflasha15_unpacked/lib/appFw.so'
-CUSTOM = ROOT / 'tmp/live_lens_probe/custom-appFw.so'
-CUSTOM_IMAGE = ROOT / 'output/photo-look-experimental/0fb1801/nflasha15_photo_look.bin'
-
-
+# Only the public stock AP and sanitized layout are required. No private probe,
+# custom firmware, ext2 parser, credentials, or live backup is consulted.
 @lru_cache(maxsize=1)
 def custom_bytes():
-    if CUSTOM.is_file():
-        return CUSTOM.read_bytes()
-    if not CUSTOM_IMAGE.is_file():
-        raise unittest.SkipTest('Custom-LUT ELF and optional firmware image absent')
-    # Existing offline parser; read the image only, never extract or modify it.
-    sys.path.insert(0, str(ROOT.parent / 'fwtool.py'))
-    try:
-        from fwtool.archive.ext2 import readExt2
-    except ModuleNotFoundError as exc:
-        if exc.name in ('fwtool', 'fwtool.archive', 'fwtool.archive.ext2'):
-            raise unittest.SkipTest('optional offline ext2 parser absent') from exc
-        raise
-    finally:
-        sys.path.pop(0)
-    with CUSTOM_IMAGE.open('rb') as image:
-        for entry in readExt2(image):
-            if entry.path == '/lib/appFw.so':
-                # ChunkedFile.read(-1) repeatedly concatenates the entire ELF.
-                return b''.join(iter(lambda: entry.contents.read(1024 * 1024), b''))
-    raise AssertionError('Custom-LUT image lacks /lib/appFw.so')
+    import json
+    layout = json.loads((Path(__file__).with_name('lens_c932_snapshot.json')).read_text())['custom_elf_layout']
+    raw = bytearray(stock_bytes())
+    raw.extend(bytes(layout['size'] - len(raw)))
+    raw[:64] = bytes.fromhex(layout['header_hex'])
+    ph = struct.unpack_from('<Q', raw, 32)[0]
+    for i, row in enumerate(layout['program_headers']):
+        struct.pack_into('<IIQQQQQQ', raw, ph + 56*i, *row)
+    return bytes(raw)
+
+
+def verify_fixture(stock, custom, evidence):
+    # Exercise the unchanged full verifier using the independently constructed
+    # fixture's identity, NOT the saved Custom-LUT identity. All stock hashes,
+    # scoped proof hashes, getter/enum bindings and layout checks stay active.
+    from unittest.mock import patch
+    import hashlib
+    with patch.object(m, 'CUSTOM_SHA', hashlib.sha256(custom_bytes()).hexdigest()):
+        return m.verify_images(stock, custom, evidence)
 
 
 BASE = 0x7f73ad1000
@@ -63,9 +60,10 @@ def maps_text(anonymous=True):
 
 @lru_cache(maxsize=1)
 def stock_bytes():
-    if not STOCK.is_file():
-        raise unittest.SkipTest('optional official AP image absent')
-    return STOCK.read_bytes()
+    raw = STOCK.read_bytes()  # Required public input: absence is an error, never a skip.
+    import hashlib
+    assert hashlib.sha256(raw).hexdigest() == m.STOCK_SHA
+    return raw
 
 
 class RamProofs(unittest.TestCase):
@@ -82,17 +80,25 @@ class RamProofs(unittest.TestCase):
     def custom(self):
         return custom_bytes()
 
-    def test_full_offline_identity_and_all_scoped_proofs(self):
-        result = m.verify_images(self.stock, self.custom, self.evidence)
+    def test_synthetic_layout_and_all_stock_scoped_proofs(self):
+        result = verify_fixture(self.stock, self.custom, self.evidence)
         self.assertTrue(result['original_loads_equal'])
         self.assertEqual(result['proof_ranges_equal'], len(self.evidence['proofs']))
         self.assertFalse(result['full_live_image_identity_verified'])
+
+    def test_synthetic_layout_is_not_the_real_custom_image(self):
+        with self.assertRaisesRegex(ValueError, 'Custom-LUT digest'):
+            m.verify_images(self.stock, self.custom, self.evidence)
+        changed = bytearray(self.custom)
+        changed[4096] ^= 1
+        with self.assertRaisesRegex(ValueError, 'Custom-LUT digest'):
+            verify_fixture(self.stock, bytes(changed), self.evidence)
 
     def test_enum_labels_are_bound_to_stock_table_bytes(self):
         evidence = copy.deepcopy(self.evidence)
         evidence['fields'][3]['enums']['2'] = 'INVENTED_AF_C'
         with self.assertRaisesRegex(ValueError, 'enum label'):
-            m.verify_images(self.stock, self.custom, evidence)
+            verify_fixture(self.stock, self.custom, evidence)
 
     def test_getter_addresses_are_in_bss_not_registration_data(self):
         expected = [0x7c0fba0, 0x7c4ad18, 0x7ba9290, 0x7b92580,
@@ -196,28 +202,24 @@ class RamProofs(unittest.TestCase):
 
 
 class ProbeProtocol(unittest.TestCase):
-    """The user-requested untracked probe is tested with a wholly fake SSH process."""
+    """Sanitized model with mandatory injected in-memory transport; no SSH."""
     @classmethod
     def setUpClass(cls):
-        import importlib.util
-        probe_path = ROOT / 'tmp/live_lens_probe/probe_lens_oneshot.py'
-        if not probe_path.is_file():
-            raise unittest.SkipTest('optional untracked single-shot probe absent')
-        spec = importlib.util.spec_from_file_location('offline_probe_under_test', probe_path)
-        cls.probe = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(cls.probe)
+        import lens_probe_protocol_fixture
+        cls.probe = lens_probe_protocol_fixture
         cls.custom = custom_bytes()
         cls.evidence = m.load_evidence()
 
-    def protocol_bytes(self, complete_maps=True, good_digest=True):
+    def protocol_bytes(self, complete_maps=True, good_size=True):
         p = self.probe
         stat = '522 (im.elf) ' + ' '.join(['S'] + ['0'] * 18 + ['123456']) + '\n'
         maps_part = (stat + maps_text(complete_maps) + '\nMAPS_END\n').encode()
-        result = b'PID 522\n' + maps_part
+        result = b'lrwxrwxrwx 1 root root 0 Jan 1 00:00 /proc/522/exe -> /usr/bin/im.elf\nPID 522\n' + maps_part
         if not complete_maps:
             return result
-        result += ((m.CUSTOM_SHA if good_digest else '0' * 64) + '  /usr/lib/appFw.so\n').encode()
-        if not good_digest:
+        size = len(self.custom) if good_size else len(self.custom) + 1
+        result += f'-rwxr-xr-x 1 root root {size} Jan 1 00:00 /usr/lib/appFw.so\n'.encode()
+        if not good_size:
             return result
         def frame(raw, label):
             return raw + ('\nEND_' + label + '\n').encode()
@@ -262,11 +264,13 @@ class ProbeProtocol(unittest.TestCase):
         def launch(*args, **kwargs):
             kwargs['stderr'].write(stderr)
             return Process()
-        with tempfile.TemporaryDirectory() as d, patch.object(self.probe.subprocess, 'Popen', side_effect=launch) as popen, contextlib.redirect_stdout(io.StringIO()):
-            result = self.probe.run_once(Path(d), self.custom, self.evidence)
+        from unittest.mock import Mock
+        transport = Mock(side_effect=launch)
+        with tempfile.TemporaryDirectory() as d, contextlib.redirect_stdout(io.StringIO()):
+            result = self.probe.run_once(Path(d), self.custom, self.evidence, launch=transport)
             with self.assertRaises(FileExistsError):
-                self.probe.run_once(Path(d), self.custom, self.evidence)
-            self.assertEqual(popen.call_count, 1)
+                self.probe.run_once(Path(d), self.custom, self.evidence, launch=transport)
+            self.assertEqual(transport.call_count, 1)
         return result, sent.getvalue()
 
     def test_full_mocked_protocol_is_read_only_and_lf_only(self):
@@ -274,7 +278,8 @@ class ProbeProtocol(unittest.TestCase):
         self.assertEqual(result['status'], 'captured')
         self.assertFalse(result['snapshot_atomic'])
         self.assertFalse(result['full_live_image_identity_verified'])
-        self.assertTrue(result['installed_regular_file_identity_verified'])
+        self.assertFalse(result['installed_regular_file_identity_verified'])
+        self.assertTrue(result['loaded_scoped_instruction_identity_verified'])
         self.assertNotIn(b'\r', sent)
         self.assertNotIn(b' of=', sent)
         for prohibited in (b'/dev/mem', b'fastboot', b'flash', b'chmod', b'kill ', b'ulogio'):
@@ -295,13 +300,29 @@ class ProbeProtocol(unittest.TestCase):
             self.assertNotIn('cached_values', result)
             self.assertNotIn(b'PROBE_DONE', sent)
 
+    def test_bad_executable_identity_never_reads_mem(self):
+        result, sent = self.fake_run(self.protocol_bytes().replace(b' -> /usr/bin/im.elf', b' -> /usr/bin/other'))
+        self.assertEqual(result['status'], 'failed_closed_no_retry')
+        self.assertNotIn(b'/mem', sent)
+
+    def test_scoped_code_corruption_fails_closed(self):
+        stream = self.protocol_bytes()
+        proof = self.evidence['proofs'][0]
+        code = m.window(self.custom, proof['va'], proof['size'])
+        start = stream.index(b'END_LIVE_HEADER\n') + len(b'END_LIVE_HEADER\n')
+        self.assertEqual(stream[start:start+len(code)], code)
+        stream = stream[:start] + bytes([stream[start] ^ 1]) + stream[start+1:]
+        result, _ = self.fake_run(stream)
+        self.assertEqual(result['status'], 'failed_closed_no_retry')
+        self.assertNotIn('cached_values', result)
+
     def test_missing_anonymous_bss_never_reads_mem(self):
         result, sent = self.fake_run(self.protocol_bytes(complete_maps=False))
         self.assertEqual(result['status'], 'failed_closed_no_retry')
         self.assertNotIn(b'/mem', sent)
 
     def test_wrong_installed_image_never_reads_mem(self):
-        result, sent = self.fake_run(self.protocol_bytes(good_digest=False))
+        result, sent = self.fake_run(self.protocol_bytes(good_size=False))
         self.assertEqual(result['status'], 'failed_closed_no_retry')
         self.assertNotIn(b'/mem', sent)
 
