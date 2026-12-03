@@ -27,7 +27,7 @@ Their records do not authorize any future probe, instrumentation, or write.
 | C932 cadence-only replay | Hi+ 8 ms / queued mode 2; stock command inventory retained | Queued mode is not physical frame rate |
 | Command-mask diagnostic | 66 to 99 admitted commands under a full synthetic declaration vector | In-memory diagnostic only; not a builder profile |
 | AP identity proof | 91 offline ranges; 70 loaded executable scoped ranges | Neither whole-live-image nor installed-file identity is verified |
-| Lens regression coverage | Nine suites, 84/84 PASS, zero skips | Bounded offline tests; not a whole-camera or all-repository claim |
+| Lens regression coverage | Ten suites, 96/96 PASS, zero skips | Bounded offline tests; not a whole-camera or all-repository claim |
 
 ## Topic directory
 
@@ -36,10 +36,27 @@ Their records do not authorize any future probe, instrumentation, or write.
 | [01 — CP gates and cadence](<lens-burst-unlock/01-cp-gates-and-cadence.md>) | Original status; §§1–5, 7, 14: stock identity, gate taxonomy, BK4 and archived/sensor cadence, AP mappings, reproducibility, named AF binding |
 | [02 — Wait chain and Stage 2 boundaries](<lens-burst-unlock/02-wait-chain-and-stage2-boundaries.md>) | §§6, 8–13: safety, open obligations, historical dump search, numeric AF messages, timeout boundaries, command support, release waiting, activation gates |
 | [03 — Historical AP probes and C932](<lens-burst-unlock/03-live-ap-probes-and-c932.md>) | Historical §§15, 16, second 15, 17: read-only acquisitions, Custom-LUT proof ranges, AP RAM cache evidence, C932 replay and latest regression table |
+| [04 — CP observation channels](<lens-burst-unlock/04-cp-observation-channels.md>) | Offline direct-materialization inventory, pointer/copy closures, alog safety rejection, and explicit residual uncertainties |
 
-The planned offline CP capability-channel audit belongs in a future fourth
-module, **04 — CP observation channels**. Task A does not create that module or
-link to a nonexistent file; its content is reserved for Task B.
+## Offline CP observation-channel verdict
+
+Task C codifies the offline audit without camera access or live invocation.
+`status=partial_closure_with_explicit_residuals`:
+`confirmed_read_only_raw_lif_channel=false`; `global_absence_proven=false`.
+No safe no-`/dev/mem` read-only channel carrying raw `lif+0x0A` bit 1 was
+confirmed. Local exclusions do not prove global absence or unreachability.
+
+The pointer record stores an address, not the raw capability bitmap. Of eleven
+saved `lif` memcpy escapes, ten are inbound writes; the single outbound copy
+reads `lif+0x17B` for `0x40` bytes. A nearby fixed-table copy is excluded.
+The scalar-only chain does not read `lif+0x0A` in bounded poisoned-byte replay.
+
+Live `ulogio` invocation is **NOT recommended**: its AP dump uses `/dev/mem`,
+and the kernel callback sends a distinct secondary request `0x908F084B`, reads
+a Backup destination, performs cache control, and initiates PCI DMA.
+`passive_read_only=false`. Terminal CP receiver, buffer/lifecycle semantics,
+log writers, record consumers, and complete serializers remain residuals.
+See topic 04 for exact hashes, coordinates, closure limits, and regression scope.
 
 ## Reading guide
 
@@ -51,7 +68,8 @@ link to a nonexistent file; its content is reserved for Task B.
   from synthetic stock-CP model inferences.
 - Earlier checkpoint counts, failed probes, and unknown-lens statements remain
   historical evidence. The final C932 section records the later successful
-  acquisition and the current nine-suite total rather than erasing that history.
+  acquisition and its historical nine-suite total rather than erasing that history.
+- Read topic 04 for the offline channel audit and its explicit residuals.
 - Supplementary archived-dump results and numeric AP-to-CP binding are retained
   intact in topic 02 §9; the later named AF binding is in topic 01 §14.
 
@@ -89,7 +107,7 @@ certificate. Exact masks, downstream addresses, timers, and outputs are in 03.
 - Historical cache reads were non-atomic; cache freshness remains unverified.
 - `cp_capability_vector=null` and `effective_burst_limit=null` remain unknown.
 - No camera writes, network operations, private-key reads, or live retries are
-  part of this docs-only task. Protected backup/experimental paths stay untouched.
+  part of Task C. Protected backup/experimental paths stay untouched.
 
 ## Serial regression verification
 
@@ -102,15 +120,16 @@ The detailed historical verification records remain in topics 01 and 03.
 | [Core unlock](<../tests/test_a9m3_lens_unlock.py>) | 16 |
 | [Historical cadence restoration](<../test_burst_cadence_candidate.py>) | 1 |
 | [Archived cadence](<../tests/test_lens_archived_cadence.py>) | 3 |
+| [CP observation channels](<../tests/test_lens_cp_channels.py>) | 12 |
 | [Live capture](<../tests/test_lens_live_capture.py>) | 12 |
 | [RAM/protocol](<../tests/test_lens_ram_readonly.py>) | 22 |
 | [Real C932 ID](<../tests/test_lens_real_id_c932.py>) | 8 |
 | [Sensor cadence](<../tests/test_lens_sensor_cadence.py>) | 3 |
 | [Stage 2 boundaries](<../tests/test_lens_stage2_boundaries.py>) | 6 |
 | [Wait chain](<../tests/test_lens_wait_chain.py>) | 13 |
-| **Total** | **84** |
+| **Total** | **96** |
 
-This refactor reruns all nine suites serially: **84/84 PASS, zero failures,
+Task C reruns all ten suites serially: **96/96 PASS, zero failures,
 zero errors, zero skips**. This does not claim all repository functions pass or
 replace the explicit historical custom-sound opt-in test limitation in topic 01.
 
@@ -121,14 +140,16 @@ Section bodies are unchanged except for relative Markdown link relocation.
 The original introductory title/preamble is retained with the first topic.
 Breadcrumbs point back to this index; every relative file link is checked on disk.
 
-The [builder](<../build_a9m3_lens_unlock.py>) and all code/tests remain unchanged.
-Only this index and the three topic documents are included in the docs commit.
+The [builder](<../build_a9m3_lens_unlock.py>) and prior tests remain unchanged.
+Task C includes only this index, topic 04, and the new offline channel suite.
+Modules 01–03 retain their original section bodies and historical checkpoints.
 Untracked working material and channel data are excluded from the commit.
 
 ## Remaining research
 
-The next offline audit must distinguish observation channels from modification
-mechanisms and retain the current absence of real CP capability-vector evidence.
+Further offline research must close the explicit residuals in topic 04 without
+confusing observation channels with modification mechanisms. Real CP capability-
+vector evidence remains absent from the confirmed observations.
 Actual named AF-C operation, lens command responses, exposure timestamps, and
 physical safety remain separate obligations; see topic 02 and the C932 caveats.
 A future authorization is required for any live observation. This index grants
