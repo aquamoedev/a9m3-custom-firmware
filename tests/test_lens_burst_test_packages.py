@@ -34,6 +34,9 @@ SCRATCH.mkdir(parents=True, exist_ok=True)
 
 TIER_A = "tier-a-custom-lut-cadence-only"
 TIER_B = "tier-b-custom-lut-cadence-plus-mask"
+TIER_C1 = "tier-c1-custom-lut-b2fe16-native"
+TIER_C2 = "tier-c2-custom-lut-b2fe16-plus-b2887c"
+ALL_TIERS = (TIER_A, TIER_B, TIER_C1, TIER_C2)
 
 
 def _sha(data: bytes) -> str:
@@ -141,6 +144,51 @@ class BuilderPrimitiveTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             b.apply_patches(self.base, bad)
 
+    # -- Tier C primitives -------------------------------------------------
+    def test_patch_offsets_tier_c_are_exact(self):
+        self.assertEqual(b.patch_offsets(TIER_C1), set(range(0xA27E16, 0xA27E16 + 4)))
+        self.assertEqual(b.patch_offsets(TIER_C2),
+                         set(range(0xA27E16, 0xA27E16 + 4)) | {0xA208B6, 0xA208B7})
+
+    def test_expected_stock_bytes_tier_c_verbatim_in_base(self):
+        off = 0xB2FE16 - b.CP_LOAD_BASE
+        self.assertEqual(self.base[off:off + 4], bytes.fromhex("41f22830"))
+        self.assertEqual(self.stock[off:off + 4], bytes.fromhex("41f22830"))
+        off2 = 0xB288B6 - b.CP_LOAD_BASE
+        self.assertEqual(self.base[off2:off2 + 2], bytes.fromhex("c02a"))
+        self.assertEqual(self.stock[off2:off2 + 2], bytes.fromhex("c02a"))
+        b.assert_expected_bytes_present(self.base, b.TIERS[TIER_C1]["patches"])
+        b.assert_expected_bytes_present(self.base, b.TIERS[TIER_C2]["patches"])
+
+    def test_zero_overlap_proof_tier_c(self):
+        custom_diff = set(b.diff_offsets(self.stock, self.base))
+        for tier in (TIER_C1, TIER_C2):
+            self.assertEqual(custom_diff & b.patch_offsets(tier), set())
+            b.assert_zero_overlap(custom_diff, b.patch_offsets(tier))
+
+    def test_apply_tier_c1_changes_four_bytes_one_sector(self):
+        img = b.apply_patches(self.base, b.TIERS[TIER_C1]["patches"])
+        self.assertEqual(b.diff_offsets(self.base, img),
+                         [0xA27E16, 0xA27E17, 0xA27E18, 0xA27E19])
+        off = 0xB2FE16 - b.CP_LOAD_BASE
+        self.assertEqual(img[off:off + 4], bytes.fromhex("00207047"))
+        self.assertEqual(b.build_id_offsets(img), [0x10100])
+        self.assertEqual(b.diff_summary(self.base, img)["nor_sector_files"],
+                         ["nor_00c27000.bin"])
+
+    def test_apply_tier_c2_changes_five_bytes_two_sectors(self):
+        img = b.apply_patches(self.base, b.TIERS[TIER_C2]["patches"])
+        self.assertEqual(sorted(b.diff_offsets(self.base, img)),
+                         [0xA208B6, 0xA27E16, 0xA27E17, 0xA27E18, 0xA27E19])
+        off2 = 0xB288B6 - b.CP_LOAD_BASE
+        self.assertEqual(img[off2:off2 + 2], bytes.fromhex("e02a"))
+        self.assertEqual(b.diff_summary(self.base, img)["nor_sector_files"],
+                         ["nor_00c20000.bin", "nor_00c27000.bin"])
+        # C2 is C1 plus exactly the single B288B6 high-byte widen.
+        c1 = b.apply_patches(self.base, b.TIERS[TIER_C1]["patches"])
+        self.assertEqual(b.diff_offsets(c1, img), [0xA208B6])
+
+
 
 # ============================================================================
 # Build + on-disk round-trip (tempfile workspace, no replay)
@@ -153,7 +201,7 @@ class PackageBuildTests(unittest.TestCase):
         cls.result = b.build_all(cls.root, force=True, verify_replay=False)
         cls.manifests = {
             tier: json.loads((cls.root / tier / "manifest.json").read_text())
-            for tier in (TIER_A, TIER_B)
+            for tier in ALL_TIERS
         }
 
     @classmethod
@@ -249,6 +297,77 @@ class PackageBuildTests(unittest.TestCase):
         self.assertEqual(a[off:off + 2], bytes.fromhex("0ee0"))
         self.assertEqual(bb[off:off + 2], bytes.fromhex("0ee0"))
 
+    def test_tier_c_end_to_end_files_and_bswap16(self):
+        for tier in (TIER_C1, TIER_C2):
+            d = self.root / tier
+            self.assertEqual((d / "cpapp-b.bin").stat().st_size, b.CP_SIZE)
+            self.assertEqual((d / "cpapp-b.ospi-bswap16.bin").stat().st_size, b.CP_SIZE)
+            cp = (d / "cpapp-b.bin").read_bytes()
+            ospi = (d / "cpapp-b.ospi-bswap16.bin").read_bytes()
+            self.assertEqual(b.bswap16(cp), ospi)
+            # BUILD_ID preserved in the actual on-disk image
+            self.assertEqual(cp[0x10100:0x10110], bytes.fromhex(b.EXPECTED_BUILD_ID))
+            for sub in ("nor-delta-vs-custom-lut", "nor-delta-vs-stock"):
+                files = sorted((d / sub).glob("nor_*.bin"))
+                self.assertTrue(files, f"{tier}/{sub} empty")
+                for f in files:
+                    data = f.read_bytes()
+                    self.assertEqual(len(data), b.SECTOR_SIZE)
+                    nor_off = int(f.stem[4:], 16)
+                    cp_off = nor_off - b.OSPI_CP_OFFSET
+                    self.assertEqual(data, ospi[cp_off:cp_off + b.SECTOR_SIZE], f.name)
+
+    def test_tier_c_manifest_counts_and_sectors(self):
+        self.assertEqual(self.manifests[TIER_C1]["diff_vs_custom_lut"]["changed_byte_count"], 4)
+        self.assertEqual(self.manifests[TIER_C1]["diff_vs_custom_lut"]["nor_sector_files"],
+                         ["nor-delta-vs-custom-lut/nor_00c27000.bin"])
+        self.assertEqual(self.manifests[TIER_C2]["diff_vs_custom_lut"]["changed_byte_count"], 5)
+        self.assertEqual(self.manifests[TIER_C2]["diff_vs_custom_lut"]["nor_sector_files"],
+                         ["nor-delta-vs-custom-lut/nor_00c20000.bin",
+                          "nor-delta-vs-custom-lut/nor_00c27000.bin"])
+        for tier in (TIER_C1, TIER_C2):
+            man = self.manifests[tier]
+            self.assertIs(man["hardware_ready"], False)
+            self.assertTrue(man["tier_c1_included"])
+            self.assertTrue(man["embedded_build_id"]["preserved_identical"])
+            self.assertEqual(man["zero_overlap_proof"]["intersection"], [])
+            self.assertTrue(man["zero_overlap_proof"]["passed"])
+            self.assertEqual(man["b2fe16_native_path"]["direct_caller_count"], 13)
+
+    def test_tier_c_dirty_sector_sets_match_recomputed(self):
+        base = b.CUSTOM_LUT_CP.read_bytes()
+        stock = b.STOCK_CP.read_bytes()
+        for tier in (TIER_C1, TIER_C2):
+            d = self.root / tier
+            cp = (d / "cpapp-b.bin").read_bytes()
+            exp_custom = set(b.diff_summary(base, cp)["nor_sector_files"])
+            got_custom = {f.name for f in (d / "nor-delta-vs-custom-lut").glob("nor_*.bin")}
+            self.assertEqual(exp_custom, got_custom)
+            exp_stock = set(b.diff_summary(stock, cp)["nor_sector_files"])
+            got_stock = {f.name for f in (d / "nor-delta-vs-stock").glob("nor_*.bin")}
+            self.assertEqual(exp_stock, got_stock)
+
+    def test_tier_c_sha256sums_entries_all_match(self):
+        for tier in (TIER_C1, TIER_C2):
+            d = self.root / tier
+            listed = {}
+            for line in (d / "SHA256SUMS.txt").read_text().splitlines():
+                if line.strip():
+                    digest, rel = line.split("  ", 1)
+                    listed[rel] = digest
+            for rel, digest in listed.items():
+                self.assertEqual(_sha((d / rel).read_bytes()), digest, rel)
+            for sub in ("nor-delta-vs-custom-lut", "nor-delta-vs-stock"):
+                for f in (d / sub).glob("nor_*.bin"):
+                    self.assertIn(f"{sub}/{f.name}", listed)
+
+    def test_tier_c2_is_c1_plus_one_byte(self):
+        c1 = (self.root / TIER_C1 / "cpapp-b.bin").read_bytes()
+        c2 = (self.root / TIER_C2 / "cpapp-b.bin").read_bytes()
+        self.assertEqual(b.diff_offsets(c1, c2), [0xA208B6])
+        self.assertEqual(c2[0xA208B6:0xA208B8], bytes.fromhex("e02a"))
+        self.assertEqual(c1[0xA208B6:0xA208B8], bytes.fromhex("c02a"))
+
     def test_verify_package_detects_corruption(self):
         td = _tmpdir()
         try:
@@ -324,10 +443,17 @@ class ReplayGateTests(unittest.TestCase):
         cls.base = b.CUSTOM_LUT_CP.read_bytes()
         cls.tier_a = (cls.root / TIER_A / "cpapp-b.bin").read_bytes()
         cls.tier_b = (cls.root / TIER_B / "cpapp-b.bin").read_bytes()
+        cls.tier_c1 = (cls.root / TIER_C1 / "cpapp-b.bin").read_bytes()
+        cls.tier_c2 = (cls.root / TIER_C2 / "cpapp-b.bin").read_bytes()
         cls.report = b.replay_gates({
             "custom_lut_base": cls.base,
             "tierA": cls.tier_a,
             "tierB": cls.tier_b,
+        })
+        cls.replay_c = b.replay_tier_c({
+            "custom_lut_base": cls.base,
+            "tierC1": cls.tier_c1,
+            "tierC2": cls.tier_c2,
         })
 
     @classmethod
@@ -405,6 +531,84 @@ class ReplayGateTests(unittest.TestCase):
         self.assertEqual(baseline["wait"]["exclusion_q8"], 8448)
         for name in ("tierA", "tierB"):
             self.assertEqual(rep[name]["native_sony_0x1f73"], baseline, name)
+
+    # -- Tier C Unicorn replay (on the actual generated images) -----------
+    @staticmethod
+    def _b2887c_model(imm, b5d):
+        high, low12 = 0xC9, 0x932
+        r3 = 1 if low12 != 0xFFF else 0
+        r5 = 1 if high < imm else 0
+        r0 = 1 if high >= 0x80 else 0
+        r0 = r0 & r5 & r3
+        word = b5d << 8
+        if (word & 0xC000) == 0:
+            return r0
+        return r0 & (1 if ((word >> 13) & 1) == 0 else 0)
+
+    def test_tier_c_build_id_preserved(self):
+        bid = bytes.fromhex(b.EXPECTED_BUILD_ID)
+        for img in (self.tier_c1, self.tier_c2):
+            self.assertEqual(img[0x10100:0x10110], bid)
+
+    def test_tier_c_b2fe16_returns_zero_even_with_cached_flag_one(self):
+        # base (stock reader) sees flag=1; both C tiers force 0 regardless.
+        self.assertEqual(self.replay_c["custom_lut_base"]["b2fe16_result_with_cached_flag_1"], 1)
+        for name in ("tierC1", "tierC2"):
+            self.assertEqual(self.replay_c[name]["b2fe16_result_with_cached_flag_1"], 0, name)
+            self.assertEqual(self.replay_c[name]["classifier"]["predicate"], 1, name)
+
+    def test_tier_c_cadence_and_commands(self):
+        for name in ("tierC1", "tierC2"):
+            r = self.replay_c[name]
+            self.assertEqual(r["cadence_hiplus"],
+                             {"interval_ms": 8, "queued_sequencer_mode": 2}, name)
+            self.assertEqual(r["commands_c932"]["count"], 99, name)
+            self.assertTrue(r["commands_c932"]["has_0x4a"], name)
+            self.assertEqual(r["hypothesis_a_declares_4a"]["support_0x4a"], 1, name)
+            self.assertEqual(r["hypothesis_b_lacks_4a"]["support_0x4a"], 0, name)
+            self.assertEqual(r["empty_lif_admitted"], [1], name)
+        # base keeps the stock flagged strip
+        base = self.replay_c["custom_lut_base"]
+        self.assertEqual(base["commands_c932"]["count"], 66)
+        self.assertFalse(base["commands_c932"]["has_0x4a"])
+
+    def test_tier_c_453820_uses_declared_bits_not_strip(self):
+        base = self.replay_c["custom_lut_base"]
+        c1 = self.replay_c["tierC1"]
+        # idx64 declared 0xFF: stock flag=1 strips via 0x45386C -> 0; flag=0 -> 1.
+        self.assertEqual(base["ext453820_idx64_declared_0xff"], 0)
+        self.assertEqual(c1["ext453820_idx64_declared_0xff"], 1)
+        self.assertEqual(c1["ext453820_idx0_declared_0x01"], 1)
+
+    def test_tier_c_packet_preserves_capability_bits(self):
+        pkt = self.replay_c["tierC1"]["packet_with_flag1"]
+        self.assertEqual(len(pkt), 17)
+        self.assertEqual(pkt[3] & 0x1C, 0x1C)   # byte3 capability bits retained
+        self.assertEqual(pkt[4] & 0x01, 0x01)   # byte4 bit0 retained
+        self.assertEqual(pkt[10] & 0x06, 0x06)  # byte10 bits retained
+        self.assertEqual(self.replay_c["tierC2"]["packet_with_flag1"], pkt)
+
+    def test_tier_c_b2887c_c1_rejects_c2_evaluates_tail(self):
+        # C1 keeps the 0xC0 high-byte compare -> 0xC932 always rejected.
+        self.assertEqual(self.replay_c["tierC1"]["b2887c_c932_zero_tail"], 0)
+        self.assertEqual(len(self.replay_c["tierC1"]["b2887c_c932_lif_5d_reject_set"]), 256)
+        # C2 widens to 0xE0; result is a real function of lif[0x5D] bits 5/6/7.
+        c2 = self.replay_c["tierC2"]
+        self.assertEqual(c2["b2887c_c932_zero_tail"], 1)
+        derived = [v for v in range(256) if self._b2887c_model(0xE0, v) == 0]
+        self.assertEqual(derived, c2["b2887c_c932_lif_5d_reject_set"])
+        self.assertEqual(derived, [v for v in range(256) if (v & 0x20) and (v & 0xC0)])
+        self.assertEqual(c2["b2887c_c932_lif_5d_accept_count"], 256 - len(derived))
+
+    def test_tier_c_native_sony_controls_unchanged(self):
+        for name in ("custom_lut_base", "tierC1", "tierC2"):
+            r = self.replay_c[name]
+            self.assertEqual(r["b2887c_native_0x8051_zero_tail"], 1, name)
+            self.assertEqual(r["b2887c_native_0x1f73_zero_tail"], 0, name)
+            self.assertEqual(r["native_sony_0x1f73"]["command_count"], 99, name)
+            self.assertEqual(r["native_sony_0x1f73"]["wait"]["opcode"], 0x34, name)
+            self.assertEqual(r["native_sony_0x1f73"]["wait"]["exclusion_q8"], 8448, name)
+
 
 
 if __name__ == "__main__":

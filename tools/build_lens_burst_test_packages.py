@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline builder for the two lens-burst CP/OSPI-NOR *test* packages.
+"""Offline builder for the lens-burst CP/OSPI-NOR *test* packages.
 
 This tool is 100% offline. It reads two READ-ONLY inputs, overlays small,
 explicit instruction patches on the user's verified Custom-LUT CP NOR base
@@ -8,6 +8,8 @@ image, and emits self-verified test packages under
 
     tier-a-custom-lut-cadence-only/
     tier-b-custom-lut-cadence-plus-mask/
+    tier-c1-custom-lut-b2fe16-native/
+    tier-c2-custom-lut-b2fe16-plus-b2887c/
 
 Nothing here flashes, talks to a camera, uses a network, or modifies any of the
 read-only inputs. The emitted ``cpapp-b.ospi-bswap16.bin`` is the exact 16-bit
@@ -29,6 +31,21 @@ WHAT THE PATCHES DO (and do NOT do)
   capability bitmap -- completely intact. Hence a flagged lens may use the
   fuller command table but can only ever admit commands it truly declares;
   no capability is fabricated. This is NOT the withdrawn V2.
+* Tier C1 (``tier-c1-custom-lut-b2fe16-native``) applies a single 4-byte
+  supervisor patch at VA 0xB2FE16 (``41f22830`` -> ``00207047``) that makes the
+  ``B2FE16()`` classifier reader return 0 unconditionally. Every one of its
+  exactly-thirteen direct callers branches only on ``== 1``; returning 0 routes
+  a flagged third-party lens through the *same* native-Sony path Sony's own
+  lenses already run (id<0xC000 -> 0), so the eight ID-only response filters and
+  the flagged command mask are skipped with zero capability fabrication. Gate 2
+  real ``lif`` checks, the ``0x45060E`` IS shift-cycle clamp, FIRMERR / unknown
+  protocol checks and the embedded BUILD_ID are untouched.
+* Tier C2 (``tier-c2-custom-lut-b2fe16-plus-b2887c``) is Tier C1 plus a single
+  1-byte widen at VA 0xB288B6 (``c02a`` -> ``e02a``, ``cmp r2,#0xC0`` ->
+  ``cmp r2,#0xE0``) so the ``B2887C`` range gate evaluates a 0xC932 lens's real
+  ``lif+0x5C..0x5F`` bits instead of rejecting it purely on the 0xC9 high byte.
+  This remains strictly additive to reported data: no table row and no bit is
+  invented. Its exact measured truth table is recorded in the docs and tests.
 
 These are unhardware-tested research artifacts. No 15-fps unlock is claimed.
 
@@ -80,6 +97,15 @@ PROTECTED_ROOTS = (
 )
 
 # --- Tier definitions --------------------------------------------------------
+TIER_A = "tier-a-custom-lut-cadence-only"
+TIER_B = "tier-b-custom-lut-cadence-plus-mask"
+TIER_C1 = "tier-c1-custom-lut-b2fe16-native"
+TIER_C2 = "tier-c2-custom-lut-b2fe16-plus-b2887c"
+TIER_ORDER = (TIER_A, TIER_B, TIER_C1, TIER_C2)
+TIER_IMAGE_KEYS = {TIER_A: "tierA", TIER_B: "tierB",
+                   TIER_C1: "tierC1", TIER_C2: "tierC2"}
+TIER_C_TIERS = (TIER_C1, TIER_C2)
+
 TIERS = {
     "tier-a-custom-lut-cadence-only": {
         "title": "Tier A - Custom-LUT cadence only",
@@ -123,6 +149,53 @@ TIERS = {
             },
         ],
     },
+    "tier-c1-custom-lut-b2fe16-native": {
+        "title": "Tier C1 - Custom-LUT B2FE16 native-Sony path",
+        "description": (
+            "Custom-LUT CP base with a single 4-byte edit at 0xB2FE16 making the "
+            "B2FE16() classifier reader return 0 unconditionally. Every one of the "
+            "13 direct callers gates on ==1, so a flagged 0xC932 lens is routed to "
+            "the identical native-Sony (<0xC000) path: all eight ID-only filters and "
+            "the flagged command mask are skipped; Gate 2 real lif checks, the "
+            "0x45060E IS clamp and BUILD_ID are preserved. Zero fabrication."
+        ),
+        "patches": [
+            {
+                "name": "b2fe16_zero_reader_native_sony_path",
+                "va": 0xB2FE16,
+                "expected": "41f22830",   # movw r0,#0x1328
+                "patched": "00207047",    # movs r0,#0 ; bx lr
+                "note": ("Supersedes Tier A/B: forces the native-Sony (flag==0) path "
+                         "for every caller of B2FE16; no capability row or bit invented."),
+            },
+        ],
+    },
+    "tier-c2-custom-lut-b2fe16-plus-b2887c": {
+        "title": "Tier C2 - Custom-LUT B2FE16 + B2887C range widen",
+        "description": (
+            "Tier C1 plus a single 1-byte widen at 0xB288B6 (cmp r2,#0xC0 -> #0xE0) "
+            "so the B2887C Sony-range gate evaluates a 0xC932 lens's real "
+            "lif+0x5C..0x5F tail bits instead of rejecting it on the 0xC9 high byte. "
+            "Additive only; the exact measured truth table is in the docs/tests."
+        ),
+        "patches": [
+            {
+                "name": "b2fe16_zero_reader_native_sony_path",
+                "va": 0xB2FE16,
+                "expected": "41f22830",
+                "patched": "00207047",
+                "note": "Tier C1 edit.",
+            },
+            {
+                "name": "b2887c_widen_high_byte_range_to_cover_c932",
+                "va": 0xB288B6,
+                "expected": "c02a",   # cmp r2,#0xc0
+                "patched": "e02a",    # cmp r2,#0xe0  (0xC000..0xDFFF accepted by range)
+                "note": ("Range widen only. The function's own lif+0x5C..0x5F tail "
+                         "logic is retained unchanged; no capability is written."),
+            },
+        ],
+    },
 }
 
 LINE_WIDTH = 78
@@ -153,6 +226,20 @@ def _rel(path: Path) -> str:
         return Path(path).resolve().relative_to(HERE).as_posix()
     except ValueError:
         return str(Path(path).resolve())
+
+
+def _rel_clean(path: Path) -> str:
+    """Repo-relative path with POSIX separators and no Windows drive/absolute form.
+
+    Used only for human-facing text (README/docs). Paths outside the repo become
+    ``../``-relative instead of leaking an absolute drive-letter location.
+    """
+    try:
+        return Path(path).resolve().relative_to(HERE).as_posix()
+    except ValueError:
+        import os
+        return Path(os.path.relpath(Path(path).resolve(), HERE)).as_posix()
+
 
 
 # ============================================================================
@@ -498,6 +585,44 @@ def build(package_dir: Path,
             "pre_clut_backup": "output/pre-clut-backup/",
         },
     }
+    # Tier-C-only descriptive provenance. Kept strictly conditional so the Tier A
+    # and Tier B manifests stay byte-identical to the previously published build.
+    if tier in TIER_C_TIERS:
+        manifest["tier_c1_included"] = True
+        manifest["b2fe16_native_path"] = {
+            "va": "0xB2FE16",
+            "cp_offset": f"0x{0xB2FE16 - CP_LOAD_BASE:08X}",
+            "old_bytes": "41f22830",
+            "new_bytes": "00207047",
+            "decodes_to": "movs r0, #0 ; bx lr",
+            "direct_caller_count": 13,
+            "direct_callers": [
+                "0x450A2E", "0x4512EA", "0x4513A2", "0x45382E",
+                "0x456B00", "0x456D9E", "0x4577F4", "0x4578FA",
+                "0xB1D49C", "0xB1D614", "0xB28B5C", "0xB28CE8", "0xB2FC96",
+            ],
+            "mechanism": ("Every caller branches only on B2FE16()==1; returning 0 "
+                          "routes a flagged 0xC932 lens through the native-Sony "
+                          "(id<0xC000) path with zero capability fabrication."),
+            "existing_afc_15fps_limit_untouched": (
+                "B2FE16=0 does NOT prove a 15-fps unlock; measured AF-C stays 15 fps "
+                "because that limiter is upstream/wait-chain, not this classifier."),
+        }
+        if tier == TIER_C2:
+            manifest["b2887c_widen"] = {
+                "va": "0xB288B6",
+                "cp_offset": f"0x{0xB288B6 - CP_LOAD_BASE:08X}",
+                "old_bytes": "c02a",
+                "new_bytes": "e02a",
+                "decodes_to": "cmp r2, #0xc0 -> cmp r2, #0xe0",
+                "effect": ("Admits the 0xC000..0xDFFF high-byte range so 0xC932 is "
+                           "evaluated by B2887C's own lif+0x5C..0x5F tail logic "
+                           "instead of being rejected solely on high byte 0xC9."),
+                "fabrication_note": (
+                    "No table row or capability bit is written. The tail logic is "
+                    "byte-identical to the native in-range Sony path; its exact "
+                    "measured truth table is documented and tested."),
+            }
     if extra_manifest:
         manifest.update(extra_manifest)
 
@@ -686,9 +811,115 @@ def replay_gates(images: dict) -> dict:
 # ============================================================================
 # whole-tree build + README
 # ============================================================================
+def replay_tier_c(images: dict) -> dict:
+    """Extra Unicorn checks specific to Tier C1/C2 (on the ACTUAL image bytes).
+
+    Augments the shared ``replay_gates`` report with:
+      * ``B2FE16()`` result with the cached classifier byte forced to 1;
+      * ``453820`` extended-command mask using *declared* bits (not 0x45386C strip);
+      * ``B289F0`` 17-byte packet byte3/byte4/byte10 bit preservation;
+      * ``B2887C`` 0xC932 behaviour versus the 0x8051 / 0x1F73 native controls,
+        plus the exact ``lif+0x5D`` accept/reject set.
+    All state is synthetic; this proves instruction-level control flow only.
+    """
+    _ensure_replay_path()
+    import struct
+    import lens_c932_replay as m
+    from lens_unlock_replay import CP, LENS, OUT, END
+    from capstone import Cs, CS_ARCH_ARM, CS_MODE_THUMB
+    from capstone.arm import ARM_OP_IMM
+
+    std = replay_gates(images)
+
+    def _callees(image, start, stop):
+        md = Cs(CS_ARCH_ARM, CS_MODE_THUMB)
+        md.detail = True
+        found = set()
+        off = start - CP_LOAD_BASE
+        cur = start
+        while cur < stop and off + 4 <= len(image):
+            g = list(md.disasm(image[off:off + 4], cur))
+            if not g:
+                cur += 2
+                off += 2
+                continue
+            i = g[0]
+            if i.mnemonic in ("bl", "blx") and i.operands and i.operands[0].type == ARM_OP_IMM:
+                found.add(i.operands[0].imm)
+            cur += i.size
+            off += i.size
+        return sorted(found)
+
+    def b2fe16_result(image):
+        vm = CP(image)
+        vm.lens(m.IDENT)           # B2FDD4 writer runs; sets 0x1BD1328 for 0xC932
+        vm.byte(0x1BD1328, 1)      # force the cached classifier byte to 1
+        return vm.run(0xB2FE16)
+
+    def ext453820(image, idx, bits):
+        vm = CP(image)
+        vm.lens(m.IDENT)
+        lif = struct.unpack("<I", vm.read(0x1AAF528, 4))[0]
+        vm.byte(lif + 0x13A + (idx >> 3), bits)
+        vm.boundaries = {
+            0xB2740C: (lambda v: (lambda p: p.ret(v)))(2),  # lif_state >= 2
+            0xBDF3E2: lambda p: p.ret(0),                    # logging stub
+        }
+        return vm.run(0x453820, idx)
+
+    def packet(image, flag):
+        vm = CP(image)
+        lif = 0x2200000
+        vm.word(0x1AAF528, lif)
+        vm.u.mem_write(lif, bytes(0x400))
+        for off in (0x15A, 0x15B, 0x15C, 0x15D, 0x15E, 0x15F,
+                    0x160, 0x161, 0x162, 0x163, 0x16B):
+            vm.byte(lif + off, 0xFF)
+        vm.u.mem_write(lif + 0x2B, bytes([0x32, 0xC9]))
+        vm.byte(lif + 0x22, 1)
+        vm.byte(lif + 0x26, 0)
+        vm.byte(0x1BD1328, flag)
+        vm.u.mem_write(OUT, bytes(0x40))
+        defs = {0xB2748E: 4, 0xB27236: 1, 0xB2740C: 5}  # category, cmd-support, state
+        for target in _callees(image, 0xB289F0, 0xB28E08):
+            if target == 0xB2FE16:
+                continue
+            value = defs.get(target, 0)
+            vm.boundaries[target] = (lambda v: (lambda p: p.ret(v)))(value)
+        vm.run(0xB289F0, OUT, end=END, count=100000)
+        return list(vm.read(OUT, 17))
+
+    def b2887c(image, ident, b5c=0, b5d=0, b5e=0, b5f=0):
+        vm = CP(image)
+        vm.u.mem_write(0x1AAF528, struct.pack("<I", LENS))
+        vm.u.mem_write(LENS, bytes(0x200))
+        vm.u.mem_write(LENS + 0x2B, struct.pack("<H", ident))
+        vm.byte(LENS + 0x5C, b5c)
+        vm.byte(LENS + 0x5D, b5d)
+        vm.byte(LENS + 0x5E, b5e)
+        vm.byte(LENS + 0x5F, b5f)
+        return vm.run(0xB2887C)
+
+    report = {}
+    for name, image in images.items():
+        row = dict(std[name])
+        row["b2fe16_result_with_cached_flag_1"] = b2fe16_result(image)
+        row["ext453820_idx0_declared_0x01"] = ext453820(image, 0, 0x01)
+        row["ext453820_idx64_declared_0xff"] = ext453820(image, 64, 0xFF)
+        row["packet_with_flag1"] = packet(image, 1)
+        row["b2887c_c932_zero_tail"] = b2887c(image, m.IDENT)
+        row["b2887c_native_0x8051_zero_tail"] = b2887c(image, 0x8051)
+        row["b2887c_native_0x1f73_zero_tail"] = b2887c(image, 0x1F73)
+        truth = [b2887c(image, m.IDENT, 0, v) for v in range(256)]
+        row["b2887c_c932_lif_5d_reject_set"] = [v for v, z in enumerate(truth) if z == 0]
+        row["b2887c_c932_lif_5d_accept_count"] = sum(1 for z in truth if z == 1)
+        report[name] = row
+    return report
+
+
 def build_all(root: Path = ALLOWED_ROOT, *, force: bool = False,
               verify_replay: bool = True) -> dict:
-    """Build both tier packages under ``root`` and write the shared README."""
+    """Build all four tier packages under ``root`` and write the shared README."""
     root = Path(root).resolve()
     # Guard the shared root without treating it as a package directory.
     for prot in PROTECTED_ROOTS:
@@ -705,14 +936,22 @@ def build_all(root: Path = ALLOWED_ROOT, *, force: bool = False,
     # Pre-compute images + zero-overlap for every tier.
     images = {"custom_lut_base": base}
     per_tier_meta = {}
-    for tier in TIERS:
+    for tier in TIER_ORDER:
         patches = TIERS[tier]["patches"]
         assert_expected_bytes_present(base, patches)
         assert_zero_overlap(custom_diff, patch_offsets(tier))
-        images["tierA" if tier.startswith("tier-a") else "tierB"] = apply_patches(base, patches)
+        images[TIER_IMAGE_KEYS[tier]] = apply_patches(base, patches)
         per_tier_meta[tier] = {"patch_offsets": sorted(patch_offsets(tier))}
 
-    replay = replay_gates(images) if verify_replay else None
+    # Keep Tier A/B replay identical to the historical build (3-image report),
+    # and compute a separate Tier C report so A/B manifests stay byte-identical.
+    replay_ab = None
+    replay_c = None
+    if verify_replay:
+        replay_ab = replay_gates({k: images[k]
+                                  for k in ("custom_lut_base", "tierA", "tierB")})
+        replay_c = replay_tier_c({k: images[k]
+                                  for k in ("custom_lut_base", "tierC1", "tierC2")})
 
     if root.exists():
         if not force:
@@ -721,22 +960,25 @@ def build_all(root: Path = ALLOWED_ROOT, *, force: bool = False,
     root.mkdir(parents=True, exist_ok=True)
 
     manifests = {}
-    for tier in TIERS:
-        extra = {"verification": {"replay": replay}} if replay is not None else {}
+    for tier in TIER_ORDER:
+        if tier in TIER_C_TIERS:
+            extra = {"verification": {"replay": replay_c}} if replay_c is not None else {}
+        else:
+            extra = {"verification": {"replay": replay_ab}} if replay_ab is not None else {}
         manifests[tier] = build(root / tier, tier, force=False,
                                 allowed_root=root, extra_manifest=extra)
 
-    verify = {tier: verify_package(root / tier) for tier in TIERS}
-    readme = _render_readme(manifests, replay, custom_diff)
+    verify = {tier: verify_package(root / tier) for tier in TIER_ORDER}
+    readme = _render_readme(manifests, replay_ab, replay_c, custom_diff)
     (root / "README.md").write_text(readme, encoding="utf-8")
     return {
         "root": str(root),
         "packages": {tier: {"path": str(root / tier),
                             "cpapp_sha256": manifests[tier]["outputs"]["cpapp_b"]["sha256"],
                             "ospi_sha256": manifests[tier]["outputs"]["ospi_bswap16"]["sha256"]}
-                     for tier in TIERS},
+                     for tier in TIER_ORDER},
         "verify": verify,
-        "replay": replay,
+        "replay": {"ab": replay_ab, "c": replay_c},
     }
 
 
@@ -758,14 +1000,14 @@ def _fmt_sha_table(manifests):
     return lines
 
 
-def _render_readme(manifests, replay, custom_diff) -> str:
+def _render_readme(manifests, replay_ab, replay_c, custom_diff) -> str:
     out = []
     add = out.append
     add("# Lens-burst CP / OSPI-NOR offline test packages")
     add("")
-    add("Two **offline, experimental, NOT hardware-tested** CP/OSPI-NOR test packages")
+    add("Four **offline, experimental, NOT hardware-tested** CP/OSPI-NOR test packages")
     add("overlaid on the user's verified **Custom-LUT CP NOR base image**")
-    add(f"(`{_rel(CUSTOM_LUT_CP)}`, SHA-256 `{EXPECTED_CUSTOM_SHA256}`).")
+    add(f"(`{_rel_clean(CUSTOM_LUT_CP)}`, SHA-256 `{EXPECTED_CUSTOM_SHA256}`).")
     add("")
     add("> **Safety / scope caveat.** These packages are research artifacts. They")
     add("> have NOT been flashed or measured on hardware. They do **not** claim a")
@@ -779,10 +1021,10 @@ def _render_readme(manifests, replay, custom_diff) -> str:
     add("")
     add("## Read-only inputs")
     add("")
-    add("| Input | Path | Size (B) | SHA-256 |")
+    add("| Input | Path (repo-relative) | Size (B) | SHA-256 |")
     add("|---|---|---:|---|")
-    add(f"| Custom-LUT CP base | `{_rel(CUSTOM_LUT_CP)}` | {CP_SIZE} | `{EXPECTED_CUSTOM_SHA256}` |")
-    add(f"| Official stock 4.00 CP | `{_rel(STOCK_CP)}` | {CP_SIZE} | `{EXPECTED_STOCK_SHA256}` |")
+    add(f"| Custom-LUT CP base | `{_rel_clean(CUSTOM_LUT_CP)}` | {CP_SIZE} | `{EXPECTED_CUSTOM_SHA256}` |")
+    add(f"| Official stock 4.00 CP | `{_rel_clean(STOCK_CP)}` | {CP_SIZE} | `{EXPECTED_STOCK_SHA256}` |")
     add("")
     add("## Geometry")
     add("")
@@ -794,9 +1036,9 @@ def _render_readme(manifests, replay, custom_diff) -> str:
     add("## Zero-overlap proof")
     add("")
     add(f"The stock-vs-Custom-LUT CP diff touches **{len(custom_diff)} byte(s)**. The")
-    add("intersection of that diff with **both** Tier A and Tier B patch offsets is")
-    add("`set()` (EMPTY). Every tier patch's expected (stock) instruction bytes are")
-    add("present verbatim in the Custom-LUT base at its patch VA.")
+    add("intersection of that diff with the patch offsets of **all four** tiers")
+    add("(A, B, C1, C2) is `set()` (EMPTY). Every tier patch's expected (stock)")
+    add("instruction bytes are present verbatim in the Custom-LUT base at its patch VA.")
     add("")
     for tier, man in manifests.items():
         add(f"## {man['title']}  (`{tier}`)")
@@ -811,7 +1053,7 @@ def _render_readme(manifests, replay, custom_diff) -> str:
             add(f"| `{p['name']}` | `{p['va']}` | `{p['cp_offset']}` | `{p['expected']}` | "
                 f"`{p['patched']}` | {p['changed_byte_count']} |")
         add("")
-        add(f"* Changed vs Custom-LUT base: **{man['diff_vs_custom_lut']['changed_byte_count']} byte(s)**, "
+        add(f"* Total changed bytes vs Custom-LUT base: **{man['diff_vs_custom_lut']['changed_byte_count']}**, "
             f"dirty 4 KiB sectors: `{man['diff_vs_custom_lut']['nor_sector_files']}`")
         add(f"* Changed vs stock CP: **{man['diff_vs_stock']['changed_byte_count']} byte(s)**, "
             f"{man['diff_vs_stock']['dirty_4k_sector_count']} dirty 4 KiB sector(s)")
@@ -822,17 +1064,15 @@ def _render_readme(manifests, replay, custom_diff) -> str:
         add("Files & SHA-256:")
         add("")
         out.extend(_fmt_sha_table({tier: man}))
-    if replay is not None:
-        add("## Unicorn ARMv7 Thumb-2 gate replay (actual generated images)")
+    if replay_ab is not None:
+        add("## Unicorn ARMv7 Thumb-2 gate replay - Tier A / Tier B (actual images)")
         add("")
-        add("Computed on the ACTUAL `Custom-LUT base`, `Custom-LUT + Tier A`, and")
-        add("`Custom-LUT + Tier B` `cpapp-b.bin` images by")
-        add("`tests/test_lens_burst_test_packages.py` / `build_lens_burst_test_packages.replay_gates`.")
-        add("Synthetic CP state; not a measured lens ACK or physical timing.")
+        add("Computed on the ACTUAL `Custom-LUT base`, `+Tier A` and `+Tier B`")
+        add("`cpapp-b.bin` images. Synthetic CP state; not a measured lens ACK.")
         add("")
         add("| Image | classifier (flag,pred) | C932 cmds | has 0x4A | HypA 0x4A | HypB 0x4A | empty-lif | Hi+ ms / mode | native 0x1F73 |")
         add("|---|---|---:|---|---:|---:|---|---|---|")
-        for name, r in replay.items():
+        for name, r in replay_ab.items():
             c = r["classifier"]
             w = r["native_sony_0x1f73"]["wait"]
             add(f"| `{name}` | ({c['flag']},{c['predicate']}) | {r['commands_c932']['count']} | "
@@ -849,13 +1089,52 @@ def _render_readme(manifests, replay, custom_diff) -> str:
         add("invariant command 1** when the declared `lif` vector is empty — i.e. zero")
         add("capability fabrication. Hypothesis B (`lif` does not declare `0x4A`) yields")
         add("`0x17B0B28[0x4A] == 0`, identical to the low-capability Sony `0x1F73`")
-        add("fallback control. Unflagged native Sony lens behaviour is unchanged across")
-        add("all three images.")
+        add("fallback control. Unflagged native Sony lens behaviour is unchanged.")
+        add("")
+    if replay_c is not None:
+        add("## Unicorn ARMv7 Thumb-2 gate replay - Tier C1 / Tier C2 (actual images)")
+        add("")
+        add("Computed on the ACTUAL `Custom-LUT base`, `+Tier C1` and `+Tier C2`")
+        add("`cpapp-b.bin` images. Synthetic CP state; not a measured lens ACK or timing.")
+        add("")
+        add("| Image | B2FE16()@flag=1 | B2FC7C pred | C932 cmds | empty-lif | Hi+ ms / mode | 453820 idx64 | packet b3/b4/b10 | 0xC932 B2887C | truth reject-0x5D |")
+        add("|---|---|---:|---:|---|---|---|---|---|")
+        for name, r in replay_c.items():
+            pkt = r["packet_with_flag1"]
+            add(f"| `{name}` | {r['b2fe16_result_with_cached_flag_1']} | "
+                f"{r['classifier']['predicate']} | {r['commands_c932']['count']} | "
+                f"{r['empty_lif_admitted']} | "
+                f"{r['cadence_hiplus']['interval_ms']} / {r['cadence_hiplus']['queued_sequencer_mode']} | "
+                f"{r['ext453820_idx64_declared_0xff']} | "
+                f"{pkt[3]:#04x}/{pkt[4]:#04x}/{pkt[10]:#04x} | "
+                f"{r['b2887c_c932_zero_tail']} | "
+                f"{len(r['b2887c_c932_lif_5d_reject_set'])} vals |")
+        add("")
+        add("**Interpretation.** With the 0xB2FE16 patch the classifier reader returns 0")
+        add("even when the cached flag byte is 1, so B2FC7C's predicate is 1 (the `+0x31`")
+        add("33-ms floor is dropped) and 0x4509E8 admits the full 99-command set with an")
+        add("empty-lif vector still admitting only command 1. `453820 idx64` returns 1")
+        add("from the lens's *declared* extended bits (the 0x45386C strip is bypassed).")
+        add("The 17-byte packet keeps byte3/byte4/byte10 capability bits. `B2887C` on")
+        add("0xC932 is 0 in Tier C1; in Tier C2 it is decided by the function's own")
+        add("`lif+0x5C..0x5F` tail bits (exact accept/reject set is measured, tested and")
+        add("documented; the tail is byte-identical to the native in-range Sony path).")
+        add("")
+        add("### Naive human phrasing vs measured bytes (integrity note)")
+        add("")
+        add("A first reading of Tier C2 might say `B2887C` returns 1 for 0xC932 *only*")
+        add("when real `lif+0x5C/0x5D` bits are set. The measured bytes are more")
+        add("specific: the tail `tst r1,#0xC000` (bits 14/15 = `lif[0x5D]` bits 6/7)")
+        add("**bypasses to accept** when those bits are clear, and otherwise accepts")
+        add("only when `lif[0x5D]` bit 5 is clear. So the rejection set is exactly")
+        add("`lif[0x5D]` values with bit 5 set **and** bit 6 or 7 set (e.g. 0x60, 0xA0,")
+        add("0xE0). This is recorded as a residual limitation, not claimed as an")
+        add("absolute capability gate; no table row or bit is fabricated.")
         add("")
     add("## Rollback reference")
     add("")
     add("The untouched Custom-LUT base to restore to is")
-    add(f"`{_rel(CUSTOM_LUT_CP)}` (`{EXPECTED_CUSTOM_SHA256}`), and the")
+    add(f"`{_rel_clean(CUSTOM_LUT_CP)}` (`{EXPECTED_CUSTOM_SHA256}`), and the")
     add("pre-Custom-LUT NOR dirty-sector backup lives in `output/pre-clut-backup/`.")
     add("None of those protected directories are read-modified by this tool.")
     add("")
