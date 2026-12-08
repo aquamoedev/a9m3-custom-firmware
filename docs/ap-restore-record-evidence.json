@@ -1,0 +1,44 @@
+{
+  "scope": "historical AP partition files only; no device or physical CP recovery test",
+  "report": "restore-report-2026-10-24.json",
+  "partition_bytes": 847249408,
+  "records": {
+    "restore_image": {
+      "file": "backups/nflasha15_restore_official_20261024.bin",
+      "expected_sha256": "b38bf3823277a42855a95a861109030903e994fe00800e387db8c9677eb43134",
+      "actual_sha256": "b38bf3823277a42855a95a861109030903e994fe00800e387db8c9677eb43134",
+      "matches_report": true,
+      "app_sha256": "81a40044a4a2f5ec498a3666d0ba4c1a9256d9ec9fa4cceb08227e42ea6d211d"
+    },
+    "readback": {
+      "file": "backups/nflasha15_readback.bin",
+      "expected_sha256": "b38bf3823277a42855a95a861109030903e994fe00800e387db8c9677eb43134",
+      "actual_sha256": "f03fbcd1c5b6e2088fd3b35e97e0d046194650141b69b8783e3be1c586dd0630",
+      "matches_report": false,
+      "app_sha256": "81a40044a4a2f5ec498a3666d0ba4c1a9256d9ec9fa4cceb08227e42ea6d211d"
+    }
+  },
+  "menu_files_compared": 68,
+  "menu_differences": {
+    "string_simplifiedchinese_horizontal.uxc": {
+      "restore_image": "9b18f07411061019bfdf078d1a3b91b2ebdf6500028acd5a5657f48e2ec0c571",
+      "readback": "7dcee4550132a57d7dc518d41fe0960582d106b3c7ad4273ab253faa96d02768"
+    },
+    "string_simplifiedchinese_vertical.uxc": {
+      "restore_image": "30d4dfc395a193585b16a80bc0b529b7993c5d527597c7bb3f86709f7e9baa38",
+      "readback": "12d63792d137914e2debebff3963b2b1a4aa15e3834fe7dd4d2d5ebbaecd9a2c"
+    }
+  },
+  "other_archive_sha256": {
+    "recovery-all-official-20261025/pre/nflasha15.bin": "b38bf3823277a42855a95a861109030903e994fe00800e387db8c9677eb43134",
+    "backups/final_20261025/nflasha15.bin": "f03fbcd1c5b6e2088fd3b35e97e0d046194650141b69b8783e3be1c586dd0630",
+    "backups/nflasha15_recheck.bin": "f03fbcd1c5b6e2088fd3b35e97e0d046194650141b69b8783e3be1c586dd0630",
+    "backups/nflasha15_postfix_20261025.bin": "f03fbcd1c5b6e2088fd3b35e97e0d046194650141b69b8783e3be1c586dd0630"
+  },
+  "recorded_cold_boot": {
+    "camera_boots": true,
+    "preview": "starts",
+    "shutter": "reboots",
+    "memory_card_insertion": "reboots"
+  }
+}

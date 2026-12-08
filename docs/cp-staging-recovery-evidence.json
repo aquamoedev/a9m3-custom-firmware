@@ -1,0 +1,117 @@
+{
+  "scope": "local archive identity only; no device read, install or recovery test",
+  "nor_sha256": "3ac7499345e2e292a25bc14967ba2f25fc62e24da29c75861034b467eb43c642",
+  "references": {
+    "archived_physical_cp": "5da0e9124aa927f2b2fc7b47fb362522cd617fd647a4ccd45e34a5784ac675fe",
+    "research_d004099": "a38a2cc307f658850eb0e627007cc13a89f45e4077ffccfb921b29043aaffcc7",
+    "older_combined": "81c11d7f6cd9c804db7f49d6548509d71240153ab187a8d5e61fbb6b5718c899",
+    "experimental_lens_build": "3b11155e7d7519d9caccbc04c8e51e0774273760ac3aba7239e183825f771a25"
+  },
+  "package_companion_sha256": {
+    "DGU.bin": "39eeb6d572a060149194463507800ed66b866a20dceb8ed49b01a04eb6fb2ba7",
+    "DmmCfg.bin": "d97184e00d5ad247c4ec34909678666c33a351fb3cf54743e604ec7fa822da5e",
+    "MIS.bin": "4cd3e9bc3a0a4aec4793bff77e7ca4dccdba8637212cd632cdc5ecbe550daf98",
+    "OldAmtCL.bin": "40d17dbba34f0a31d281db4b487ece12b9d518838faa26afca5f7fdb83d3062e",
+    "SysSound.bin": "bbd140a0ad5dfdc8e7bd01401fd3218f89f753a637ab0e2e914b972a30e67376",
+    "cpImg.dat": "abd458cdf22aa7185272861f6c2101c56f5ec791f9177b94185fa098b25d1d9b",
+    "loader_spi.bin": "314d372d0d2b9883c3b9dc04b40389edb3100e6d5ef529633cc427c3d0cab72e",
+    "mini_ldr.bin": "3e774b77605b2ca392e30b5b2d103700426f8e72df54bece2162e629cc8dd05c",
+    "pcie_phy_fw.bin": "963669fdc92d57141fa41095ecd7c5a1b972162d2e699a702ebfc8b6c1ef64dc",
+    "tomco.txt": "0bf91f5885253a23dbfefcf89f5727d4d4a4c1d58bf77e1dffc2b3786c2c5ed7"
+  },
+  "archived_nor_ldr_img_bytes": 417792,
+  "staging_images": {
+    "a9m3-custom-firmware/output/live-backup/nflasha8_live.bin": {
+      "partition_sha256": "3ca245920c003321b41e3615e8e48e75c2456a48ddc62d33999a332232c1b00a",
+      "cp_bytes": 20872312,
+      "cp_sha256": "03129a36bca3946eede8d8b6ede2c81bc4e26eb5c0f57fa7ea2548df39b796dd",
+      "matches": [],
+      "archived_nor_ldr_img_sha256": "a50058316e46959af55018c6c769641583f9e08f6f81c93e0f36583115f4f65c",
+      "different_companions": {}
+    },
+    "a9m3-custom-firmware/output/pre-clut-backup/nflasha8_pre.bin": {
+      "partition_sha256": "09135832a2ec14e4dc4dd54d26f793db9869bbb85da881f19c8d8deafa8d7c4e",
+      "cp_bytes": 20872312,
+      "cp_sha256": "1667c1ad118cd2cf6d5f2019f2fecc8f62e2831a03ff98670821507a96133e52",
+      "matches": [],
+      "archived_nor_ldr_img_sha256": "a50058316e46959af55018c6c769641583f9e08f6f81c93e0f36583115f4f65c",
+      "different_companions": {}
+    },
+    "a9m3-custom-firmware/output/fastboot-flash/nflasha8_combined.bin": {
+      "partition_sha256": "fe75780c92f243757b0a89afae22ee7980e3d41072b6499caddd5819cd0f9b8d",
+      "cp_bytes": 20872312,
+      "cp_sha256": "81c11d7f6cd9c804db7f49d6548509d71240153ab187a8d5e61fbb6b5718c899",
+      "matches": [
+        "older_combined"
+      ],
+      "archived_nor_ldr_img_sha256": "a50058316e46959af55018c6c769641583f9e08f6f81c93e0f36583115f4f65c",
+      "different_companions": {}
+    },
+    "a9m3-custom-firmware/output/fastboot-flash/nflasha8_lens_unlock.bin": {
+      "partition_sha256": "dc1d41248518789fc80b5e51f80964d8da36ff23d42834f24790a391e317778e",
+      "cp_bytes": 20872312,
+      "cp_sha256": "3b11155e7d7519d9caccbc04c8e51e0774273760ac3aba7239e183825f771a25",
+      "matches": [
+        "experimental_lens_build"
+      ],
+      "archived_nor_ldr_img_sha256": "a50058316e46959af55018c6c769641583f9e08f6f81c93e0f36583115f4f65c",
+      "different_companions": {}
+    },
+    "a9m3-custom-firmware/output/fastboot-flash/nflasha8_user_img_safe.bin": {
+      "partition_sha256": "09135832a2ec14e4dc4dd54d26f793db9869bbb85da881f19c8d8deafa8d7c4e",
+      "cp_bytes": 20872312,
+      "cp_sha256": "1667c1ad118cd2cf6d5f2019f2fecc8f62e2831a03ff98670821507a96133e52",
+      "matches": [],
+      "archived_nor_ldr_img_sha256": "a50058316e46959af55018c6c769641583f9e08f6f81c93e0f36583115f4f65c",
+      "different_companions": {}
+    },
+    "a9m3-unbrick/backups/nflasha8.bin": {
+      "partition_sha256": "41c6f78142f4798cd5f89d1fb9787d17028131939e881cb47fb3727072b5829f",
+      "cp_bytes": 20872312,
+      "cp_sha256": "5da0e9124aa927f2b2fc7b47fb362522cd617fd647a4ccd45e34a5784ac675fe",
+      "matches": [
+        "archived_physical_cp"
+      ],
+      "archived_nor_ldr_img_sha256": "36dff5ed55ba3e87c5ef33f730454f77f9a7b2fc363b1d1eeb04a356eb4536b9",
+      "different_companions": {}
+    },
+    "a9m3-unbrick/backups/nflasha8_current_20261024.bin": {
+      "partition_sha256": "41c6f78142f4798cd5f89d1fb9787d17028131939e881cb47fb3727072b5829f",
+      "cp_bytes": 20872312,
+      "cp_sha256": "5da0e9124aa927f2b2fc7b47fb362522cd617fd647a4ccd45e34a5784ac675fe",
+      "matches": [
+        "archived_physical_cp"
+      ],
+      "archived_nor_ldr_img_sha256": "36dff5ed55ba3e87c5ef33f730454f77f9a7b2fc363b1d1eeb04a356eb4536b9",
+      "different_companions": {}
+    },
+    "a9m3-unbrick/backups/nflasha8_pre20261025.bin": {
+      "partition_sha256": "41c6f78142f4798cd5f89d1fb9787d17028131939e881cb47fb3727072b5829f",
+      "cp_bytes": 20872312,
+      "cp_sha256": "5da0e9124aa927f2b2fc7b47fb362522cd617fd647a4ccd45e34a5784ac675fe",
+      "matches": [
+        "archived_physical_cp"
+      ],
+      "archived_nor_ldr_img_sha256": "36dff5ed55ba3e87c5ef33f730454f77f9a7b2fc363b1d1eeb04a356eb4536b9",
+      "different_companions": {}
+    },
+    "a9m3-unbrick/backups/nflasha8_readback.bin": {
+      "partition_sha256": "09135832a2ec14e4dc4dd54d26f793db9869bbb85da881f19c8d8deafa8d7c4e",
+      "cp_bytes": 20872312,
+      "cp_sha256": "1667c1ad118cd2cf6d5f2019f2fecc8f62e2831a03ff98670821507a96133e52",
+      "matches": [],
+      "archived_nor_ldr_img_sha256": "a50058316e46959af55018c6c769641583f9e08f6f81c93e0f36583115f4f65c",
+      "different_companions": {}
+    },
+    "a9m3-unbrick/backups/final_20261025/nflasha8.bin": {
+      "partition_sha256": "92fb100e29c406d351d4fbf6995a25a555634fc7ba52a32811488d1547bb4153",
+      "cp_bytes": 20872312,
+      "cp_sha256": "5da0e9124aa927f2b2fc7b47fb362522cd617fd647a4ccd45e34a5784ac675fe",
+      "matches": [
+        "archived_physical_cp"
+      ],
+      "archived_nor_ldr_img_sha256": "67200930d191432699434c2161ab0c6d7e4a5771f9f2995136b63faf6fca1d7c",
+      "different_companions": {}
+    }
+  }
+}
