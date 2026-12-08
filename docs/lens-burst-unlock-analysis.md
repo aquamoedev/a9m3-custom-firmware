@@ -43,6 +43,7 @@ Their records do not authorize any future probe, instrumentation, or write.
 | [04 — CP observation channels](<lens-burst-unlock/04-cp-observation-channels.md>) | Offline direct-materialization inventory, pointer/copy closures, alog safety rejection, and explicit residual uncertainties |
 | [05 — AP limited drive and lens caches](<lens-burst-unlock/05-ap-limited-drive-and-lens-caches.md>) | Exact direct-reference census, mode-2 table, fourteen option filters, lens caches, downstream AP path, and explicit nonclaims |
 | [06 — CP AF-C 15 fps and B2FE16 audit](<lens-burst-unlock/06-cp-afc-15fps-and-b2fe16-audit.md>) | Operator hardware milestone; 13-caller `B2FE16` census; eight filter bit-maps; `B289F0` packet delta; `453820` mask; `554D54`/`0x300AF` execution; Sony-ID gates; Tier C1/C2 design and truth table |
+| [07 — Route A AF-C 15 fps root cause](<lens-burst-unlock/07-routeA-afc-15fps-rootcause.md>) | Original offline deep audit (§§1–9) plus errata; **2026-12-07 zero-write read-only live AP BSS probe** (`camera_writes = 0`): 15-property tri-state table, full 4.9 MB BSS diff (266 B / 333 B), lens-difference list, and CP read-only visibility boundary |
 
 ## Offline AP limited-drive verdict
 
