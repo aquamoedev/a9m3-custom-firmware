@@ -49,7 +49,15 @@ class OpenGate(unittest.TestCase):
             self.assertNotIn(b'141053',(OUT/NAMES[i]).read_bytes());self.assertEqual(set(s['layers']),set('ABCD'))
             self.assertEqual(s['counts'],{k:len(list(entries(layer))) for k,layer in s['layers'].items()})
             checks=s['assumptions_and_hw_checks'];self.assertEqual(len(checks),6)
-            for term in ('6018','0x1080d48','0x1082cc4','0x580','OSPI-NOR','UNRESOLVED_WITH_EXACT_LEADS'):self.assertTrue(any(term in c for c in checks),term)
+            for term in ('6018','0x1080d48','0x1082cc4','0x580','OSPI-NOR','PARTIAL_WITH_EXACT_LEADS'):self.assertTrue(any(term in c for c in checks),term)
+            for site in s['layers']['C']['mpr_sites']:
+                if site['target_hex'] == site['stock_hex']:
+                    continue
+                with self.subTest(track=s['track'], site=site['file_off']):
+                    word, = struct.unpack('<I', bytes.fromhex(site['target_hex']))
+                    stock_word, = struct.unpack('<I', bytes.fromhex(site['stock_hex']))
+                    self.assertEqual((word >> 23) & 0x1ff, 0x0a5)
+                    self.assertEqual(word & 31, stock_word & 31)
             if i<2:
                 self.assertEqual(s['recording']['rates'],['23.98p','29.97p','25p']);self.assertEqual(s['recording']['formats'],['XAVC HS','XAVC S']);self.assertEqual(s['recording']['raster'],[3840,2560])
             else:
@@ -61,6 +69,10 @@ class OpenGate(unittest.TestCase):
 
     @unittest.skipUnless(HAVE,MISSING)
     def test_original_identities_and_every_declared_stock_byte(self):
+        av = self.stock['av-cam.bin']
+        self.assertEqual(struct.unpack_from('<III', av, 0x390564), (3840, 2160, 23))
+        classes = [struct.unpack_from('<I', av, row + 12)[0] for row in range(0x390510, 0x390630, 16)]
+        self.assertEqual(classes.count(16), 0)
         for k,(_,size,expected) in FILES.items():
             self.assertEqual((len(self.stock[k]),digest(self.stock[k])),(size,expected),k)
             for s in self.spec:self.assertEqual(s['stock_files'][k],{'sha256':expected,'size':size})
@@ -112,7 +124,7 @@ class OpenGate(unittest.TestCase):
         for i,s in enumerate(self.spec):
             c=s['layers']['C'];av=c['av_entries'];self.assertEqual(len(av),296 if i==2 else 101)
             for r in av:self.assertEqual(int(r['file_off'],16)-int(r['source_file_off'],16),0xea20 if r['kind']=='A3-clip' else 0xed50)
-            ex,=[r for r in av if r['kind']=='A3-clip'];self.assertEqual(ex['file_off'],'0x390524');self.assertEqual(ex['stock_hex'],'00200000e010000003000000');self.assertEqual(ex['target_hex'],('80160000000f000010000000' if i==2 else '000f0000000a000010000000'));self.assertNotIn('0x390564',[r['file_off'] for r in av]);self.assertEqual(c['class_id'],23)
+            ex,=[r for r in av if r['kind']=='A3-clip'];self.assertEqual(ex['file_off'],'0x390524');self.assertEqual(ex['stock_hex'],'00200000e010000003000000');self.assertEqual(ex['target_hex'],('80160000000f000017000000' if i==2 else '000f0000000a000017000000'));self.assertNotIn('0x390564',[r['file_off'] for r in av]);self.assertEqual(c['class_id'],23)
             sites={int(r['file_off'],16):r for r in c['mpr_sites']};self.assertEqual(set(sites),{0x11cb40,0x21fd24,0x21fd28,0x21fe54,0x21fe58,0x2212b8,0x222750,0x222b78,0x222bc4,0x222d50});self.assertEqual(sites[0x11cb40]['stock_hex'],'2090801a');self.assertEqual(sites[0x21fd24]['target_hex'],'05e08152' if i==2 else '05408152')
             self.assertEqual(len(c['combination_rows']),12);self.assertEqual([r['file_off'] for r in c['combination_rows']],[hex(0x2ce3d8+24*j) for j in range(12)]);self.assertEqual(c['combination_rows'][9]['target_hex'],c['combination_rows'][9]['stock_hex'])
             if i<2:self.assertEqual(len(c['si_pairs']),15);self.assertTrue(all(r['role']=='reference_extension' and len(r['entries'])==2 and all('target_hex' not in e for e in r['entries']) for r in c['si_pairs']))

@@ -152,8 +152,10 @@ def encoder(inp,ref):
     for r in w['av_entries'][name]:
         p=design[r['index']]; ex=r['kind']=='A3-clip'; off=integer(r['a9']); delta=0xea20 if ex else 0xed50
         require(integer(p['file_off'])+delta==off and p['old']==r['design_old'] and p['kind']==r['kind'],'AV correspondence')
-        target=bytes.fromhex(p['new'])  # A3 replacement code 16; native UHD row 5 keeps class 23.
-        av.append(inp.row(AV,off,r['a9_stock'],target,kind=r['kind'],design_index=r['index'],source_file_off=p['file_off'],shift=hex(delta)))
+        target = bytes.fromhex(p['new'])[:8] + le(23, 4) if ex else bytes.fromhex(p['new'])
+        clip_meta = dict(source_class_id=16, target_class_id=23, class_id_shift='+7',
+                         class_note='Maps via A9 III native 3840x2160 row 5 (0x390564, class 23); native 3:2 has no dedicated row and downstream class branch remains unverified') if ex else {}
+        av.append(inp.row(AV,off,r['a9_stock'],target,kind=r['kind'],design_index=r['index'],source_file_off=p['file_off'],shift=hex(delta),**clip_meta))
     a7sites={integer(p['file_off']):p for p in design if p['binary']==MP}
     for r in w['mux_sites']:
         loc=r['a9m3']['offset']; ins=next(v for v in r['a9m3']['window'] if v['off']==loc); old=bytes.fromhex(ins['bytes']);p=a7sites.get(integer(r['a7m4']['offset']));new=old
@@ -213,7 +215,7 @@ def build(inp,idx):
     return dict(schema_version=1,track=track,status='reference_only' if ref else 'offline_candidate',camera='Sony ILCE-9M3',firmware='4.00',model_id='0x20030005',sensor='IMX810',sensor_array=[6000,4000],
         recording=dict(raster=[5760,3840] if ref else [3840,2560],formats=['HEVC 300M M=1'] if ref else ['XAVC HS','XAVC S'],rates=['23.98p','29.97p','25p'] if not ref else [],headroom=dict(raster=[6000,4000],plane_bytes=30000000,native_bytes=53084160,qualified=False) if ref else None),
         address_rules=dict(cp='file_off = va - 0x108000',av='va = 0xffffffc001000000 + file_off'),stock_files=inp.identity,layers=layers,counts={k:sum(1 for _ in rows(v)) for k,v in layers.items()},coexistence=coll,
-        assumptions_and_hw_checks=['Confirm actual 6018 vs 6000 horizontal width emission and retained horizontal tile partition.','Resolve 0x1080d48 word 0 for each mode.','Resolve 0x1082cc4 f4/f11 before changing them.','Verify DmmCfg 0x580 unit-slot identity.','Verify active Cetus OSPI-NOR hash independently of FAT-staged /cp/cpapp-b.bin.','Cold-boot 0x00fa0182 loader producer: '+inp.loader])
+        assumptions_and_hw_checks=['Confirm actual 6018 vs 6000 horizontal width emission and retained horizontal tile partition.','Resolve 0x1080d48 word 0 for each mode.','Resolve 0x1082cc4 f4/f11 before changing them.','Verify DmmCfg 0x580 unit-slot identity.','Verify active Cetus OSPI-NOR hash independently of FAT-staged /cp/cpapp-b.bin.',r'CX89600_ALLLANG.bin BK4 Bank 1 0x00fa0182=0x4110c4000, Bank 2 0x00fa0182=0x809a08e00 [0x19000 B], paired with Bank 2 preload manifest 0x00fa0080 row 3 [part=0x8 \DmmCfg.bin, flg=0x05000000]; bootloader table-walker still unverified; W13-A/W14-D PARTIAL_WITH_EXACT_LEADS'])
 
 
 def main():
