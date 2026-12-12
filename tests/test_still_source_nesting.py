@@ -15,13 +15,21 @@ class StillSourceNesting(unittest.TestCase):
             h = APWithCP(*ap.parse_ap_elf(ap.build_ap_m3_elf(root)), 0x10000000,
                          {"look.json": ap.m1.look_v2.encode(doc)})
             h.peer = cp.CpUnicornHarness(*cp.inspect_elf(cp.build_cp_elf(root)), synthetic_gamma=True)
+            # Source links skip the release pair stamper. Match the AP fixture's
+            # identity only for a blank CP, leaving the real RPC check in place.
+            ident = h.peer.syms['a9clut_cp_build_id']
+            if bytes(h.peer.mu.mem_read(ident, 16)) == bytes(16):
+                h.peer.mu.mem_write(ident, h.fixture_cp_id)
             h.peer.call(h.peer.syms["a9clut_cp_boot_init"])
             assert h.request(ap.REQ_SCAN) == h.request(ap.REQ_IMPORT, 0, 0) == h.request(ap.REQ_PREVIEW, 0) == 0
 
             mu, regs = h.mu, ap.A64
             seq = 0x57210395
             src, other, out = (h.scratch + i for i in (0x18000, 0x1a000, 0x6200))
-            data = struct.pack("<I", seq) + bytes(0xd84)
+            data = bytearray(0xd88)
+            struct.pack_into('<I', data, 0, seq)
+            struct.pack_into('<I', data, 0x67c, 1)  # ordinary color space selector
+            data = bytes(data)
             mu.mem_write(src, data)
             mu.mem_write(other, data)
             lock = h.bias + h.syms["still_lock"]

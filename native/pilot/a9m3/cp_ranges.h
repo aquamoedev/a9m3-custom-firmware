@@ -1,0 +1,44 @@
+#ifndef A9M3_CP_RANGES_H
+#define A9M3_CP_RANGES_H
+#include "pilot.h"
+
+/* 4.00 boot layout +0x20000, map calls from 0x108398. Never round
+ * a section up to a page. Gaps, boot workspace, BSS and XIP fail closed. */
+struct span { uint32_t lo, hi; };
+static const struct span windows[] = {
+    {0x00108000, 0x00108398}, /* only the initial boot prefix */
+    {0x00128000, 0x00ccb8f0}, /* CODE */
+    {0x00ccc000, 0x01373db8}, /* RO */
+    {0x01374000, 0x014afc78}, /* initialized DATA, mutable at runtime */
+};
+/* Whole hook pages for both generations of extensions. Keep the legacy
+ * shutter cave reserved even when the combined build uses AP-only sound. */
+static const struct span reserved[] = {
+    {0x00108398, 0x00128000}, /* stub, stack, slack, a9clut RW/RX */
+    {0x00245000, 0x00246000}, {0x002b7000, 0x002b8000},
+    {0x00384000, 0x00385000}, {0x00387000, 0x00388000}, {0x0038e000, 0x0038f000},
+    {0x00482000, 0x00484000}, {0x00670000, 0x00671000}, {0x007ab000, 0x007ac000},
+    {0x0095c000, 0x0095d000}, {0x00b6e000, 0x00b6f000}, {0x00b70000, 0x00b71000},
+    {0x00d006a4, 0x00d02724}, {0x01151000, 0x01152000},
+};
+
+static inline int a9m3_span_allowed(uint64_t a, size_t n)
+{
+    if (!n || n > PILOT_CP_MEM_TRANSFER_MAX || a > UINT32_MAX) return 0;
+    for (size_t i = 0; i < sizeof reserved / sizeof *reserved; ++i)
+        if (a < reserved[i].hi && a + n > reserved[i].lo) return 0;
+    for (size_t i = 0; i < sizeof windows / sizeof *windows; ++i)
+        if (a >= windows[i].lo && a + n <= windows[i].hi) return 1;
+    return 0;
+}
+
+/* Boot and RO are inspection only. No write request may mix classes. */
+enum { A9_NONE, A9_CODE, A9_DATA };
+static inline int a9m3_write_class(uint64_t a, size_t n)
+{
+    if (!a9m3_span_allowed(a, n)) return A9_NONE;
+    if (a >= windows[1].lo && a < windows[1].hi) return A9_CODE;
+    if (a >= windows[3].lo && a < windows[3].hi) return A9_DATA;
+    return A9_NONE;
+}
+#endif
