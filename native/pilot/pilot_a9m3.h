@@ -10,9 +10,11 @@ extern "C" {
  * AP addresses are link VAs. CP addresses are DRAM bus coordinates, not XIP.
  * No appFw in this process => CP only. CP writes are permanently disabled.
  * The owner must quiesce application threads for the entire AP patch call. */
-enum { PILOT_A9M3_AP_PATCH = 1u };
-const PilotApi *pilot_a9m3_open(unsigned flags);
-void pilot_a9m3_close(void);
+enum { PILOT_A9M3_AP_PATCH = 1u,
+       /* Diagnostic only. Select exactly ./pilot-fixture.so instead of appFw. */
+       PILOT_A9M3_PRIVATE_FIXTURE = 2u };
+__attribute__((visibility("default"))) const PilotApi *pilot_a9m3_open(unsigned flags);
+__attribute__((visibility("default"))) void pilot_a9m3_close(void);
 
 #ifdef __cplusplus
 }

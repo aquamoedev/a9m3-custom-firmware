@@ -12,7 +12,7 @@ struct segment { uintptr_t start, end; };
 struct layout {
     uintptr_t base;
     struct segment load[MAX_LOADS];
-    unsigned count, matches;
+    unsigned count, matches, fixture;
 };
 static struct layout app;
 static pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
@@ -25,7 +25,10 @@ static int collect(struct dl_phdr_info *info, size_t size, void *data)
     (void)size;
     struct layout *l = data;
     const char *name = info->dlpi_name;
-    if (!name || (strcmp(name, "/usr/lib/appFw.so") && strcmp(name, "appFw.so"))) return 0;
+    if (!name) return 0;
+    if (l->fixture) {
+        if (strcmp(name, "./pilot-fixture.so")) return 0;
+    } else if (strcmp(name, "/usr/lib/appFw.so") && strcmp(name, "appFw.so")) return 0;
     if (++l->matches != 1 || !info->dlpi_phdr || !info->dlpi_addr) return 1;
     l->base = info->dlpi_addr;
     for (unsigned i = 0; i < info->dlpi_phnum; ++i) {
@@ -37,6 +40,7 @@ static int collect(struct dl_phdr_info *info, size_t size, void *data)
             return 1;
         l->load[l->count++] = (struct segment){va, va + ph->p_memsz};
     }
+    if (l->fixture) return l->count < 2;
     /* Both known 4.00 layouts share these two loads. */
     return l->count < 2 || l->load[0].start || l->load[0].end != 0x4978d7d ||
            l->load[1].start != 0x4989158 || l->load[1].end != 0x9573500;
@@ -153,9 +157,9 @@ static const PilotApi *publish(struct layout *l, unsigned flags)
 }
 const PilotApi *pilot_a9m3_open(unsigned flags)
 {
-    struct layout l = {0};
-    if (dl_iterate_phdr(collect, &l)) return NULL;
-    return publish(&l, flags);
+    struct layout l = {.fixture = flags & PILOT_A9M3_PRIVATE_FIXTURE};
+    if (dl_iterate_phdr(collect, &l) || (l.fixture && !l.count)) return NULL;
+    return publish(&l, flags & ~PILOT_A9M3_PRIVATE_FIXTURE);
 }
 void pilot_a9m3_close(void)
 {

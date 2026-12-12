@@ -219,3 +219,50 @@ if ($LASTEXITCODE) { throw 'build' }
 # 单次真机复验，仅在确认机身空闲时运行
 & $py -B $check $cpimg --camera-ro "$out/pilot-ro" --sample
 ```
+
+## 三期：打包发行、真机动态加载与离线 CP UIPC v4
+
+### 打包脚本与发行校验
+
+[build_a9m3_pilot.py](../../build_a9m3_pilot.py) 一键构建到 `build/pilot-dist/`，并逐项校验 ELF 类型、架构、无 `TEXTREL`、无 `DT_RPATH`/`DT_RUNPATH`、导出白名单和原厂 glibc 2.25 符号定义，输出带 SHA-256 的 `manifest.json`：
+
+- `libpilot_a9m3.so`（`ET_DYN`、`EM_AARCH64`、`-fPIC -shared -fvisibility=hidden -Wl,-z,defs,-z,now,-z,relro`）：通过链接器版本脚本仅导出 `pilot_a9m3_open` 与 `pilot_a9m3_close`；`DT_NEEDED` 仅为 `libc.so.6` 与 `libpthread.so.0`；全部 20 个版本化导入均为 `@GLIBC_2.17`（另含可选弱符号 `__gmon_start__`），均已在原厂 4.00 `/lib/libc-2.25.so`、`libpthread-2.25.so`、`libdl-2.25.so` 中核对。
+- `pilot-fixture.so`（4 个 `PT_LOAD`，导出 `fixture_value` / `fixture_relro` / `fixture_rw`）与 `pilot-dlopen`（`/lib/ld-linux-aarch64.so.1`）：独立真机动态加载闭环测试套件。
+- 三个静态 AArch64 探针：`pilot-ro`、`a9m3_appfw_ro`、`a9m3_cp_ro`（均 `ET_EXEC`，无 `PT_INTERP`/`PT_DYNAMIC`）。
+- `a9m3_uipc_v4.o`（`EM_ARM`、`ET_REL`、`thumb-freestanding-eabi`、`cortex_r5`）：独立 CP UIPC v4 帧处理器目标文件（不上传至相机）。
+
+### 真机 `dlopen` 与 I-cache 闭环实测
+
+使用 [check_phase3.py](scripts/check_phase3.py) 在机身 `glibc 2.25` 动态链接器下校验 `/lib/{libc.so.6,libpthread.so.0,libdl.so.2}` 与 `/usr/lib/appFw.so` 哈希，并仅在独立进程中 `dlopen(RTLD_NOW | RTLD_LOCAL)` 加载 `libpilot_a9m3.so` 与 `pilot-fixture.so`（通过诊断标志 `PILOT_A9M3_PRIVATE_FIXTURE | PILOT_A9M3_AP_PATCH`，不接触运行中的 `im.elf`）：
+
+- `dl_iterate_phdr` 在真机 glibc 2.25 下正确枚举 `pilot-fixture.so` 全部 4 个 `PT_LOAD` 及 `PT_GNU_RELRO`；首尾字节可读、跨段返回 `RANGE`。
+- **RX 代码段与 I-cache 闭环**：对 `r-xp` 映射中的 `fixture_value()` 读取原指令 `0x52800220`（`mov w0, #17`）→ 冲突预期被拒（`CONFLICT`）→ `memory_patch` 改为 `0x52800540`（`mov w0, #42`）并经 `__builtin___clear_cache` 刷新、恢复 `r-xp` → 实调返回 `42` → 再 `memory_patch` 还原并恢复 `r-xp` → 实调恢复 `17`（`17 → 42 → 17`）。
+- **GNU_RELRO 闭环**：对 `r--p` 映射中的 `fixture_relro` 执行 `0x12345678 → 0x89abcdef → 0x12345678` 及冲突检查，每次改写前后 `/proc/self/maps` 权限均为 `r--p`。
+- 测试后另开 SSH 会话确认临时目录删除、`im.elf` 仍为 PID 522。
+
+### DATA 尾部 `0x014AFC58` 两字节差异实证
+
+真机经 `check_phase3.py --sample` 执行 1 次静态对照点（`0x00128000`）+ 3 次间隔只读采样（`0x014AFC58`，间隔 3 秒，DMAC 7 计数 `0,13,13 → 0,17,17`，错误 0），三次 DATA 尾部读数完全一致，原厂与实机差异严格落在 `0x014AFC6D` 与 `0x014AFC6E` 两字节（原厂初值 `01 ff`）。结合原厂 `cpapp-b.bin` Thumb 基本块 Unicorn 回放（[test_pilot_data_tail.py](../../tests/test_pilot_data_tail.py)）查明：
+
+- `0x014AFC6D`：基本块 `0x5EC240..0x5EC278` 在 DFS 初始化时以备份项 ID `0x0092001F` 为 `R0`、`0x014AFC6D` 为 `R1` 读取配置，读取失败分支回写 `1`。
+- `0x014AFC6E`：基本块 `0xCACF1A..0xCAD0A2` 根据运行状态标志独立锁存 `0` 或 `1`。
+
+结论：两字节差异属于 CP 正常运行态状态变量，进一步确认初始化 DATA 区在运行中可变且不能假设与原厂静态镜像逐字节恒等。
+
+### CP UIPC v4 处理器与离线受门控写通路
+
+- [a9m3_uipc_v4.h](../../native/pilot/cp/a9m3_uipc_v4.h) 与 [a9m3_uipc_v4.c](../../native/pilot/cp/a9m3_uipc_v4.c) 实现 A9M3 CP 侧 UIPC v4 处理器（MQ `0x90030001`、单帧 `0x7E` / ver `4` / 上限 2048 B、状态页魔数 `PTCH = 0x50544348`），复用 [cp_ranges.h](../../native/pilot/a9m3/cp_ranges.h) 的实证窗口与排除区，并按 `msg[2..3] == 0x41F0` 显式透传（`A9_PASS = -1`）与现有 `a9clut` RPC 共存，不修改状态页。
+- [offline.h](../../native/pilot/a9m3/offline.h) 与 [offline.c](../../native/pilot/a9m3/offline.c)（仅在 `-DPILOT_A9M3_OFFLINE` 测试构建中编译，**不编入 `libpilot_a9m3.so` 和任何相机探针**）覆盖显式写门控（`A9_ALLOW_DATA` / `A9_ALLOW_CODE`）、DATA 差异写与回读失败停用、CODE 2048 B 内联分帧、`libosal_uipc.so` 四符号 `dlopen` 模拟解析及异步工作线程队列（[pilot_queue.h](../../native/pilot/pilot_queue.h)）。
+- 发行库 `libpilot_a9m3.so` 中的 CP 四个写入口继续保持只读门控（越界/排除区返回 `RANGE`，合法范围返回 `DISABLED`），绝不在真机执行未获闲置证明的 CP 硬件写入。
+
+### 三期构建与复验命令
+
+```powershell
+# 沿用上文 $py、PYTHONPATH、ZIG_GLOBAL_CACHE_DIR、ZIG_LOCAL_CACHE_DIR、$cpimg
+& $py -B build_a9m3_pilot.py
+if ($LASTEXITCODE) { throw 'package' }
+& $py -B -m unittest discover -s tests -p 'test_*.py' -v
+if ($LASTEXITCODE) { throw 'regression' }
+# 真机只读与 dlopen + I-cache 闭环复验（加 --sample 附带 1 次静态对照 + 3 次 DATA 尾部只读采样）
+& $py -B skills/a9m3-pilot-mem/scripts/check_phase3.py $cpimg --camera-ro build/pilot-dist --sample
+```

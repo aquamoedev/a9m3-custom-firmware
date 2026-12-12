@@ -1,13 +1,13 @@
 #include "pilot_internal.h"
 #include "pilot_frame.h"
 #include "pilot_mod_util.h"
-#include <stdlib.h>
+#include "pilot_queue.h"
 #include <string.h>
 
 static PilotStore store;
-static Mutex mem = MUTEX_INIT, queue = MUTEX_INIT;
-static Cond changed = COND_INIT;
-static int active, stopping;
+static Mutex mem = MUTEX_INIT;
+static PilotQueue queue = PILOT_QUEUE_INIT;
+static int active;
 static uint32_t seq;
 #ifdef PILOT_TESTING
 static unsigned frames, writes;
@@ -66,47 +66,12 @@ static PilotStatus patch(uint64_t a,const void *old,const void *next,size_t n)
 }
 static PilotStatus cp_write(uint64_t a,const void *next,size_t n) { return patch(a,NULL,next,n); }
 
-typedef struct Job {
-    struct Job *next; uint64_t a; size_t n; int has_old;
-    PilotCpMemCallback cb; void *user; uint8_t bytes[];
-} Job;
-static Job *head,*tail;
-static unsigned depth;
-#ifdef _WIN32
-static HANDLE worker;
-static DWORD WINAPI run(void *unused)
-#else
-static pthread_t worker;
-static void *run(void *unused)
-#endif
-{
-    (void)unused;
-    for (;;) {
-        lock(&queue);
-        while (!head && !stopping) wait_cond(&changed,&queue);
-        Job *j=head;
-        if (!j) { unlock(&queue); break; }
-        head=j->next; if (!head) tail=NULL; --depth; unlock(&queue);
-        PilotStatus rc=patch(j->a,j->has_old ? j->bytes+j->n : NULL,j->bytes,j->n);
-        if (j->cb) j->cb(rc,j->user);
-        free(j);
-    }
-    return 0;
-}
 static PilotStatus submit(uint64_t a,const void *old,const void *next,size_t n,PilotCpMemCallback cb,void *user)
 {
     if (!next || !n) return PILOT_STATUS_INVALID_ARGUMENT;
     int code;
     if (!pilot_store_range(&store,a,n,&code)) return PILOT_STATUS_RANGE;
-    lock(&queue);
-    if (!active || stopping) { unlock(&queue); return PILOT_STATUS_DISABLED; }
-    if (depth>=16) { unlock(&queue); return PILOT_STATUS_SYSTEM; }
-    Job *j=malloc(sizeof(*j)+n*(old ? 2 : 1));
-    if (!j) { unlock(&queue); return PILOT_STATUS_SYSTEM; }
-    j->next=NULL; j->a=a; j->n=n; j->has_old=old!=NULL; j->cb=cb; j->user=user;
-    memcpy(j->bytes,next,n); if (old) memcpy(j->bytes+n,old,n);
-    if (tail) tail->next=j; else head=j;
-    tail=j; ++depth; wake(&changed); unlock(&queue); return PILOT_STATUS_OK;
+    return pilot_enqueue(&queue,a,old,next,n,cb,user);
 }
 static PilotStatus write_async(uint64_t a,const void *next,size_t n,PilotCpMemCallback cb,void *u)
 { return submit(a,NULL,next,n,cb,u); }
@@ -114,25 +79,15 @@ const PilotCpMemApi pilot_cp_table={.struct_size=sizeof(PilotCpMemApi),.read=cp_
     .patch=patch,.write_async=write_async,.patch_async=submit};
 int pilot_cp_open(void)
 {
-    memset(&store,0,sizeof(store)); seq=0; stopping=0;
+    memset(&store,0,sizeof(store)); seq=0;
 #ifdef PILOT_TESTING
     writes=frames=0; fail_verify=0;
 #endif
-#ifdef _WIN32
-    worker=CreateThread(NULL,0,run,NULL,0,NULL);
-    if (!worker) return 0;
-#else
-    if (pthread_create(&worker,NULL,run,NULL)) return 0;
-#endif
-    active=1; return 1;
+    active=pilot_queue_start(&queue,patch);
+    return active;
 }
 void pilot_cp_close(void)
 {
-    lock(&queue); stopping=1; wake(&changed); unlock(&queue);
-#ifdef _WIN32
-    WaitForSingleObject(worker,INFINITE); CloseHandle(worker);
-#else
-    pthread_join(worker,NULL);
-#endif
+    pilot_queue_drain(&queue);
     active=0;
 }
