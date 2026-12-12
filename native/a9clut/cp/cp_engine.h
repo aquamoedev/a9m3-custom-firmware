@@ -35,6 +35,12 @@ typedef struct {
     uint32_t active_serial; /* zero while changing, Off or legacy activation */
     uint32_t last_serial;   /* never reuse in this CP lifetime */
 
+#ifdef A9CLUT_PILOT_RECORD
+    /* Only the paired profile budgets space for both banks. Boot resets them. */
+    uint32_t record_version;
+    uint32_t record_received, record_slice, record_crc;
+    uint8_t record_bytes[2][A9CLUT_RECORD_BYTES];
+#endif
 } a9clut_cp_state;
 
 extern a9clut_cp_state g_a9clut_cp;

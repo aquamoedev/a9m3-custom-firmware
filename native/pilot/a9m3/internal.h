@@ -3,7 +3,10 @@
 #include "pilot_a9m3.h"
 
 extern const PilotCpMemApi a9m3_cp_api;
+typedef PilotStatus (*PilotRecordCall)(void *out, const void *expected, const void *next, size_t n,
+                                      uint32_t offset);
 void a9m3_cp_enable(int enabled);
+void a9m3_cp_record_bind(PilotRecordCall record);
 int a9m3_cp_allowed(uint64_t bus, size_t n);
 __attribute__((visibility("hidden"))) PilotStatus a9m3_dma_read(uint64_t bus, void *out, size_t n);
 

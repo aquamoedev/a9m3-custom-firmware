@@ -98,7 +98,31 @@ def inspect(path, stock=STOCK):
     return result
 
 
-def build(out=BUILD / 'pilot-dist', stock=STOCK):
+def record_binding(elf_path, header):
+    """Bind only our linked in-process AP service, including its paired CP identity."""
+    with Path(elf_path).open('rb') as stream:
+        elf = ELFFile(stream)
+        require(elf['e_machine'] == 'EM_AARCH64', 'wrong AP architecture')
+        def member(name, kind):
+            symbol, = elf.get_section_by_name('.symtab').get_symbol_by_name(name)
+            va, size = symbol['st_value'], symbol['st_size']
+            require(symbol['st_info']['type'] == kind and 0 < size <= 8192, name)
+            offset, = elf.address_offsets(va, size)
+            stream.seek(offset)
+            data = stream.read(size)
+            require(len(data) == size and any(data), name)
+            return va, data
+        entry, body = member('a9clut_pilot_record', 'STT_FUNC')
+        identity, expected = member('a9clut_expected_cp_id', 'STT_OBJECT')
+        require(len(expected) == 16 and entry % 4 == 0, 'unpaired record implementation')
+    header.write_text(f'#define PILOT_RECORD_ENTRY {entry:#x}ul\n#define PILOT_RECORD_ID {identity:#x}ul\n'
+                      'static const unsigned char pilot_record_id[] = {' + ','.join(map(str, expected)) + '};\n'
+                      'static const unsigned char pilot_record_text[] = {' + ','.join(map(str, body)) + '};\n')
+    return dict(protocol=2, capacity=4096, chunk_bytes=1024, async_queue_depth=16, cp_build_id=expected.hex(),
+                implementation_sha256=hashlib.sha256(body).hexdigest())
+
+
+def build(out=BUILD / 'pilot-dist', stock=STOCK, *, paired_ap=None):
     BUILD.mkdir(exist_ok=True)
     out = Path(out).resolve()
     stock = Path(stock).resolve()
@@ -126,6 +150,9 @@ def build(out=BUILD / 'pilot-dist', stock=STOCK):
             'a9m3_cp_ro': [*static, '-fno-builtin-memcmp', probe / 'a9m3_cp_ro.c'],
             CP: [*THUMB, '-c', NATIVE / 'cp/a9m3_uipc_v4.c'],
         }
+        if paired_ap is not None:
+            record = record_binding(paired_ap, stage / 'pilot_record_binding.h')
+            targets[LIB] += ['-DPILOT_PAIRED_RECORD', '-I', stage]
         files = {}
         for name, args in targets.items():
             subprocess.run([*cc, *args, '-o', name], cwd=stage, env=env, check=True)
@@ -133,6 +160,8 @@ def build(out=BUILD / 'pilot-dist', stock=STOCK):
             print(name, files[name]['sha256'], flush=True)
         glibc = {n: hashlib.sha256((stock / f).read_bytes()).hexdigest() for n, f in LIBS.items()}
         manifest = dict(target='ILCE-9M3 4.00', glibc=glibc, files=files)
+        if paired_ap is not None:
+            manifest['cp_record'] = record
         (stage / 'manifest.json').write_text(json.dumps(manifest, indent=2, sort_keys=True)+'\n')
         out.mkdir(parents=True, exist_ok=True)
         for name in (*targets, 'manifest.json'):

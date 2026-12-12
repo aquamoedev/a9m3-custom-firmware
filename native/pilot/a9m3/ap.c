@@ -6,6 +6,9 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <unistd.h>
+#ifdef PILOT_PAIRED_RECORD
+#include <pilot_record_binding.h>
+#endif
 
 enum { PAGE = 4096, MAX_LOADS = 32, PATCH_MAX = 64 };
 struct segment { uintptr_t start, end; };
@@ -13,6 +16,7 @@ struct layout {
     uintptr_t base;
     struct segment load[MAX_LOADS];
     unsigned count, matches, fixture;
+    PilotRecordCall record;
 };
 static struct layout app;
 static pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
@@ -39,6 +43,17 @@ static int collect(struct dl_phdr_info *info, size_t size, void *data)
             ph->p_memsz > UINTPTR_MAX-l->base-va || (l->count && va < l->load[l->count-1].end))
             return 1;
         l->load[l->count++] = (struct segment){va, va + ph->p_memsz};
+#ifdef PILOT_RECORD_ENTRY
+        /* Both constants come from this build's own paired AP ELF. Standalone
+         * tools never bind a record service. Require the exact implementation. */
+        if (!l->fixture && ph->p_flags == (PF_R | PF_X) &&
+            PILOT_RECORD_ENTRY >= va && PILOT_RECORD_ID >= va &&
+            PILOT_RECORD_ENTRY - va + sizeof pilot_record_text <= ph->p_filesz &&
+            PILOT_RECORD_ID - va + sizeof pilot_record_id <= ph->p_filesz &&
+            !memcmp((const void *)(l->base + PILOT_RECORD_ID), pilot_record_id, sizeof pilot_record_id) &&
+            !memcmp((const void *)(l->base + PILOT_RECORD_ENTRY), pilot_record_text, sizeof pilot_record_text))
+            l->record = (PilotRecordCall)(l->base + PILOT_RECORD_ENTRY);
+#endif
     }
     if (l->fixture) return l->count < 2;
     /* Both known 4.00 layouts share these two loads. */
@@ -146,11 +161,17 @@ static PilotApi api = {
 };
 static const PilotApi *publish(struct layout *l, unsigned flags)
 {
-    if (opened || fault || (flags & ~PILOT_A9M3_AP_PATCH) || sysconf(_SC_PAGESIZE) != PAGE)
+    int record = !!(flags & PILOT_A9M3_CP_RECORD);
+    if (opened || fault || (flags & ~(PILOT_A9M3_AP_PATCH | PILOT_A9M3_CP_RECORD)) ||
+        (record && (!l->record || l->fixture)) || sysconf(_SC_PAGESIZE) != PAGE)
         return NULL;
     app = *l;
     writable = flags & PILOT_A9M3_AP_PATCH;
     api.feature_flags = PILOT_FEATURE_CP_MEMORY | (l->count ? PILOT_FEATURE_APPFW_MEMORY : 0);
+    if (record) api.feature_flags |= PILOT_FEATURE_CP_RECORD | PILOT_FEATURE_CP_RECORD_ASYNC |
+                                     PILOT_FEATURE_CP_RECORD_V2;
+    api.version_string = record ? "ILCE-9M3 4.00 / ABI 2 / CP record v2" : "ILCE-9M3 4.00 / ABI 2 / CP read-only";
+    a9m3_cp_record_bind(record ? l->record : NULL);
     a9m3_cp_enable(1);
     opened = 1;
     return &api;
@@ -163,8 +184,9 @@ const PilotApi *pilot_a9m3_open(unsigned flags)
 }
 void pilot_a9m3_close(void)
 {
-    pthread_mutex_lock(&mutex);
+    /* Callbacks can use AP services while the record worker drains. */
     a9m3_cp_enable(0);
+    pthread_mutex_lock(&mutex);
     opened = writable = 0;
     app = (struct layout){0};
     pthread_mutex_unlock(&mutex);

@@ -35,8 +35,15 @@ enum {
 enum {
     PILOT_FEATURE_LOG = 1u << 0, PILOT_FEATURE_TIME_UTC = 1u << 1,
     PILOT_FEATURE_APPFW_MEMORY = 1u << 2, PILOT_FEATURE_MODULE_DIR = 1u << 3,
-    PILOT_FEATURE_MODULE_FILES = 1u << 4, PILOT_FEATURE_CP_MEMORY = 1u << 5
+    PILOT_FEATURE_MODULE_FILES = 1u << 4, PILOT_FEATURE_CP_MEMORY = 1u << 5,
+    PILOT_FEATURE_CP_RECORD = 1u << 6, PILOT_FEATURE_CP_RECORD_ASYNC = 1u << 7,
+    PILOT_FEATURE_CP_RECORD_V2 = 1u << 8
 };
+/* Logical key, never a bus address. With CP_RECORD_V2, use KEY + byte offset
+ * within one volatile 4096-byte record. Older builds support only a 1024-byte
+ * prefix at KEY. Check CP_RECORD_ASYNC separately. */
+#define PILOT_CP_RECORD_KEY UINT64_C(0x50494c4f54000001)
+#define PILOT_CP_RECORD_BYTES 4096u
 
 typedef struct PilotFileApi PilotFileApi;
 typedef struct PilotLogApi { PilotStatus (*print)(const char *); } PilotLogApi;

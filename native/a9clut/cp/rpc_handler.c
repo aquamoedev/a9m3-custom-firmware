@@ -151,8 +151,66 @@ static int8_t scale_grid(int8_t sample, uint16_t strength) {
     return (int8_t)((n + (n >= 0 ? 50 : -50)) / 100);
 }
 
+#ifdef A9CLUT_PILOT_RECORD
+/* Only the serialized dispatcher accesses this volatile record. The wire
+ * format has no target address. A failed PUT leaves the active bank intact. */
+static void record_rpc(const a9clut_rpc_req_hdr *req, a9clut_rpc_reply *rep) {
+    uint32_t v = g_a9clut_cp.record_version;
+    const uint8_t *current = g_a9clut_cp.record_bytes[v & 1u];
+    init_reply(rep, req, A9CLUT_ST_BAD_ARG);
+    if (!req->seq) return;
+    if (req->op == A9CLUT_OP_RECORD_GET) {
+        uint32_t off = req->arg0;
+        if (off >= A9CLUT_RECORD_BYTES || req->arg1 || req->arg2 || req->arg3 || req->reserved) return;
+        uint32_t n = A9CLUT_RECORD_BYTES - off;
+        if (n > 12) n = 12;
+        rep->bank = v;
+        uint8_t *data = (uint8_t *)rep + offsetof(a9clut_rpc_reply, style_marker);
+        rpc_zero(data, 12);
+        cache_copy(data, current + off, n);
+    } else {
+        uint32_t off = req->arg3 & 0xffffu, total = req->arg3 >> 16;
+        uint32_t pos = req->reserved, n = req->arg1;
+        if (off >= A9CLUT_RECORD_BYTES || !total || total > A9CLUT_RECORD_BYTES - off ||
+            pos >= total || !n || n > A9CLUT_RPC_CHUNK_MAX || n > total - pos) return;
+        if (req->arg0 != v) { rep->status = A9CLUT_ST_STALE; return; }
+        if (v == UINT32_MAX) { rep->status = A9CLUT_ST_STATE; return; }
+        uint8_t *stage = g_a9clut_cp.record_bytes[(v + 1u) & 1u];
+        if (!pos) {
+            /* A new first frame discards any interrupted transaction. */
+            g_a9clut_cp.record_slice = req->arg3;
+            g_a9clut_cp.record_crc = req->arg2;
+            cache_copy(stage, current, A9CLUT_RECORD_BYTES);
+        } else if (pos != g_a9clut_cp.record_received || req->arg3 != g_a9clut_cp.record_slice ||
+                   req->arg2 != g_a9clut_cp.record_crc) {
+            rep->status = A9CLUT_ST_STATE;
+            return;
+        }
+        cache_copy(stage + off + pos, req + 1, n);
+        g_a9clut_cp.record_received = pos + n;
+        if (pos + n == total) {
+            g_a9clut_cp.record_received = 0;
+            if (~cache_crc_update(~0u, stage + off, total) != req->arg2) {
+                rep->status = A9CLUT_ST_CRC;
+                return;
+            }
+            if (!cache_equal(current + off, stage + off, total)) g_a9clut_cp.record_version = ++v;
+        }
+        rep->bank = v;
+        rep->style_marker = req->arg2;
+        rep->gen_lo = pos + n;
+        rep->gen_hi = req->arg3;
+    }
+    rep->status = A9CLUT_ST_OK;
+}
+
+#endif
+
 static int valid_request_size(const a9clut_rpc_req_hdr *req, uint32_t size) {
     switch (req->op) {
+#ifdef A9CLUT_PILOT_RECORD
+    case A9CLUT_OP_RECORD_PUT:
+#endif
     case A9CLUT_OP_WRITE:
         return req->arg1 <= A9CLUT_RPC_CHUNK_MAX && size == sizeof(*req) + req->arg1;
     case A9CLUT_OP_COMMIT:         return size == sizeof(a9clut_rpc_commit_req);
@@ -184,6 +242,12 @@ int32_t a9clut_cp_rpc_dispatch(const void *msg, uint32_t msg_src) {
     }
 
     switch (req->op) {
+#ifdef A9CLUT_PILOT_RECORD
+    case A9CLUT_OP_RECORD_GET:
+    case A9CLUT_OP_RECORD_PUT:
+        record_rpc(req, &rep);
+        break;
+#endif
     case A9CLUT_OP_BUILD_ID: {
         init_reply(&rep, req, A9CLUT_ST_OK);
         uint8_t *bytes = (uint8_t *)&rep + offsetof(a9clut_rpc_reply, bank);

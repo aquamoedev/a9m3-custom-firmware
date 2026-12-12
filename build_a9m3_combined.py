@@ -6,7 +6,7 @@ combining:
                0xC7/0xC6 UI + 0x020F0001 touch + 8+1 strength editor, Color/Tone
                Row 7 0x5A3..0x5A6, CP 63-bank engine + 178-row Gamma table)
 
-  3. PilotApi - standalone shared library, with no AP or CP hooks added.
+  3. PilotApi - paired shared library with a private volatile CP data record.
 
 Use --commit with the full clean HEAD to publish under its seven-digit prefix.
 Experimental lens-unlock and open-gate patches are excluded.
@@ -306,6 +306,7 @@ def compile_a9clut_ap(chain_ld: Path | None = None, *, library_only: bool = Fals
         "-Wall", "-Wextra", "-Werror",
         f"-I{CLUT_DIR / 'common'}",
         f"-I{CLUT_DIR / 'ap'}",
+        *([] if library_only or native_scalars else ["-DA9CLUT_PILOT_RECORD=1"]),
         *(["-DA9CLUT_LIBRARY_ONLY=1", "-Wl,--no-undefined"] if library_only else []),
         *(["-DA9CLUT_NATIVE_SCALARS=1", "-Wl,--no-undefined"] if native_scalars else []),
         *ld_args,
@@ -386,7 +387,7 @@ def compile_a9clut_cp() -> tuple[Path, dict[str, int]]:
             "-ffunction-sections", "-fdata-sections",
             "-Wall", "-Wextra", "-Werror",
             f"-I{CLUT_DIR / 'common'}",
-            f"-I{CLUT_DIR / 'cp'}",
+            f"-I{CLUT_DIR / 'cp'}", "-DA9CLUT_PILOT_RECORD=1",
             "-c", str(src), "-o", str(obj),
         ], f"compile {src.name}")
         objs.append(obj)
@@ -1176,13 +1177,13 @@ def patch_all_uxc(out_app_dir: Path, *, expected_hashes: dict[str, str] | None =
     return count
 
 
-def build_pilot_library(out_dir: Path) -> dict:
+def build_pilot_library(out_dir: Path, paired_ap: Path) -> tuple[dict, dict]:
     # Keep probes and the standalone CP object out of the component tree.
     pilot.BUILD.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=pilot.BUILD) as tmp, redirect_stdout(sys.stderr):
-        dist = pilot.build(Path(tmp))
+        dist = pilot.build(Path(tmp), paired_ap=paired_ap)
         shutil.copyfile(Path(tmp) / pilot.LIB, out_dir / PILOT_FILE)
-    return {"file": PILOT_FILE, **dist["files"][pilot.LIB]}
+    return {"file": PILOT_FILE, **dist["files"][pilot.LIB]}, dist['cp_record']
 
 
 def verify_component_files(out_dir: Path, manifest: dict) -> None:
@@ -1272,6 +1273,9 @@ def build_all(out_dir: Path | None = None, *, source_commit: str | None = None) 
         (symbols / elf.name).write_bytes(linked)
         replay_sha[elf.name] = hashlib.sha256(linked).hexdigest()
 
+    pilot_lib, cp_record = build_pilot_library(out_dir, clut_ap_elf)
+    if cp_record['cp_build_id'] != cpapp_info['build_id']:
+        raise ValueError('Pilot record build ID mismatch')
     manifest = {
         "target": "ILCE-9M3 4.00",
         "source_commit": source_commit,
@@ -1283,7 +1287,8 @@ def build_all(out_dir: Path | None = None, *, source_commit: str | None = None) 
         "viewfinder_lut_verified": False,
         "uxc_sha256": resources,
         "appFw": appfw_info,
-        "pilot_lib": build_pilot_library(out_dir),
+        "pilot_lib": pilot_lib,
+        "cp_record": cp_record,
         "cpapp": cpapp_info,
         "uxc_banks_patched": uxc_count,
         "uxc_string_count": len(UXC_STRINGS_ALL),
