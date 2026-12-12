@@ -64,7 +64,11 @@ SECTIONS {
         self.assertEqual(files[pack.LIB]['exports'], ['pilot_a9m3_close', 'pilot_a9m3_open'])
         self.assertEqual(files[pack.LIB]['type'], 'ET_DYN')
         self.assertFalse(files[pack.LIB]['textrel'])
-        self.assertTrue(all(i.endswith('@GLIBC_2.17') for i in files[pack.LIB]['imports']))
+        with (self.out / pack.LIB).open('rb') as stream:
+            symbols = ELFFile(stream).get_section_by_name('.dynsym')
+            undefined = sorted(s.name for s in symbols.iter_symbols() if s.name and s['st_shndx'] == 'SHN_UNDEF')
+        self.assertTrue(undefined)
+        self.assertEqual(files[pack.LIB]['imports'], sorted(f'{s}@GLIBC_2.17' for s in undefined))
         self.assertEqual(files[pack.LIB]['needed'], ['libc.so.6', 'libpthread.so.0'])
         self.assertEqual(files['pilot-fixture.so']['loads'], 4)
         self.assertEqual(files[pack.CP]['machine'], 'EM_ARM')

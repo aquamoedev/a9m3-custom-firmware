@@ -82,7 +82,7 @@ def inspect(path, stock=STOCK):
         if s['st_shndx'] != 'SHN_UNDEF':
             exports.add(s.name)
             continue
-        if s.name == '__gmon_start__' and s['st_info']['bind'] == 'STB_WEAK':
+        if name != LIB and s.name == '__gmon_start__' and s['st_info']['bind'] == 'STB_WEAK':
             result['optional_weak'] = [s.name]
             continue
         provider, version = versions.get(ver.get_symbol(i)['ndx'] if ver else None, (None, None))
@@ -113,9 +113,12 @@ def build(out=BUILD / 'pilot-dist', stock=STOCK):
         ap = [NATIVE / 'a9m3' / f'{x}.c' for x in ('ap', 'cp', 'dma')]
         probe = NATIVE / 'probes'
         (stage / 'public.map').write_text('{ global: pilot_a9m3_open; pilot_a9m3_close; local: *; };')
+        # Zig's glibc startup code calls a weak, unversioned profiling hook.
+        # Resolve it locally for the non-profiled library, retaining normal CRT startup.
+        (stage / 'no_profile.c').write_text('void __gmon_start__(void) {}\n')
         targets = {
             LIB: [*gnu, '-shared', '-fPIC', '-fvisibility=hidden', '-pthread',
-                  '-Wl,--version-script=public.map', *ap],
+                  '-Wl,--version-script=public.map', 'no_profile.c', *ap],
             'pilot-fixture.so': [*gnu, '-shared', '-fPIC', '-nostdlib', probe / 'pilot_fixture.c'],
             'pilot-dlopen': [*gnu, probe / 'pilot_dlopen.c', '-ldl'],
             'pilot-ro': [*static, '-pthread', '-DPILOT_A9M3_TEST', *ap, probe / 'a9m3_pilot_ro.c'],

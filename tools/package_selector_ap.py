@@ -6,7 +6,8 @@ import shutil
 import subprocess
 from tempfile import TemporaryDirectory
 
-from package_ap_library import ROOT, BASE, BASE_SHA, menu_resources, pack_ap_files, sha
+from package_ap_library import (ROOT, BASE, BASE_SHA, menu_resources, pack_ap_files,
+                                pilot_component, pilot_metadata, sha)
 
 FACTORY = ROOT.parent/'unpacked/a9m3_fw/firmware.tar_unpacked/0700_part_image/dev/nflasha15'
 FACTORY_SHA = '7191e0bec684c6f68568329af158a0135bfc2f6cfdc4cfae2b64ed8b89652282'
@@ -23,7 +24,9 @@ def package(commit, with_cp_staging=False, reuse_cp=None):
                     'c42461a':'c9fe43b5a8e065e826fd53741def4cfddea35a67581c89f42a4fcb1e3a3613ba',
                     'a0eb855':'ae7c2c86a580764d4990bf0a6e651669d372518917e9ae3066e791b0f15897cf'}[baseline]
     paired = json.loads((parent/baseline/'images.json').read_text())
-    manifest = json.loads((src/'build-manifest.json').read_text())
+    manifest_bytes = (src/'build-manifest.json').read_bytes()
+    manifest = json.loads(manifest_bytes)
+    pilot = pilot_component(src, manifest)
     dst = parent/commit[:7]
     cp = manifest['cpapp']
     unchanged=cp['build_id']==paired['cp_build_id'] and cp['sha256_out']==paired['cpapp_sha256']
@@ -51,7 +54,8 @@ def package(commit, with_cp_staging=False, reuse_cp=None):
         release.mkdir()
         # Modify the factory filesystem. Keep the known full-partition suffix
         # outside that filesystem byte-for-byte, including its nonzero data.
-        img,_=pack_ap_files(FACTORY,work,src/'lib/appFw.so',banks,manifest['appFw']['sha256_out'],FACTORY_SO)
+        img,_=pack_ap_files(FACTORY,work,src/'lib/appFw.so',banks,manifest['appFw']['sha256_out'],
+                            FACTORY_SO,pilot=pilot)
         with BASE.open('rb') as suffix_source, img.open('ab') as out:
             suffix_source.seek(FACTORY.stat().st_size)
             shutil.copyfileobj(suffix_source,out)
@@ -68,7 +72,9 @@ def package(commit, with_cp_staging=False, reuse_cp=None):
                   suffix_offset=FACTORY.stat().st_size,cp_build_id=cp['build_id'],
                   cpapp_sha256=cp['sha256_out'],cp_identical_to=baseline if unchanged else None,camera_tested=False,
                   cp_installation_verified=False,main_jpeg_lut_verified=False,
-                  full_evf_lut_verified=False,lens_unlock=False)
+                  full_evf_lut_verified=False,lens_unlock=False,
+                  appfw_sha256=manifest['appFw']['sha256_out'],verified_uxc=len(banks),
+                  **pilot_metadata(pilot))
         if with_cp_staging:
             name='nflasha8_cp_staging.bin'
             prior=parent/baseline/name
@@ -96,7 +102,7 @@ def package(commit, with_cp_staging=False, reuse_cp=None):
         meta['packager_sha256']=sha(Path(__file__))
         (release/'images.json').write_text(json.dumps(meta,indent=2)+'\n')
         (release/'SHA256SUMS.txt').write_text(''.join(f"{r['sha256']}  {r['file']}\n" for r in meta['images']))
-        shutil.copyfile(src/'build-manifest.json',release/'component-manifest.json')
+        (release/'component-manifest.json').write_bytes(manifest_bytes)
         release.rename(dst)
         print(json.dumps(meta))
 
