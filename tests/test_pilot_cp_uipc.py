@@ -13,6 +13,7 @@ import test_a9clut_cp_unicorn as cp  # noqa: E402
 
 STATUS_VA = 0x00111FC0
 UIPC_MAGIC = 0x50544348
+UIPC_TYPE = 5
 UIPC_CMD = 0x7E
 UIPC_VER = 4
 SRC_AP = 0x80020002
@@ -78,9 +79,9 @@ def build_cp_elf_with_pilot_record(tmpdir: Path) -> Path:
 
 
 def make_v4_frame(seq: int, entries: list[tuple[int, bytes]],
-                  *, cmd: int = UIPC_CMD, ver: int = UIPC_VER,
-                  flags: int = 0) -> bytes:
-    buf = bytearray(struct.pack("<BBHI", cmd, ver, flags, seq))
+                  *, msg_type: int = UIPC_TYPE, cmd: int = UIPC_CMD,
+                  ver: int = UIPC_VER, flags: int = 0) -> bytes:
+    buf = bytearray(struct.pack("<BBBBI", msg_type, cmd, ver, flags, seq))
     for dst, data in entries:
         buf += struct.pack("<IH", dst, len(data))
         buf += data
@@ -88,7 +89,7 @@ def make_v4_frame(seq: int, entries: list[tuple[int, bytes]],
 
 
 def make_probe_frame(seq: int, target: int = 0x00700000) -> bytes:
-    return struct.pack("<BBHIIHHI", UIPC_CMD, UIPC_VER, 0, seq, target, 0, 0, seq)
+    return struct.pack("<BBBBIIHHI", UIPC_TYPE, UIPC_CMD, UIPC_VER, 0, seq, target, 0, 0, seq)
 
 
 class PilotCpUipcV4Test(unittest.TestCase):
@@ -219,12 +220,12 @@ class PilotCpUipcV4Test(unittest.TestCase):
         self.assertEqual(self._read_status(h), (UIPC_MAGIC, 22, RES_BAD_LENGTH, 0x00700000))
 
         # Truncated entry payload
-        bad_len = struct.pack("<BBHIIH", UIPC_CMD, UIPC_VER, 0, 23, 0x00700000, 16) + b"\x01\x02"
+        bad_len = struct.pack("<BBBBIIH", UIPC_TYPE, UIPC_CMD, UIPC_VER, 0, 23, 0x00700000, 16) + b"\x01\x02"
         h.receive_ipc(bad_len, source=SRC_AP)
         self.assertEqual(self._read_status(h), (UIPC_MAGIC, 23, RES_BAD_LENGTH, 0x00700000))
 
         # Short frame (< 8 bytes)
-        h.receive_ipc(bytes([UIPC_CMD, UIPC_VER, 0, 0]), source=SRC_AP)
+        h.receive_ipc(bytes([UIPC_TYPE, UIPC_CMD, UIPC_VER, 0]), source=SRC_AP)
         self.assertEqual(self._read_status(h), (UIPC_MAGIC, 0, RES_BAD_LENGTH, 0))
 
     def test_coexistence_with_a9clut_and_stock_ipc(self):

@@ -4,6 +4,7 @@
 #include "pilot_mod_util.h"
 #include <dlfcn.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 /* Sony A9M3 (4.00) AP -> CP UIPC v4 transport over MQ 0x90030001.
@@ -53,20 +54,30 @@ static PilotStatus map_cp_result(uint32_t res)
     return PILOT_STATUS_IO;
 }
 
+static uint64_t monotonic_us(void)
+{
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0u;
+    return (uint64_t)ts.tv_sec * 1000000ULL + (uint64_t)ts.tv_nsec / 1000ULL;
+}
+
 static PilotStatus wait_status_ack(uint32_t seq, uint32_t *cp_res_out)
 {
     uint8_t st[PILOT_A9M3_CP_STATUS_BYTES];
-    uint32_t waited = 0u;
-    while (waited < UIPC_WAIT_US) {
-        uint32_t step = waited < UIPC_FAST_BUDGET_US ? UIPC_FAST_STEP_US : UIPC_SLOW_STEP_US;
+    uint64_t t0 = monotonic_us();
+    uint32_t iters = 0u;
+    for (;;) {
+        uint64_t elapsed = monotonic_us() - t0;
+        uint32_t step = elapsed < UIPC_FAST_BUDGET_US ? UIPC_FAST_STEP_US : UIPC_SLOW_STEP_US;
         usleep(step);
-        waited += step;
         if (a9m3_dma_read_status(st, sizeof st) == PILOT_STATUS_OK &&
             pm_rd_u32(st, 0) == PILOT_A9M3_CP_UIPC_MAGIC &&
             pm_rd_u32(st, 4) == seq) {
             if (cp_res_out) *cp_res_out = pm_rd_u32(st, 8);
             return PILOT_STATUS_OK;
         }
+        ++iters;
+        if (monotonic_us() - t0 >= UIPC_WAIT_US || iters >= 1000u) break;
     }
     return PILOT_STATUS_IO;
 }
@@ -101,9 +112,9 @@ PilotStatus a9m3_uipc_send_v4(uint32_t addr, const uint8_t *data, uint32_t size,
     if (fn_set_src) fn_set_src(msg, PILOT_A9M3_CP_UIPC_SRC);
 
     uint8_t *b = (uint8_t *)msg;
-    b[0] = PILOT_A9M3_CP_UIPC_CMD;
-    b[1] = PILOT_A9M3_CP_UIPC_VER_V4;
-    b[2] = 0u;
+    b[0] = PILOT_A9M3_CP_UIPC_TYPE;
+    b[1] = PILOT_A9M3_CP_UIPC_CMD;
+    b[2] = PILOT_A9M3_CP_UIPC_VER_V4;
     b[3] = 0u;
     pm_wr_u32(b, 4, seq);
     pm_wr_u32(b, 8, addr);

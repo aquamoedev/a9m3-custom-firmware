@@ -48,6 +48,7 @@ static inline int a9m3_write_class(uint64_t a, size_t n)
 #define PILOT_A9M3_CP_STATUS_BYTES 16u
 #define PILOT_A9M3_CP_UIPC_ROUTE   0x90030001u
 #define PILOT_A9M3_CP_UIPC_SRC     0x80020002u
+#define PILOT_A9M3_CP_UIPC_TYPE    5u          /* ReceiverTaskFunc 0x504E26 routes msg[0]==5 to 0x38E2AC */
 #define PILOT_A9M3_CP_UIPC_CMD     0x7Eu
 #define PILOT_A9M3_CP_UIPC_VER_V4  4u
 #define PILOT_A9M3_CP_UIPC_MAGIC   0x50544348u /* 'PTCH' */

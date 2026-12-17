@@ -166,9 +166,10 @@ static uint32_t run_entries(const uint8_t *p, uint32_t len, int do_apply, uint32
 
 int32_t a9m3_cp_uipc_v4_handle(const uint8_t *msg, int32_t msg_size)
 {
-    if (!msg || msg_size <= 0 || msg[0] != PILOT_A9M3_CP_UIPC_CMD)
+    if (!msg || msg_size < 2 ||
+        msg[0] != PILOT_A9M3_CP_UIPC_TYPE || msg[1] != PILOT_A9M3_CP_UIPC_CMD)
         return 0;
-    /* Coexist cleanly if another private header ever shared byte 0 with 0x41F0 */
+    /* Never intercept a9clut private RPC frames (api_id 0x41F0 at bytes 2..3) */
     if (msg_size >= 4 && msg[2] == 0xF0u && msg[3] == 0x41u)
         return 0;
 
@@ -182,7 +183,7 @@ int32_t a9m3_cp_uipc_v4_handle(const uint8_t *msg, int32_t msg_size)
         write_status(seq, PILOT_CP_PATCH_BAD_LENGTH, target);
         return 1;
     }
-    if (msg[1] != PILOT_A9M3_CP_UIPC_VER_V4 || msg[2] != 0u || msg[3] != 0u) {
+    if (msg[2] != PILOT_A9M3_CP_UIPC_VER_V4 || msg[3] != 0u) {
         write_status(seq, PILOT_CP_PATCH_BAD_HEADER, target);
         return 1;
     }

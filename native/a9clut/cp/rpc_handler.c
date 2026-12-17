@@ -224,9 +224,9 @@ static int valid_request_size(const a9clut_rpc_req_hdr *req, uint32_t size) {
 /* Returns 1 if consumed, 0 to leave the message to the stock dispatcher. */
 int32_t a9clut_cp_rpc_dispatch(const void *msg, uint32_t msg_src) {
     if (!msg) return 0;
-    /* Fast check for Pilot UIPC v4 memory patch frames (0x7E) on MQ 0x90030001 */
+    /* Fast check for Pilot UIPC v4 memory patch frames (msg[0]=5, msg[1]=0x7E) on MQ 0x90030001 */
     if ((msg_src == A9CLUT_IPC_AP_SRC_ID || msg_src == A9CLUT_IPC_MQ_ID) &&
-        ((const uint8_t *)msg)[0] == 0x7Eu) {
+        ((const uint8_t *)msg)[0] == 5u && ((const uint8_t *)msg)[1] == 0x7Eu) {
         int32_t msg_size = a9clut_cp_msg_size(msg);
         if (a9m3_cp_uipc_v4_handle((const uint8_t *)msg, msg_size))
             return 1;
