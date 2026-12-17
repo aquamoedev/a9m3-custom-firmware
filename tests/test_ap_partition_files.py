@@ -4,6 +4,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'tools'))
 import package_ap_library as pack
 
@@ -14,6 +15,32 @@ def stat(img, member):
                             capture_output=True, text=True, check=True).stdout
     return tuple(re.search(pattern, result).group(1) for pattern in
                  (r'Inode: (\d+)', r'Mode: +(\d+)', r'User: +(\d+)', r'Group: +(\d+)', r'Links: (\d+)'))
+
+
+class PilotComponentTests(unittest.TestCase):
+    def test_optional_component_is_paired_and_hashed(self):
+        with tempfile.TemporaryDirectory() as d:
+            folder = Path(d)
+            self.assertIsNone(pack.pilot_component(folder, {}))
+            self.assertEqual(pack.pilot_metadata(None), {})
+            src = folder / 'lib/libpilot_a9m3.so'
+            src.parent.mkdir()
+            src.write_bytes(b'pilot')
+            info = dict(file='lib/libpilot_a9m3.so', bytes=5, sha256=pack.sha(src))
+            manifest = dict(pilot_lib=info)
+            meta = pack.pilot_metadata(pack.pilot_component(folder, manifest))
+            self.assertEqual(meta['pilot_lib_path'], '/usr/lib/libpilot_a9m3.so')
+            self.assertEqual(meta['pilot_lib_sha256'], pack.sha(src))
+            for invalid in ({}, {'pilot_lib': None}, {'pilot_lib': dict(info, bytes=4)},
+                            {'pilot_lib': dict(info, file='lib/appFw.so')}):
+                with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                    pack.pilot_component(folder, invalid)
+            src.write_bytes(b'other')
+            with self.assertRaises(ValueError):
+                pack.pilot_component(folder, manifest)
+            src.unlink()
+            with self.assertRaises(ValueError):
+                pack.pilot_component(folder, manifest)
 
 
 def main():
@@ -38,7 +65,23 @@ def main():
             assert changed=={'/lib/appFw.so','/share/app/grow.uxc','/share/app/shrink.uxc'}
             assert metadata=={name:stat(img,name) for name in members}
             assert img.stat().st_size==base.stat().st_size and pack.sha(base)==before
-        print('PASS: ext2 growth, shrink and unchanged contents; readback, inode identity and baseline hash')
+        pilot = top/'libpilot_a9m3.so'
+        pilot.write_bytes(b'P'*17353)
+        info = dict(file=pack.PILOT_FILE, bytes=pilot.stat().st_size, sha256=pack.sha(pilot))
+        with tempfile.TemporaryDirectory(dir=top, prefix='pack with spaces ') as work:
+            img, changed = pack.pack_ap_files(base, Path(work), app, replacements,
+                                              pack.sha(app), pack.sha(so), pilot=info)
+            assert pack.PILOT_PATH in changed
+            assert stat(img, pack.PILOT_PATH)[1:] == ('0755', '0', '0', '1')
+            assert metadata == {name:stat(img,name) for name in members}
+            assert img.stat().st_size == base.stat().st_size and pack.sha(base) == before
+            installed = pack.sha(img)
+            with tempfile.TemporaryDirectory(dir=top) as retry:
+                with unittest.TestCase().assertRaisesRegex(ValueError, 'expected absent'):
+                    pack.pack_ap_files(img, Path(retry), app, replacements,
+                                       pack.sha(app), pack.sha(app), pilot=info)
+            assert pack.sha(img) == installed
+        print('PASS: ext2 growth, shrink, inode preservation, Pilot install, readback and collision guard')
 
 
 if __name__=='__main__': main()

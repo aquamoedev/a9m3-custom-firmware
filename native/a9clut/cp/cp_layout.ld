@@ -2,9 +2,10 @@
  * Zero overlap with a9csnd CP hooks (0x00D006A4..0x00D02724).
  */
 MEMORY {
-    SLACK   (rx)  : ORIGIN = 0x00108F20, LENGTH = 0x000000E0 /* 224 B boot-stub RX slack (0x108000..0x108FFF) */
-    CLUT_RW (rwx) : ORIGIN = 0x0010A000, LENGTH = 0x00008000 /* 32 KiB RW mapped at boot, retained by SOLID */
-    CLUT_RX (rx)  : ORIGIN = 0x00112000, LENGTH = 0x00016000 /* 88 KiB RX mapped at boot, retained by SOLID */
+    SLACK    (rx)  : ORIGIN = 0x00108F20, LENGTH = 0x000000E0 /* 224 B boot-stub RX slack (0x108000..0x108FFF) */
+    CLUT_RW  (rwx) : ORIGIN = 0x0010A000, LENGTH = 0x00007FC0 /* 32 KiB - 64 B RW mapped at boot, retained by SOLID */
+    PILOT_ST (rw)  : ORIGIN = 0x00111FC0, LENGTH = 0x00000040 /* 64 B pinned CP UIPC v4 status cache line */
+    CLUT_RX  (rx)  : ORIGIN = 0x00112000, LENGTH = 0x00016000 /* 88 KiB RX mapped at boot, retained by SOLID */
 }
 
 /* Keep the ordinary-EVF data interface in the research component. Callers
@@ -34,6 +35,10 @@ SECTIONS {
         *(COMMON)
         __a9clut_bss_end = .;
     } > CLUT_RW
+
+    .pilot_status (NOLOAD) : {
+        KEEP(*(.pilot_status*))
+    } > PILOT_ST
 
     /DISCARD/ : {
         *(.ARM.exidx*)

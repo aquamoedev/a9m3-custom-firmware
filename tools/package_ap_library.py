@@ -75,7 +75,59 @@ def menu_resources(folder):
     return [('/share/app/'+p.name, p) for p in banks]
 
 
-def pack_ap_files(base, work, so, banks, expected_ap_sha, expected_old_ap):
+PILOT_FILE = 'lib/libpilot_a9m3.so'
+PILOT_PATH = '/' + PILOT_FILE
+
+
+def pilot_component(folder, manifest):
+    """Legacy builds omit both the file and its manifest entry."""
+    src = folder / PILOT_FILE
+    if 'pilot_lib' not in manifest and not src.exists() and not src.is_symlink():
+        return None
+    info = manifest.get('pilot_lib')
+    if (not isinstance(info, dict) or info.get('file') != PILOT_FILE or
+            src.is_symlink() or not src.is_file() or not src.stat().st_size or
+            src.stat().st_size != info.get('bytes') or sha(src) != info.get('sha256')):
+        raise ValueError('Pilot component and manifest disagree')
+    return info
+
+
+def install_pilot(img, work, src, info):
+    # debugfs may return zero on command errors. Require explicit evidence of
+    # absence and inode allocation before changing any inode fields.
+    def debugfs(command, *, write=False):
+        result = subprocess.run(['/usr/sbin/debugfs', *(['-w'] if write else []),
+                                 '-R', command, str(img.resolve())], cwd=work,
+                                env=dict(os.environ, LC_ALL='C'), check=True,
+                                capture_output=True, text=True)
+        errors = re.sub(r'^debugfs [0-9].*\n', '', result.stderr).strip()
+        return result.stdout.strip(), errors
+
+    stat, error = debugfs(f'stat {PILOT_PATH}')
+    if stat or error != f'{PILOT_PATH}: File not found by ext2_lookup':
+        raise ValueError(f'expected absent {PILOT_PATH}: {stat or error}')
+    # Use a fixed local name, independent of host path quoting and whitespace.
+    staged = work / 'pilot.so'
+    with src.open('rb') as source, staged.open('xb') as dest:
+        shutil.copyfileobj(source, dest)
+    if staged.stat().st_size != info['bytes'] or sha(staged) != info['sha256']:
+        raise ValueError('Pilot changed before installation')
+    allocated, error = debugfs(f'write pilot.so {PILOT_PATH}', write=True)
+    if error or not re.fullmatch(r'Allocated inode: [1-9]\d*', allocated):
+        raise ValueError(f'Pilot allocation failed: {error or allocated}')
+    for field, value in [('mode', '0100755'), ('uid', '0'), ('gid', '0')]:
+        _, error = debugfs(f'set_inode_field {PILOT_PATH} {field} {value}', write=True)
+        if error:
+            raise ValueError(f'Pilot {field}: {error}')
+    stat, error = debugfs(f'stat {PILOT_PATH}')
+    inode = allocated.split()[-1]
+    if (error or not re.search(rf'^Inode:\s+{inode}\s+Type:\s+regular\s+Mode:\s+0755\b', stat)
+            or not re.search(r'User:\s+0\s+Group:\s+0\b', stat)
+            or not re.search(rf"\bSize:\s+{info['bytes']}\b", stat)):
+        raise ValueError(f'Pilot inode mismatch: {error or stat}')
+
+
+def pack_ap_files(base, work, so, banks, expected_ap_sha, expected_old_ap, *, pilot=None):
     """Build and read back an AP filesystem inside an existing temporary directory."""
     img=work/'partition.img'; extracted=work/'extracted'
     if img.exists(): raise FileExistsError(img)
@@ -92,12 +144,26 @@ def pack_ap_files(base, work, so, banks, expected_ap_sha, expected_old_ap):
     if expected['/lib/appFw.so'] != expected_ap_sha: raise ValueError('new AP contents mismatch')
     changed=[(path,src) for path,src in targets
              if (original if path == '/lib/appFw.so' else read_file(path)) != expected[path]]
+    if pilot is not None:
+        install_pilot(img, work, so.with_name(Path(PILOT_FILE).name), pilot)
+        expected[PILOT_PATH] = pilot['sha256']
     overwrite_existing(img,changed)
     subprocess.run(['/usr/sbin/e2fsck','-fn',str(img)],check=True)
     for path, value in expected.items():
         if read_file(path)!=value: raise ValueError(f'packed file mismatch: {path}')
     if img.stat().st_size != base.stat().st_size: raise ValueError('partition length')
-    return img, {path for path,_ in changed}
+    updated = {path for path,_ in changed}
+    if pilot is not None:
+        updated.add(PILOT_PATH)
+    return img, updated
+
+
+def pilot_metadata(pilot):
+    if pilot is None:
+        return {}
+    return dict(pilot_lib_path='/usr' + PILOT_PATH, pilot_lib_sha256=pilot['sha256'],
+                pilot_lib_bytes=pilot['bytes'], pilot_lib_mode='0100755',
+                pilot_lib_uid=0, pilot_lib_gid=0)
 
 
 def package(out):
@@ -117,9 +183,10 @@ def package(out):
     banks=menu_resources(out/'share/app')
     if {src.name:sha(src) for _,src in banks} != manifest['uxc_sha256']:
         raise ValueError('resource contents do not match this build')
+    pilot = pilot_component(out, manifest)
     with tempfile.TemporaryDirectory(dir=out,prefix='pack-') as d:
-        img,changed=pack_ap_files(BASE,Path(d),so,banks,manifest['appFw']['sha256_out'],BASE_SO)
-        payload={'target':manifest['target'],'profile':manifest['profile'],'partition':'nflasha15',
+        img,changed=pack_ap_files(BASE,Path(d),so,banks,manifest['appFw']['sha256_out'],BASE_SO,pilot=pilot)
+        payload={**pilot_metadata(pilot),'target':manifest['target'],'profile':manifest['profile'],'partition':'nflasha15',
                  'bytes':img.stat().st_size,'sha256':sha(img),'base_sha256':BASE_SHA,
                  'appfw_sha256':manifest['appFw']['sha256_out'],'verified_uxc':len(banks),
                  'updated_uxc':sum(path in changed for path,_ in banks),'e2fsck_exit':0,

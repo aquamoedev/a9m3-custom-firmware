@@ -1,16 +1,20 @@
 #!/usr/bin/env python3
 """Build unified combined Sony A9M3 (ILCE-9M3, Firmware 4.00) firmware artifacts
-combining BOTH:
+combining:
   1. a9csnd  - Custom Shutter Sounds (4 slots, Screen[7] rows 10..11, 0x59E..0x5A2)
   2. a9clut  - Experimental photo look components (16 slots, camera-look v2 JSON,
                0xC7/0xC6 UI + 0x020F0001 touch + 8+1 strength editor, Color/Tone
                Row 7 0x5A3..0x5A6, CP 63-bank engine + 178-row Gamma table)
 
-Unverified experimental lens-unlock patches (exp/lens-unlock) are strictly excluded.
+  3. PilotApi - paired shared library with a private volatile CP data record.
+
+Use --commit with the full clean HEAD to publish under its seven-digit prefix.
+Experimental lens-unlock and open-gate patches are excluded.
 
 Creates a fresh directory under output/research/photo-look-components/.
 These files are offline research components, not a flashable camera image:
     lib/appFw.so
+    lib/libpilot_a9m3.so
     share/app/string_*_{horizontal,vertical}.uxc
     cp/cpapp-b.bin
     replay-symbols/{a9clut_ap,a9clut_cp}.elf
@@ -18,15 +22,22 @@ These files are offline research components, not a flashable camera image:
 """
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
-import tempfile
+import shutil
 import struct
 import subprocess
 import sys
+import tempfile
+from contextlib import redirect_stdout
 from pathlib import Path
 
 from elftools.elf.elffile import ELFFile
+
+import build_a9m3_pilot as pilot
+
+PILOT_FILE = f"lib/{pilot.LIB}"
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
@@ -295,6 +306,7 @@ def compile_a9clut_ap(chain_ld: Path | None = None, *, library_only: bool = Fals
         "-Wall", "-Wextra", "-Werror",
         f"-I{CLUT_DIR / 'common'}",
         f"-I{CLUT_DIR / 'ap'}",
+        *([] if library_only or native_scalars else ["-DA9CLUT_PILOT_RECORD=1"]),
         *(["-DA9CLUT_LIBRARY_ONLY=1", "-Wl,--no-undefined"] if library_only else []),
         *(["-DA9CLUT_NATIVE_SCALARS=1", "-Wl,--no-undefined"] if native_scalars else []),
         *ld_args,
@@ -363,6 +375,7 @@ def compile_a9clut_cp() -> tuple[Path, dict[str, int]]:
         CLUT_DIR / "cp" / "evf_grid.c",
         CLUT_DIR / "cp" / "evf_direct.c",
         CLUT_DIR / "cp" / "rpc_handler.c",
+        CLUT_DIR / "cp" / "pilot_uipc_v4.c",
         CLUT_DIR / "cp" / "st_reference.c",
     ]
     for src in c_srcs:
@@ -376,6 +389,9 @@ def compile_a9clut_cp() -> tuple[Path, dict[str, int]]:
             "-Wall", "-Wextra", "-Werror",
             f"-I{CLUT_DIR / 'common'}",
             f"-I{CLUT_DIR / 'cp'}",
+            f"-I{HERE / 'sdk'}",
+            f"-I{HERE / 'native' / 'pilot'}",
+            "-DA9CLUT_PILOT_RECORD=1",
             "-c", str(src), "-o", str(obj),
         ], f"compile {src.name}")
         objs.append(obj)
@@ -1165,7 +1181,21 @@ def patch_all_uxc(out_app_dir: Path, *, expected_hashes: dict[str, str] | None =
     return count
 
 
+def build_pilot_library(out_dir: Path, paired_ap: Path) -> tuple[dict, dict]:
+    # Keep probes and the standalone CP object out of the component tree.
+    pilot.BUILD.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=pilot.BUILD) as tmp, redirect_stdout(sys.stderr):
+        dist = pilot.build(Path(tmp), paired_ap=paired_ap)
+        shutil.copyfile(Path(tmp) / pilot.LIB, out_dir / PILOT_FILE)
+    return {"file": PILOT_FILE, **dist["files"][pilot.LIB]}, dist['cp_record']
+
+
 def verify_component_files(out_dir: Path, manifest: dict) -> None:
+    library = out_dir / PILOT_FILE
+    if "pilot_lib" in manifest or library.exists() or library.is_symlink():
+        if (library.is_symlink() or not library.is_file() or
+                manifest.get("pilot_lib") != {"file": PILOT_FILE, **pilot.inspect(library)}):
+            raise ValueError(f"Pilot library readback differs: {PILOT_FILE}")
     if "replay_elf_sha256" in manifest:
         names = ("a9clut_ap.elf","a9clut_cp.elf")
         if set(manifest["replay_elf_sha256"]) != set(names):
@@ -1247,6 +1277,9 @@ def build_all(out_dir: Path | None = None, *, source_commit: str | None = None) 
         (symbols / elf.name).write_bytes(linked)
         replay_sha[elf.name] = hashlib.sha256(linked).hexdigest()
 
+    pilot_lib, cp_record = build_pilot_library(out_dir, clut_ap_elf)
+    if cp_record['cp_build_id'] != cpapp_info['build_id']:
+        raise ValueError('Pilot record build ID mismatch')
     manifest = {
         "target": "ILCE-9M3 4.00",
         "source_commit": source_commit,
@@ -1258,6 +1291,8 @@ def build_all(out_dir: Path | None = None, *, source_commit: str | None = None) 
         "viewfinder_lut_verified": False,
         "uxc_sha256": resources,
         "appFw": appfw_info,
+        "pilot_lib": pilot_lib,
+        "cp_record": cp_record,
         "cpapp": cpapp_info,
         "uxc_banks_patched": uxc_count,
         "uxc_string_count": len(UXC_STRINGS_ALL),
@@ -1276,7 +1311,11 @@ def build_all(out_dir: Path | None = None, *, source_commit: str | None = None) 
 
 
 def main() -> int:
-    manifest = build_all()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--commit", help="full HEAD hash for a clean, commit-specific build")
+    commit = parser.parse_args().commit
+    out_dir = COMPONENT_BUILDS / commit[:7] if commit else None
+    manifest = build_all(out_dir, source_commit=commit)
     print(json.dumps(manifest, ensure_ascii=False, indent=2))
     return 0
 

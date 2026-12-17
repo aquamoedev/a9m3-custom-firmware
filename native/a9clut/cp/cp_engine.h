@@ -35,6 +35,12 @@ typedef struct {
     uint32_t active_serial; /* zero while changing, Off or legacy activation */
     uint32_t last_serial;   /* never reuse in this CP lifetime */
 
+#ifdef A9CLUT_PILOT_RECORD
+    /* Only the paired profile budgets space for both banks. Boot resets them. */
+    uint32_t record_version;
+    uint32_t record_received, record_slice, record_crc;
+    uint8_t record_bytes[2][A9CLUT_RECORD_BYTES];
+#endif
 } a9clut_cp_state;
 
 extern a9clut_cp_state g_a9clut_cp;
@@ -67,6 +73,8 @@ extern void  a9clut_cp_cc1_delta_helper(int16_t out8[8], void *ctx);
 
 /* Boot */
 void    a9clut_cp_boot_init(void);
+void    a9m3_cp_uipc_v4_boot_init(void);
+int32_t a9m3_cp_uipc_v4_handle(const uint8_t *msg, int32_t msg_size);
 #ifdef A9PHOTO_INLINE_RESEARCH
 void a9photo_dir_retire(void);
 #endif
