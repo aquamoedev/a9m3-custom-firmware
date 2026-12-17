@@ -37,7 +37,8 @@ enum {
     PILOT_FEATURE_APPFW_MEMORY = 1u << 2, PILOT_FEATURE_MODULE_DIR = 1u << 3,
     PILOT_FEATURE_MODULE_FILES = 1u << 4, PILOT_FEATURE_CP_MEMORY = 1u << 5,
     PILOT_FEATURE_CP_RECORD = 1u << 6, PILOT_FEATURE_CP_RECORD_ASYNC = 1u << 7,
-    PILOT_FEATURE_CP_RECORD_V2 = 1u << 8
+    PILOT_FEATURE_CP_RECORD_V2 = 1u << 8,
+    PILOT_FEATURE_CP_DATA_WRITE = 1u << 9, PILOT_FEATURE_CP_CODE_WRITE = 1u << 10
 };
 /* Logical key, never a bus address. With CP_RECORD_V2, use KEY + byte offset
  * within one volatile 4096-byte record. Older builds support only a 1024-byte

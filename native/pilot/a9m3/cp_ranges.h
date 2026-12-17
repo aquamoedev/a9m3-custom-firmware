@@ -41,4 +41,29 @@ static inline int a9m3_write_class(uint64_t a, size_t n)
     if (a >= windows[3].lo && a < windows[3].hi) return A9_DATA;
     return A9_NONE;
 }
+
+/* A9M3 CP UIPC v4 transport constants (MQ 0x90030001, status page pinned at
+ * the top 64-byte cache line of CLUT_RW, identity-mapped in DRAM & XIP). */
+#define PILOT_A9M3_CP_STATUS_VA    0x00111FC0u
+#define PILOT_A9M3_CP_STATUS_BYTES 16u
+#define PILOT_A9M3_CP_UIPC_ROUTE   0x90030001u
+#define PILOT_A9M3_CP_UIPC_SRC     0x80020002u
+#define PILOT_A9M3_CP_UIPC_CMD     0x7Eu
+#define PILOT_A9M3_CP_UIPC_VER_V4  4u
+#define PILOT_A9M3_CP_UIPC_MAGIC   0x50544348u /* 'PTCH' */
+#define PILOT_A9M3_CP_UIPC_INLINE  2048u
+#define PILOT_A9M3_CP_UIPC_HDR     8u
+#define PILOT_A9M3_CP_UIPC_ENT     6u
+#define PILOT_A9M3_CP_UIPC_PROBE   20u
+
+enum {
+    PILOT_CP_PATCH_OK = 0,
+    PILOT_CP_PATCH_BAD_LENGTH = 1,
+    PILOT_CP_PATCH_BAD_HEADER = 2,
+    PILOT_CP_PATCH_BAD_TARGET = 3,
+    PILOT_CP_PATCH_OLD_MISMATCH = 4,
+    PILOT_CP_PATCH_READBACK_MISMATCH = 5,
+    PILOT_CP_PATCH_BAD_SEQUENCE = 6,
+    PILOT_CP_PATCH_BAD_WIDTH = 7,
+};
 #endif

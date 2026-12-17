@@ -73,6 +73,8 @@ extern void  a9clut_cp_cc1_delta_helper(int16_t out8[8], void *ctx);
 
 /* Boot */
 void    a9clut_cp_boot_init(void);
+void    a9m3_cp_uipc_v4_boot_init(void);
+int32_t a9m3_cp_uipc_v4_handle(const uint8_t *msg, int32_t msg_size);
 #ifdef A9PHOTO_INLINE_RESEARCH
 void a9photo_dir_retire(void);
 #endif

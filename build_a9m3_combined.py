@@ -375,6 +375,7 @@ def compile_a9clut_cp() -> tuple[Path, dict[str, int]]:
         CLUT_DIR / "cp" / "evf_grid.c",
         CLUT_DIR / "cp" / "evf_direct.c",
         CLUT_DIR / "cp" / "rpc_handler.c",
+        CLUT_DIR / "cp" / "pilot_uipc_v4.c",
         CLUT_DIR / "cp" / "st_reference.c",
     ]
     for src in c_srcs:
@@ -387,7 +388,10 @@ def compile_a9clut_cp() -> tuple[Path, dict[str, int]]:
             "-ffunction-sections", "-fdata-sections",
             "-Wall", "-Wextra", "-Werror",
             f"-I{CLUT_DIR / 'common'}",
-            f"-I{CLUT_DIR / 'cp'}", "-DA9CLUT_PILOT_RECORD=1",
+            f"-I{CLUT_DIR / 'cp'}",
+            f"-I{HERE / 'sdk'}",
+            f"-I{HERE / 'native' / 'pilot'}",
+            "-DA9CLUT_PILOT_RECORD=1",
             "-c", str(src), "-o", str(obj),
         ], f"compile {src.name}")
         objs.append(obj)

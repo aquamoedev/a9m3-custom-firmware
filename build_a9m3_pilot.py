@@ -134,14 +134,14 @@ def build(out=BUILD / 'pilot-dist', stock=STOCK, *, paired_ap=None):
               '-Os', '-g0', '-UNDEBUG', '-I', ROOT / 'sdk', '-I', NATIVE]
         static = ['-target', 'aarch64-linux-musl', '-static']
         gnu = ['-target', 'aarch64-linux-gnu.2.25', '-Wl,-z,defs,-z,now,-z,relro']
-        ap = [NATIVE / 'a9m3' / f'{x}.c' for x in ('ap', 'cp', 'dma')]
+        ap = [NATIVE / 'a9m3' / f'{x}.c' for x in ('ap', 'cp', 'dma', 'uipc')]
         probe = NATIVE / 'probes'
         (stage / 'public.map').write_text('{ global: pilot_a9m3_open; pilot_a9m3_close; local: *; };')
         # Zig's glibc startup code calls a weak, unversioned profiling hook.
         # Resolve it locally for the non-profiled library, retaining normal CRT startup.
         (stage / 'no_profile.c').write_text('void __gmon_start__(void) {}\n')
         targets = {
-            LIB: [*gnu, '-shared', '-fPIC', '-fvisibility=hidden', '-pthread',
+            LIB: [*gnu, '-shared', '-fPIC', '-fvisibility=hidden', '-pthread', '-ldl',
                   '-Wl,--version-script=public.map', 'no_profile.c', *ap],
             'pilot-fixture.so': [*gnu, '-shared', '-fPIC', '-nostdlib', probe / 'pilot_fixture.c'],
             'pilot-dlopen': [*gnu, probe / 'pilot_dlopen.c', '-ldl'],

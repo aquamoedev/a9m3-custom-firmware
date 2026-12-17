@@ -162,7 +162,9 @@ static PilotApi api = {
 static const PilotApi *publish(struct layout *l, unsigned flags)
 {
     int record = !!(flags & PILOT_A9M3_CP_RECORD);
-    if (opened || fault || (flags & ~(PILOT_A9M3_AP_PATCH | PILOT_A9M3_CP_RECORD)) ||
+    unsigned cp_write = flags & PILOT_A9M3_CP_WRITE;
+    unsigned allowed = PILOT_A9M3_AP_PATCH | PILOT_A9M3_CP_RECORD | PILOT_A9M3_CP_WRITE;
+    if (opened || fault || (flags & ~allowed) ||
         (record && (!l->record || l->fixture)) || sysconf(_SC_PAGESIZE) != PAGE)
         return NULL;
     app = *l;
@@ -170,8 +172,13 @@ static const PilotApi *publish(struct layout *l, unsigned flags)
     api.feature_flags = PILOT_FEATURE_CP_MEMORY | (l->count ? PILOT_FEATURE_APPFW_MEMORY : 0);
     if (record) api.feature_flags |= PILOT_FEATURE_CP_RECORD | PILOT_FEATURE_CP_RECORD_ASYNC |
                                      PILOT_FEATURE_CP_RECORD_V2;
-    api.version_string = record ? "ILCE-9M3 4.00 / ABI 2 / CP record v2" : "ILCE-9M3 4.00 / ABI 2 / CP read-only";
+    if (cp_write & PILOT_A9M3_CP_DATA_WRITE) api.feature_flags |= PILOT_FEATURE_CP_DATA_WRITE;
+    if (cp_write & PILOT_A9M3_CP_CODE_WRITE) api.feature_flags |= PILOT_FEATURE_CP_CODE_WRITE;
+    api.version_string = cp_write ? "ILCE-9M3 4.00 / ABI 2 / CP rw"
+                       : record   ? "ILCE-9M3 4.00 / ABI 2 / CP record v2"
+                                  : "ILCE-9M3 4.00 / ABI 2 / CP read-only";
     a9m3_cp_record_bind(record ? l->record : NULL);
+    a9m3_cp_set_write_flags(cp_write);
     a9m3_cp_enable(1);
     opened = 1;
     return &api;

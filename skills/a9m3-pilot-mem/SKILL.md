@@ -1,6 +1,6 @@
 ---
 name: a9m3-pilot-mem
-description: 核对 ILCE-9M3 4.00 原厂与机身 appFw.so、CP 启动布局和排除区，开发与测试 Pilot ABI v2 离线 fixture、进程内 AP 后端和 CP 只读 DMA 后端。
+description: 核对 ILCE-9M3 4.00 原厂与机身 appFw.so、CP 启动布局和排除区，开发与测试 Pilot ABI v2 离线 fixture、进程内 AP 后端、CP 物理 DMA/UIPC v4 读写后端与 4 KiB CP 记录。
 ---
 
 # A9M3 Pilot 内存核验
@@ -182,9 +182,10 @@ $src = (Get-ChildItem native/pilot/*.c).FullName
 
 ### 接入与限制
 
-[头文件](../../native/pilot/pilot_a9m3.h) 和 [Linux 实现](../../native/pilot/a9m3/) 独立于原有 `pilot_fixture_open()`。链接 `ap.c cp.c dma.c`，使用 pthread 和平台的 `dl_iterate_phdr`。仅在已确认的 ILCE-9M3 4.00 环境使用。发布前由单一所有者打开，关闭前撤表并停止调用，保持 `appFw.so` 已加载。二次打开失败，`pilot_a9m3_close()` 关闭服务。
+[头文件](../../native/pilot/pilot_a9m3.h) 和 [Linux 实现](../../native/pilot/a9m3/) 独立于原有 `pilot_fixture_open()`。链接 `ap.c cp.c dma.c uipc.c`，使用 pthread、`dl_iterate_phdr` 与 `libdl`（`dlsym`）。仅在已确认的 ILCE-9M3 4.00 环境使用。发布前由单一所有者打开，关闭前撤表并停止调用，保持 `appFw.so` 已加载。二次打开失败，`pilot_a9m3_close()` 排空异步队列并关闭服务。
 
 ```c
+/* 默认只读；按需显式开启写门控：PILOT_A9M3_CP_DATA_WRITE / PILOT_A9M3_CP_CODE_WRITE / PILOT_A9M3_CP_WRITE */
 const PilotApi *api = pilot_a9m3_open(0);
 /* Check api, abi_version, struct_size and feature_flags before use. */
 /* Withdraw the table and stop callers before pilot_a9m3_close(). */
@@ -192,8 +193,8 @@ const PilotApi *api = pilot_a9m3_open(0);
 
 - AP 接收链接 VA。`dl_iterate_phdr` 收集唯一同名对象的可读 `PT_LOAD`，校验原厂前两段并按 `p_memsz` 保留扩展段和 BSS。读上限 4096 B，patch 上限 64 B。默认关闭 patch。`PILOT_A9M3_AP_PATCH` 仅用于调用方确保线程静止时的本进程操作。成功比较 expected 后才处理差异，按 `/proc/self/maps` 的实际页权限逐页准备，写后清理指令缓存并反向还原权限。恢复失败停用 AP，已复制内容不保证回滚。锁只串行化本 API。
 - 静态程序实际枚举自身时没有 `appFw.so`，不置 AP 能力位。测试从机身文件提取 PHDR，注入同一枚举回调，私有匿名页验证两段与六段、各段首尾及跨界、`CONFLICT`、RX 和 RELRO/RW 跨页恢复。未在 `im.elf` 内加载后端或测试实机应用补丁。
-- CP 读上限 4096 B。检查独立锁页的 PFN、AP RAM、64 B `dc civac`、两侧哨兵、字符设备 240:1 和 7 号通道状态，单次 ioctl `0x40185001`，返回后要求平衡计数增加一次。超过 3968 B 需要连续两页，缺少连续页时在提交前返回 `SYSTEM`。传输异常返回 `IO` 并停用当前会话的 CP，保留锁页至进程退出，不重试。互斥锁不提供跨进程独占，用户态锁页仍有一期所述限制。真机只验证 32 B，4096 B 仅做了主机策略测试。
-- CP 写、patch 和两个异步入口共用范围校验。非法指针参数中的 NULL 或零长度返回 `INVALID_ARGUMENT`，越界、超长和排除区返回 `RANGE`，其余写请求一律 `DISABLED`，不读差异、不排队、不回调、不提交写 DMA。此版本没有启用硬件写的开关。差异拆帧及回读仍仅在 fixture 中测试，尚无经验证的机身 UIPC 写处理器。
+- CP 读上限 4096 B。检查独立锁页的 PFN、AP RAM、64 B `dc civac`、两侧哨兵、字符设备 240:1 和 7 号通道状态，单次 ioctl `0x40185001`，返回后要求平衡计数增加一次。超过 3968 B 需要连续两页，缺少连续页时在提交前返回 `SYSTEM`。传输异常返回 `IO` 并停用当前会话的 CP，保留锁页至进程退出，不重试。互斥锁不提供跨进程独占，用户态锁页仍有一期所述限制。
+- CP 写、patch 和两个异步入口共用范围校验与 FIFO 异步工作线程。默认 `pilot_a9m3_open(0)` 保持只读：合法物理范围内返回 `DISABLED`，越界/Boot/RO/排除区返回 `RANGE`，非法 NULL/零长度返回 `INVALID_ARGUMENT`。显式传入写标志后启用对应硬件写通路（见下文“物理 CP 读写实现”），同时完全保留 `PILOT_CP_RECORD_KEY` 4 KiB 逻辑记录（`PILOT_A9M3_CP_RECORD`）。
 
 ### 二期编译与复验
 
@@ -226,7 +227,7 @@ if ($LASTEXITCODE) { throw 'build' }
 
 [build_a9m3_pilot.py](../../build_a9m3_pilot.py) 一键构建到 `build/pilot-dist/`，并逐项校验 ELF 类型、架构、无 `TEXTREL`、无 `DT_RPATH`/`DT_RUNPATH`、导出白名单和原厂 glibc 2.25 符号定义，输出带 SHA-256 的 `manifest.json`：
 
-- `libpilot_a9m3.so`（`ET_DYN`、`EM_AARCH64`、`-fPIC -shared -fvisibility=hidden -Wl,-z,defs,-z,now,-z,relro`）：通过链接器版本脚本仅导出 `pilot_a9m3_open` 与 `pilot_a9m3_close`；`DT_NEEDED` 仅为 `libc.so.6` 与 `libpthread.so.0`；全部 20 个版本化导入均为 `@GLIBC_2.17`（另含可选弱符号 `__gmon_start__`），均已在原厂 4.00 `/lib/libc-2.25.so`、`libpthread-2.25.so`、`libdl-2.25.so` 中核对。
+- `libpilot_a9m3.so`（`ET_DYN`、`EM_AARCH64`、`-fPIC -shared -fvisibility=hidden -Wl,-z,defs,-z,now,-z,relro`）：通过链接器版本脚本仅导出 `pilot_a9m3_open` 与 `pilot_a9m3_close`；`DT_NEEDED` 仅为 `libc.so.6`、`libdl.so.2` 与 `libpthread.so.0`；全部版本化导入均为 `@GLIBC_2.17`（另含可选弱符号 `__gmon_start__`），均已在原厂 4.00 `/lib/libc-2.25.so`、`libpthread-2.25.so`、`libdl-2.25.so` 中核对。
 - `pilot-fixture.so`（4 个 `PT_LOAD`，导出 `fixture_value` / `fixture_relro` / `fixture_rw`）与 `pilot-dlopen`（`/lib/ld-linux-aarch64.so.1`）：独立真机动态加载闭环测试套件。
 - 三个静态 AArch64 探针：`pilot-ro`、`a9m3_appfw_ro`、`a9m3_cp_ro`（均 `ET_EXEC`，无 `PT_INTERP`/`PT_DYNAMIC`）。
 - `a9m3_uipc_v4.o`（`EM_ARM`、`ET_REL`、`thumb-freestanding-eabi`、`cortex_r5`）：独立 CP UIPC v4 帧处理器目标文件（不上传至相机）。
@@ -249,11 +250,16 @@ if ($LASTEXITCODE) { throw 'build' }
 
 结论：两字节差异属于 CP 正常运行态状态变量，进一步确认初始化 DATA 区在运行中可变且不能假设与原厂静态镜像逐字节恒等。
 
-### CP UIPC v4 处理器与离线受门控写通路
+### 物理 CP 读写实现（DATA DMA 写 + CODE UIPC v4 + 异步队列）
 
-- [a9m3_uipc_v4.h](../../native/pilot/cp/a9m3_uipc_v4.h) 与 [a9m3_uipc_v4.c](../../native/pilot/cp/a9m3_uipc_v4.c) 实现 A9M3 CP 侧 UIPC v4 处理器（MQ `0x90030001`、单帧 `0x7E` / ver `4` / 上限 2048 B、状态页魔数 `PTCH = 0x50544348`），复用 [cp_ranges.h](../../native/pilot/a9m3/cp_ranges.h) 的实证窗口与排除区，并按 `msg[2..3] == 0x41F0` 显式透传（`A9_PASS = -1`）与现有 `a9clut` RPC 共存，不修改状态页。
-- [offline.h](../../native/pilot/a9m3/offline.h) 与 [offline.c](../../native/pilot/a9m3/offline.c)（仅在 `-DPILOT_A9M3_OFFLINE` 测试构建中编译，**不编入 `libpilot_a9m3.so` 和任何相机探针**）覆盖显式写门控（`A9_ALLOW_DATA` / `A9_ALLOW_CODE`）、DATA 差异写与回读失败停用、CODE 2048 B 内联分帧、`libosal_uipc.so` 四符号 `dlopen` 模拟解析及异步工作线程队列（[pilot_queue.h](../../native/pilot/pilot_queue.h)）。
-- 发行库 `libpilot_a9m3.so` 中的 CP 四个写入口继续保持只读门控（越界/排除区返回 `RANGE`，合法范围返回 `DISABLED`），绝不在真机执行未获闲置证明的 CP 硬件写入。
+在保持 `pilot_a9m3_open(0)` 默认只读和 `PILOT_CP_RECORD_KEY` 4 KiB 记录完全兼容的前提下，已打通 A9M3 物理 CP 内存的完整读写通路：
+
+- **打开标志与能力位**：[pilot_a9m3.h](../../native/pilot/pilot_a9m3.h) 新增 `PILOT_A9M3_CP_DATA_WRITE = 8u`、`PILOT_A9M3_CP_CODE_WRITE = 16u` 与 `PILOT_A9M3_CP_WRITE = 24u`；[pilot.h](../../sdk/pilot.h) 新增 `PILOT_FEATURE_CP_DATA_WRITE = 1u << 9` 与 `PILOT_FEATURE_CP_CODE_WRITE = 1u << 10`（ABI v2 结构体偏移与旧标志位完全不变）。开启任一物理写标志时同时置位 `PILOT_FEATURE_CP_MEMORY_ASYNC`（`1u << 7`）。
+- **物理 DATA 写（DMAC ch 7）**：[dma.c](../../native/pilot/a9m3/dma.c) 的 `a9m3_dma_write()` 仅允许 `A9_DATA`（`[0x01374000, 0x014AFC78)` 扣排除区），以 `O_RDWR` 打开 `/dev/pcidma`，提交前 `dc civac`、检查锁页 PFN/AP RAM/两侧哨兵及 7 号通道平衡计数，提交 `dir=1`（`src=pa+off, dst=bus`）。[cp.c](../../native/pilot/a9m3/cp.c) 先读旧值，仅对差异连续子区间写 DMA 并逐字节回读校验；全同值直接跳过，回读不符返回 `IO` 并停用当前会话 CP。
+- **物理 CODE 写（AP UIPC v4 + CP 硬件处理器）**：
+  - AP 侧 [uipc.c](../../native/pilot/a9m3/uipc.c) 经 `dlsym(RTLD_DEFAULT, ...)` 延迟解析 `libosal_uipc.so` 四符号（`osal_valloc_msg_wait`/`osal_set_msg_src`/`osal_snd_msg`/`osal_free_msg`），向 MQ `0x90030001`（源 `0x80020002`）先发 20 B `size=0` 探测帧（要求状态页回 `PTCH` + `BAD_WIDTH=7`），再将最小差异区间 `[first..last)` 按 ≤2048 B 分帧下发，通过 `a9m3_dma_read_status()` 自适应轮询（200 us / 1 ms，上限 1000 ms）状态页 `0x00111FC0` 并在成功后 DMA 回读校验。
+  - CP 侧 [pilot_uipc_v4.c](../../native/a9clut/cp/pilot_uipc_v4.c) 集成进 `a9clut_cp.elf`（[cp_layout.ld](../../native/a9clut/cp/cp_layout.ld) 将 `CLUT_RW` 缩至 `0x7FC0`，顶部 64 B 缓存行 `0x00111FC0..0x00112000` 固定为 `.pilot_status`，在 DRAM 与 XIP 启动模式下均为同址映射）。`a9clut_cp_boot_init()` 清零状态页并清理 D-cache；`a9clut_cp_rpc_dispatch()` 对 `msg[0]==0x7E` 且来源为 `0x80020002`/`0x90030001` 且非 `0x41F0` 的消息交由 `a9m3_cp_uipc_v4_handle()` 处理，经两遍校验后在 `cpsid i` + `DACR=0xFFFFFFFF` 下原子写入、逐字节回读、执行 `DCCMVAC`/`ICIALLUIS`/`BPIALLIS`、恢复 `DACR`/`CPSR` 并发布 `PTCH` 状态页。
+- **异步队列与离线验证**：`write_async` / `patch_async` 对物理 CP 地址和 `PILOT_CP_RECORD_KEY` 统一入队复制输入并由 FIFO 工作线程串行执行，`pilot_a9m3_close()` 排空所有在途任务与回调。已在主机策略测试（[pilot_a9m3_test.c](../../tests/pilot_a9m3_test.c)）、ARMv7-A Unicorn CP 回放（[test_pilot_cp_uipc.py](../../tests/test_pilot_cp_uipc.py)）和双 VM 配对审计（[audit_pilot_record.py](../../tests/audit_pilot_record.py)）中验证通过。注意：真机使用物理 CODE 写前需刷入包含 `pilot_uipc_v4.c` 的新版配对 `cpapp-b.bin`；物理 DATA 写则随新版 `libpilot_a9m3.so` 立即可用。
 
 ### 三期构建与复验命令
 
