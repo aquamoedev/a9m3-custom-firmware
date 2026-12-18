@@ -2,7 +2,7 @@
 
 No camera or live backups. First-region absence is not whole-file absence.
 Native binder, pointer/length decoder, reader and memcpy execute in Unicorn;
-only semaphore acquire/release are fixtures. Archive != current camera NVRAM.
+semaphores and bulk lookup diagnostics are fixtures. Archive != current camera NVRAM.
 """
 from pathlib import Path
 import struct
@@ -106,6 +106,39 @@ class ArchivedCadenceTests(unittest.TestCase):
             self.assertEqual(read_parameter(vm,0x3ffff,OUT,256),0xffffffff)
             self.assertEqual(vm.read(OUT,256),b'\xa5'*256)
         print('12 regional second BK4 records: native binder/reader equals independent decode')
+
+    def test_wait_threshold_default_and_first_region_bulk_lookup(self):
+        # First slot at 50A7C8, including both choices of the ID table.
+        dest = 0x1B03048
+        poison = b'\xa5' * 256
+        paths = sorted(ARCHIVES.glob('*.bin'))
+        self.assertEqual(len(paths), 12)
+        for path in paths:
+            with self.subTest(archive=path.name):
+                blob = path.read_bytes()
+                vm = CP(self.stock)
+                offset = bind_second(vm, blob)
+                self.assertEqual(vm.run(0x5B4060, BLOB), 0)
+                with self.assertRaises(KeyError):
+                    decode(blob, 0, 0x30072)
+                self.assertEqual(decode(blob, offset, 0x30072), bytes(256))
+                self.assertEqual(vm.read(0x13C0534, 4), struct.pack('<I', dest))
+                self.assertEqual(vm.read(0x13C05FC, 4), struct.pack('<I', 256))
+                vm.word(0x147BBD4 + 12, 0x1234)
+                # Semaphore and error-reporting services only. Both roots are bound.
+                vm.boundaries = {pc: lambda peer: peer.ret(0) for pc in
+                                 (0x64B8F8, 0x64BC40, 0xC83FA6, 0xBDF3E2)}
+                for ids in (0x13C057C, 0x13C05BC):
+                    self.assertEqual(vm.read(ids, 4), struct.pack('<I', 0x30072))
+                    vm.u.mem_write(dest, poison)
+                    result = vm.run(0x566D48, ids, 0x13C0534, 0x13C05FC, 15)
+                    self.assertEqual(result, 0xFFFFFFFF)
+                    self.assertIn(0xC842E4, vm.trace)
+                    self.assertNotIn(0xC84428, vm.trace)
+                    self.assertEqual(vm.read(dest, 256), poison)
+                self.assertEqual(read_parameter(vm, 0x30072, dest, 256), 256)
+                self.assertIn(0xC84428, vm.trace)
+                self.assertEqual(vm.read(dest, 256), bytes(256))
 
     def test_second_reader_oversize_stops_at_error_boundary(self):
         blob=(ARCHIVES/'CX89601_CN2.bin').read_bytes()

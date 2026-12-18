@@ -28,10 +28,12 @@ Their records do not authorize any future probe, instrumentation, or write.
 | Command-mask diagnostic | 66 to 99 admitted commands under a full synthetic declaration vector | In-memory diagnostic only; not a builder profile |
 | AP identity proof | 91 offline ranges; 70 loaded executable scoped ranges | Neither whole-live-image nor installed-file identity is verified |
 | AP limited-drive audit | Mode-2 table association; all 13 limited getter sites classified | No causal selector, confirmed CP-fed cache, or effective-FPS property proved |
-| CP AF-C 15 fps audit | `554D54` has 2 callers; `B2FE16` exactly 13 callers; 66 ms only Mid/15-fps | AF-C limiter is upstream/wait, not a CP cadence or mask hardcode |
+| CP AF-C 15 fps audit | `554D54` has 2 callers. In that function 66 ms is the Mid default or a 15 fps request | The separate IMX810 deadline chain uses half-microsecond ticks. See topic 08 |
 | Real-hardware milestone | Operator: AF-S/MF Hi+ 30→120 fps on Tier A & B; AF-C Hi+ stays 15 fps | Operator-reported, not repository telemetry |
 | Tier C1/C2 packages | Zero-fabrication offline test artifacts (4 / 5 bytes) | Not hardware-tested; no 15-fps unlock claimed |
-| Lens regression coverage | Thirteen suites, 187/187 PASS, zero failures/errors/skips | Serial offline rerun; older checkpoints remain historical |
+| BOF polling and Timer 3 | Direct BOF polling bypasses the timer threshold. Four simulated timer reloads can give 66.56 ms | Real path selection and exposure timing remain unknown |
+| Tier D Custom-LUT | Operator reported no unlock after installation on 2026-12-13 | The 8.332 ms result depends on synthetic timing. See topic 08 for counterexamples |
+| Lens regression coverage | Fourteen suites, 203/203 PASS, zero failures/errors/skips | Serial offline rerun on 2026-12-12 |
 
 ## Topic directory
 
@@ -44,6 +46,26 @@ Their records do not authorize any future probe, instrumentation, or write.
 | [05 — AP limited drive and lens caches](<lens-burst-unlock/05-ap-limited-drive-and-lens-caches.md>) | Exact direct-reference census, mode-2 table, fourteen option filters, lens caches, downstream AP path, and explicit nonclaims |
 | [06 — CP AF-C 15 fps and B2FE16 audit](<lens-burst-unlock/06-cp-afc-15fps-and-b2fe16-audit.md>) | Operator hardware milestone; 13-caller `B2FE16` census; eight filter bit-maps; `B289F0` packet delta; `453820` mask; `554D54`/`0x300AF` execution; Sony-ID gates; Tier C1/C2 design and truth table |
 | [07 — Route A AF-C 15 fps root cause](<lens-burst-unlock/07-routeA-afc-15fps-rootcause.md>) | Original offline deep audit (§§1–9) plus errata; **2026-12-07 zero-write read-only live AP BSS probe** (`camera_writes = 0`): 15-property tri-state table, full 4.9 MB BSS diff (266 B / 333 B), lens-difference list, and CP read-only visibility boundary |
+
+## Tier D follow-up (2026-12-13)
+
+The operator reported that Tier D did not unlock AF-C. [Topic 08](<lens-burst-unlock/08-tier-d-afc-deadline.md>) traces the two separate inputs to the deadline calculation. With the nominal request held at 8 ms, a synthetic 16.664 ms internal period makes both selectors retain the original targets. The active period on the camera is unknown. The updated Tier D suite passed 7/7. The historical 203-test full run predates this additional case.
+
+## Tier D deadline experiment (2026-12-12)
+
+[Topic 08](<lens-burst-unlock/08-tier-d-afc-deadline.md>) documents the two conditional timing targets, scope, image hashes and rollback requirements. The [separate builder](<../tools/build_lens_afc_tier_d.py>) requires the pinned Custom-LUT base and the experimental flag. The [replay tests](<../tests/test_lens_afc_tier_d.py>) cover both gates, queue delivery, pending focus, register preservation and both boot table modes. No hardware writes or measurements were performed.
+
+## Post-install feedback (2026-12-12)
+
+The operator reported **MF 120 fps and AF-C 15 fps in Hi+** on the Custom-LUT build with the Samyang AF 35mm F2.8. AF-S and installed image readback were not reported in this run. [Topic 07 §15](<lens-burst-unlock/07-routeA-afc-15fps-rootcause.md#15-2026-12-12-刷入反馈与-bof-上层判定对照>) records the BOF caller regression, the RAW busy cache and the separate state-6 extension. The operator reported 15 fps again after the suggested release-priority comparison. Section 15.2 separates the recomputed interval from the retained child cache and the module-init wait. The wait suite now passes 22/22. The current serial run covers the five additional cases and six Tier D tests.
+
+## Timer 3 replay update (2026-12-12)
+
+[Topic 07 §14](<lens-burst-unlock/07-routeA-afc-15fps-rootcause.md#14-2026-12-12-原厂-timer-3-多次到期重放>) joins the stock BOF initializer to a test-supplied first recheck and native queued timer callbacks. For flow 4, the initializer copies `parent+0x170C` into the wait period even as the nominal interval crosses 32 to 33 ms. The two inputs need separate measurements.
+
+The direct BOF poll `0x4DDA4C → 0xBB7112 → 0xBB6C86` queries the same lens wait logic without arming Timer 3 or consulting the retry threshold. The calling state machine distinguishes active and inactive returns. Timing of those polls during a burst is unknown.
+
+On the separate timer path with synthetic `P=0x10AA`, four successive reloads of 520 yield **66.56 ms** on the inferred timer clock. Both a delayed FocusWait exit and an independent precheck threshold of four can produce those reloads. All twelve archived second-region `0x30072` defaults have a zero threshold. The active first-region value, the event order during a real burst and the physical exposure interval remain unknown. See the [timer tests](<../tests/test_lens_wait_chain.py>) and [two-region lookup](<../tests/test_lens_archived_cadence.py>).
 
 ## Offline AP limited-drive verdict
 
@@ -194,7 +216,7 @@ The detailed historical verification records remain in topics 01 and 03.
 | [Core unlock](<../tests/test_a9m3_lens_unlock.py>) | 16 |
 | [Historical cadence restoration](<../test_burst_cadence_candidate.py>) | 1 |
 | [AP limited drive and lens caches](<../tests/test_lens_ap_limited_audit.py>) | 14 |
-| [Archived cadence](<../tests/test_lens_archived_cadence.py>) | 3 |
+| [Archived cadence](<../tests/test_lens_archived_cadence.py>) | 4 |
 | [Burst test packages (A/B/C1/C2)](<../tests/test_lens_burst_test_packages.py>) | 48 |
 | [CP AF-C 15 fps and B2FE16 audit](<../tests/test_lens_cp_afc_audit.py>) | 15 |
 | [CP observation channels](<../tests/test_lens_cp_channels.py>) | 12 |
@@ -203,14 +225,16 @@ The detailed historical verification records remain in topics 01 and 03.
 | [Real C932 ID](<../tests/test_lens_real_id_c932.py>) | 18 |
 | [Sensor cadence](<../tests/test_lens_sensor_cadence.py>) | 3 |
 | [Stage 2 boundaries](<../tests/test_lens_stage2_boundaries.py>) | 6 |
-| [Wait chain](<../tests/test_lens_wait_chain.py>) | 13 |
-| **Total: thirteen suites** | **187** |
+| [Wait chain](<../tests/test_lens_wait_chain.py>) | 22 |
+| [Tier D deadline](<../tests/test_lens_afc_tier_d.py>) | 6 |
+| **Total: fourteen suites** | **203** |
 
-Historical checkpoints: ten suites **110/110 PASS**, then eleven suites
-**124/124 PASS**. With this addition all **thirteen suites pass serially: 187/187,
-zero failures, zero errors, zero skips**. Earlier counts remain historical, not
-contradictions. Neither total claims all repository functions pass or replaces
-topic 01's historical custom-sound opt-in limitation.
+The latest 2026-12-12 serial run passed **203/203** with zero failures, errors or skips.
+The preceding 192/192 checkpoint included these earlier additions.
+Five additional tests cover the two BK4 roots, the BOF interval boundary, direct
+polling, the timer precheck and queued expiry ordering. Earlier runs passed
+110/110, 124/124 and 187/187. Coverage remains limited to the listed suites.
+Topic 01's historical custom-sound opt-in limitation still applies.
 
 ## Preservation and scope
 

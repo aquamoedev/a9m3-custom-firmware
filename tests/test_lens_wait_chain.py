@@ -161,6 +161,346 @@ class LensWaitChainTests(unittest.TestCase):
         # A low-capability Sony-like fixture and a filtered third-party fixture both
         # wait. Bypassing this test globally would remove genuine synchronization.
 
+    def _start_bof(self, period, interval, threshold=0):
+        # Execute NextCapExclusion_Start with a synthetic BOF parent. Discard
+        # the active object supplied by fixture so only stock code sets it up.
+        vm, events = fixture(self.stock, NOW)
+        vm.u.mem_write(EXCLUSION, bytes(32))
+        vm.byte(0x1B0304F, threshold)
+        parent = 0x2100000
+        vm.word(parent + 0x228, 1)
+        vm.word(parent + 0xBEC, 4)
+        vm.word(parent + 0x9F4, interval)
+        vm.word(parent + 0x170C, period)
+        vm.word(parent + 0xA28, 2)
+        for pc in (0x640580, 0xBB81C0, 0xBDE07A):  # event clear, timer read, logging
+            vm.boundaries[pc] = lambda peer: peer.ret(0)
+        vm.run(0x4FD458, parent)
+        self.assertIn(0xBB6962, vm.trace)
+        self.assertNotIn(0xBB69D6, vm.trace)
+        fast = 1 <= interval <= 32
+        self.assertEqual(0x4FD74E in vm.trace, not fast)
+        self.assertEqual(vm.read(parent + 0xA4C, 4), struct.pack('<I', period))
+        self.assertEqual(struct.unpack('<8I', vm.read(EXCLUSION, 32)),
+                         (0x101 if fast else 1, 1, 0 if fast else 0x800, period, 0, 0, 0, 0))
+        return vm, events
+
+    def test_bof_interval_boundary_preserves_parent_period(self):
+        for interval in (1, 8, 32, 33, 66):
+            with self.subTest(interval=interval):
+                self._start_bof(0x10AA, interval)
+
+    def test_fast_bof_poll_bypasses_timer_precheck(self):
+        # BB7112 is called at 4DDA4C. The polling times and event are supplied.
+        for threshold in (0, 4):
+            with self.subTest(threshold=threshold):
+                vm, events = self._start_bof(0x10AA, 8, threshold)
+                parent = 0x2100000
+                vm.word(LENS_WAIT, 0x13B759C)
+                vm.word(LENS_WAIT + 16, 5)
+                vm.word(0x1AA51D8, 1)
+                vm.boundaries.update({0x644D0C: lambda p: p.ret(0), 0x645164: lambda p: p.ret(0)})
+                for n in range(5):
+                    vm.boundaries[0x803750] = lambda p, t=NOW + 33280 * n: p.ret(t)
+                    if n == 3:
+                        vm.run(0xB190F0)
+                        self.assertIn(0xB1A006, vm.trace)
+                    # On the last call the object is already inactive. Its return
+                    # value of 1 has a different origin from the first three.
+                    self.assertEqual(vm.run(0xBB7112, parent, 0), int(n != 3))
+                    self.assertIn(0xBB6C86, vm.trace)
+                    self.assertEqual(0xADB866 in vm.trace, n <= 3)
+                    self.assertEqual(0xB2F860 in vm.trace, n < 3)
+                    self.assertNotIn(0xBB6B12, vm.trace)
+                    self.assertNotIn(0xBB69D6, vm.trace)
+                    self.assertEqual(vm.read(EXCLUSION, 1), bytes([n < 3]))
+                    self.assertEqual(vm.read(EXCLUSION + 24, 8), bytes(8))
+                self.assertFalse(any(name == 'timer_arm' for name, _ in events))
+
+    def test_hiplus_bof_caller_and_full_judge(self):
+        # Join bounded windows with a synthetic parent. No measured AF-mode,
+        # counter values, lens response latency or burst timing are assumed.
+        parent, child = 0x2100000, 0x2120000
+        # A24, A30, child state, event 7 before judge, expected next state
+        cases = ((0, 0, 2, False, 1), (1, 3, 2, False, 1),
+                 (1, 0, 1, False, 2), (1, 0, 2, False, 3), (1, 0, 2, True, 9))
+        for image, bit51, nominal in ((self.stock, 0, 33), (self.stock, 0x80, 8),
+                                      (self.patched, 0, 8)):
+            for index, limit, selector, responded, expected in cases:
+                with self.subTest(nominal=nominal, bit51=bit51, expected=expected, limit=limit):
+                    vm, events = fixture(image, NOW)
+                    services = vm.boundaries
+                    vm.lens(0xC932, byte51=bit51)
+                    interval = vm.joined_primary_cadence(120, 3)
+                    self.assertEqual(interval, nominal)
+                    vm.boundaries.update(services)
+                    for pc in (0x644D0C, 0x645164, 0x640580, 0xBB81C0, 0xBDE07A):
+                        vm.boundaries[pc] = lambda peer: peer.ret(0)
+                    vm.u.mem_write(EXCLUSION, bytes(32))
+                    for offset, value in ((0x228, 1), (0xBEC, 4), (0x170C, 0x10AA),
+                                          (0xA28, 2), (0xA24, index), (0xA30, limit),
+                                          (0x5B98, child), (0x758, 10), (0x5D5C, 50)):
+                        vm.word(parent + offset, value)
+                    vm.word(parent + 0x6D0, 5)
+                    vm.word(child + 0x55BC, selector)
+                    vm.word(0x1B004F8, 12345)
+                    vm.byte(parent + 0xC02, 1)
+                    vm.u.reg_write(a.UC_ARM_REG_R8, parent + 0x5B98)
+                    vm.run(0x4FA6F0, interval, end=0x4FA788)
+                    self.assertEqual(vm.read(parent + 0x9F4, 4), struct.pack('<I', nominal))
+                    vm.word(LENS_WAIT, 0x13B759C)
+                    vm.word(LENS_WAIT + 16, 5)
+                    vm.word(0x1AA51D8, 1)
+                    if responded:
+                        vm.run(0xB190F0)
+                        self.assertIn(0xB1A006, vm.trace)
+                    vm.u.reg_write(a.UC_ARM_REG_R4, parent)
+                    vm.run(0x4DFB3E, end=0x4DFB96)
+                    self.assertEqual(0x4FD458 in vm.trace, nominal == 8)
+                    self.assertEqual(0x4DD93C in vm.trace, nominal == 8)
+                    if nominal == 33:
+                        self.assertEqual(vm.read(child + 0x55BC, 4), bytes(4))
+                        continue
+                    self.assertEqual(0xBB7112 in vm.trace, expected in (3, 9))
+                    self.assertEqual(0xB18C32 in vm.trace, expected in (3, 9))
+                    self.assertEqual(vm.read(parent + 0x6804, 8), struct.pack('<II', selector, expected))
+                    self.assertEqual(vm.read(parent + 0x67F1, 1), bytes([expected != 9]))
+                    self.assertEqual(vm.read(child + 0x55D4, 1), bytes([expected != 9]))
+                    self.assertEqual(vm.read(child + 0x5B4C, 4),
+                                     struct.pack('<I', 12345 + 2 * 50 * 10 // 5 if expected == 9 else 0))
+                    flags = [args[:2] for name, args in events if name == 'event_set']
+                    self.assertEqual(flags, [[0x32, 0x20000000]] if expected == 9 else [])
+                    self.assertFalse(any(name == 'timer_arm' for name, _ in events))
+
+    def test_recomputed_interval_and_retained_child_interval(self):
+        from lens_unlock_replay import STACK, STATE
+        child = 0x2120000
+        for image, nominal in ((self.stock, 33), (self.patched, 8)):
+            for refresh in (0, 1):
+                for cached in (8, 33, 66):
+                    with self.subTest(nominal=nominal, refresh=refresh, cached=cached):
+                        vm = CP(image)
+                        vm.lens(0xC932, byte51=0)
+                        vm.cadence_tables()
+                        vm.word(STATE + 0x5B98, child)
+                        vm.word(child + 0x55C0, cached)
+                        vm.word(STATE + 0x9F4, 111)  # detect missed stores
+                        vm.byte(STATE + 0xA41, 1)
+                        vm.word(STATE + 0x64, 1)
+                        vm.word(STATE + 0x54, 3)
+                        vm.u.mem_write(STATE + 0x58, bytes([120]) * 4)
+                        vm.byte(STATE + 0x5E, 120)
+                        vm.word(0x1AEDA0C, refresh)
+                        vm.u.reg_write(a.UC_ARM_REG_R4, STATE)
+                        vm.run(0x4C32D2, end=0x4C32E0)
+                        self.assertEqual(vm.read(STATE + 0xC02, 1), bytes([refresh]))
+                        if not refresh:
+                            vm.word(STACK, STATE + 0x5B98)
+                            vm.run(0xBA5890, end=0xBA58D8)
+                            self.assertEqual(vm.read(STATE + 0x9F4, 4), struct.pack('<I', cached))
+                        queue = []
+
+                        def enqueue(peer):
+                            ptr = peer.u.reg_read(a.UC_ARM_REG_R1)
+                            queue.append((struct.unpack('<I', peer.read(ptr + 8, 4))[0],
+                                          peer.u.reg_read(a.UC_ARM_REG_R2)))
+                            peer.ret(0)
+
+                        vm.boundaries = {0x566464: enqueue, 0xBDF3E2: lambda peer: peer.ret(0)}
+                        vm.word(STACK + 0x24, STATE + 0x20)
+                        vm.word(STACK + 0x1C, 4)
+                        vm.u.reg_write(a.UC_ARM_REG_R8, STATE + 0x5B98)
+                        vm.u.reg_write(a.UC_ARM_REG_R9, STATE)
+                        computed = vm.run(0x4FA68C, end=0x4FA7A6)
+                        self.assertIn(0x554D54, vm.trace)
+                        self.assertEqual(computed, nominal)
+                        expected = struct.pack('<I', nominal if refresh else cached)
+                        self.assertEqual(vm.read(STATE + 0x9F4, 4), expected)
+                        self.assertEqual(vm.read(child + 0x55C0, 4), expected)
+                        crossing = not refresh and ((nominal <= 32) != (cached <= 32))
+                        self.assertEqual(queue, [(0xBA6EC3, 4)] if crossing else [])
+                        self.assertEqual(vm.read(child + 0x5B50, 1), bytes([4 if crossing else 0]))
+
+    def test_bof_child_flag_wait_continues_after_diagnostic(self):
+        parent, child = 0x2100000, 0x2120000
+        for image in (self.stock, self.patched):
+            vm = CP(image)
+            vm.word(parent + 0x5B98, child)
+            for rounds in (0, 2, 3, 8):
+                vm.byte(child + 0x55D4, int(rounds != 0))
+                waits, logs = [], []
+
+                def delay(peer):
+                    waits.append(peer.u.reg_read(a.UC_ARM_REG_R0))
+                    if len(waits) == rounds:  # simulated change by another task
+                        peer.byte(child + 0x55D4, 0)
+                    peer.ret(0)
+
+                def log(peer):
+                    logs.append((len(waits), peer.u.reg_read(a.UC_ARM_REG_R0)))
+                    peer.ret(0)
+
+                vm.boundaries = {0x64AA00: delay, 0xBDF3E2: log}
+                vm.run(0x4FA4CE, parent, 1, end=0x4FA510)
+                self.assertEqual(waits, [1] * rounds)
+                self.assertEqual(logs, [(3, 0x4FABF4)] if rounds >= 3 else [])
+            vm.byte(child + 0x55D4, 1)
+            vm.u.reg_write(a.UC_ARM_REG_R4, parent)
+            vm.u.reg_write(a.UC_ARM_REG_R6, 0x5B98)
+            vm.run(0x4DCD6E, end=0x4DCD78)
+            self.assertEqual(vm.read(child + 0x55D4, 1), b'\x00')
+
+    def test_raw_full_wait_cache_to_fast_bof_count(self):
+        # Replay the original loop. IPC supplies busy/clear, not a time unit.
+        parent, holder, cache = 0x2100000, 0x2120000, 0x1B004FC
+        for image in (self.stock, self.patched):
+            vm, _ = fixture(image, NOW)
+            vm.word(holder, parent)
+            vm.word(parent + 0x228, 1)
+            vm.word(parent + 0xBEC, 4)
+            vm.word(parent + 0x9F4, 8)
+            vm.word(parent + 0x7E4, 1000)
+            vm.word(parent + 0x7F6, 1)
+            vm.word(parent + 0x1710, 0)
+            vm.byte(0x1B03048 + 0x31, 0)
+            vm.run(0xBB35CE, cache)
+            # Diagnostics, delay service, and sensor virtual call. The fast
+            # path overwrites the virtual result before computing its count.
+            for pc in (0xBD157E, 0xBB3B9E, 0x64AA00, 0xA0F504):
+                vm.boundaries[pc] = lambda peer: peer.ret(0)
+            for busy, updates, value in ((17, 0, 0), (18, 1, 0), (18, 0, 50)):
+                replies = iter([1] * busy + [0])
+
+                def raw_status(peer):
+                    self.assertEqual(peer.u.reg_read(a.UC_ARM_REG_R0), 0x400000)
+                    peer.ret(next(replies))
+
+                vm.boundaries[0xB7AFF8] = raw_status
+                vm.run(0xBB12B0, holder)
+                self.assertEqual(list(replies), [])
+                self.assertEqual(vm.trace.count(0x64AA00), busy)
+                self.assertEqual(vm.trace.count(0xBB35B6), int(busy == 18))
+                self.assertEqual(vm.read(cache + 12, 1), bytes([updates]))
+                self.assertEqual(vm.run(0xBB35CA, cache), value)
+                for period in (2048, 4266, 5120):
+                    vm.word(parent + 0x170C, period)
+                    vm.u.reg_write(a.UC_ARM_REG_R4, parent)
+                    vm.run(0x4DDDCA, end=0x4DDDDE)
+                    self.assertIn(0x4F01D4, vm.trace)
+                    expected = max(8, value) * 255 // period
+                    self.assertEqual(vm.read(parent + 0xA28, 8), struct.pack('<II', expected, 0))
+            vm.run(0xBB35CE, cache)
+            self.assertEqual(vm.run(0xBB35CA, cache), 0)
+
+    def test_bof_state_six_extension_is_conditional(self):
+        parent = 0x2100000
+        for image in (self.stock, self.patched):
+            vm = CP(image)
+            vm.word(parent + 0x7E4, 1000)
+            vm.word(parent + 0x7F6, 1)
+            vm.word(parent + 0x9F4, 8)
+            vm.word(parent + 0xA28, 2)
+            for period, extra in ((2048, 7), (4266, 4), (5120, 3)):
+                vm.word(parent + 0x170C, period)
+                for state, index, enabled, mode, old in (
+                        (6, 5, 1, 0, 0), (6, 4, 1, 0, 0), (6, 5, 0, 0, 0),
+                        (6, 5, 1, 1, 0), (6, 5, 1, 0, 1), (3, 5, 1, 0, 0), (9, 5, 1, 0, 0)):
+                    vm.word(parent + 0x6808, state)
+                    vm.word(parent + 0xA24, index)
+                    vm.byte(parent + 0x9E4, enabled)
+                    vm.word(parent + 0x11C, mode)
+                    vm.word(parent + 0xA30, old)
+                    vm.u.reg_write(a.UC_ARM_REG_R4, parent)
+                    vm.run(0x4E36A2, end=0x4E36AE)
+                    self.assertIn(0xBB30AA, vm.trace)
+                    active = state == 6 and index > 4 and enabled and mode != 1 and not old
+                    target = index + extra if active else 0
+                    self.assertEqual(vm.read(parent + 0xA30, 4), struct.pack('<I', target))
+                    if active:
+                        for pos, hold in ((target - 2, 1), (target - 1, 0)):
+                            vm.word(parent + 0xA24, pos)
+                            self.assertEqual(vm.run(0xBB312E, parent), hold)
+
+    def _timer3_replay(self, period, *, threshold=0, response_at=None):
+        # Supply the initial recheck. Each timer unit advances the synthetic
+        # clock by 64 half-microsecond ticks (inferred 32 us).
+        vm, events = self._start_bof(period, 8, threshold)
+        if response_at is not None:
+            vm.word(LENS_WAIT, 0x13B759C)  # FocusWait
+            vm.word(LENS_WAIT + 16, 5)
+            vm.word(0x1AA51D8, 1)  # no B1EB8A override
+            self.assertEqual(vm.read(0x17B0B28 + 0x4A, 1), b'\x00')
+        now = NOW
+        queue = []
+
+        def enqueue(peer):
+            ptr = peer.u.reg_read(a.UC_ARM_REG_R1)
+            queue.append((struct.unpack('<5I', peer.read(ptr, 20)),
+                          peer.u.reg_read(a.UC_ARM_REG_R2)))
+            peer.ret(0)
+
+        del vm.boundaries[0x4FD288]  # execute both stock completion paths
+        vm.boundaries[0x803750] = lambda peer: peer.ret(now)
+        vm.boundaries[0x566464] = enqueue
+        for pc in (0x644D0C, 0x645164, 0xBB8160, 0xBB8190):  # locks and timer hardware
+            vm.boundaries[pc] = lambda peer: peer.ret(0)
+
+        vm.run(0xBB6B12, EXCLUSION, 1)
+        for n in range(10):  # test bound only
+            with self.subTest(period=period, threshold=threshold, response=response_at, check=n):
+                self.assertEqual(0xADB866 in vm.trace, n >= threshold)
+                arms = [args[:3] for name, args in events if name == 'timer_arm']
+                flags = [args[:2] for name, args in events if name == 'event_set']
+                rounds = n + len(arms)
+                self.assertEqual(struct.unpack('<II', vm.read(EXCLUSION + 24, 8)),
+                                 (period * rounds, rounds))
+                if not arms:
+                    self.assertEqual(vm.read(EXCLUSION, 1), b'\x00')
+                    self.assertEqual(flags, [[0x32, 0x40000000], [0x32, 0x80000000]])
+                    return n, now - NOW
+                self.assertEqual(flags, [])
+                self.assertEqual(vm.read(EXCLUSION, 1), b'\x01')
+                self.assertEqual(arms, [[3, period * 125 >> 10, 0xBB6D7F]])
+                if response_at is not None and n >= threshold:
+                    self.assertIn(0xB2F860, vm.trace)
+                    self.assertIn(0xB18A12, vm.trace)
+                    # The stock one-cycle path advances the alternating deadline slots.
+                    updates = n + 1 - threshold
+                    slot = LENS_WAIT + 24 + 4 * ((updates - 1) & 1)
+                    self.assertEqual(struct.unpack('<I', vm.read(slot, 4))[0],
+                                     NOW + updates * (period * 2000 >> 8))
+                events.clear()
+                _, reload_value, callback = arms[0]
+                now += reload_value * 64
+                if n + 1 == response_at:
+                    vm.run(0xB190F0)  # supply event 7 just before the queued recheck
+                    self.assertIn(0xB1A006, vm.trace)
+                    self.assertEqual(vm.read(LENS_WAIT, 4), struct.pack('<I', 0x13B7584))
+                vm.run(callback & ~1)
+                self.assertEqual(queue, [((0xBB746F, 0, 0x4FD2E1, 0, 0), 0)])
+                descriptor, selector = queue.pop()
+                vm.run(descriptor[2] & ~1, selector)
+                self.assertIn(0xBB6CE4, vm.trace)
+                self.assertIn(0xBB6B12, vm.trace)
+        self.fail('unexpected rearm after test bound')
+
+    def test_timer3_precheck_count_before_lens_query(self):
+        # Native None state is already ready. A nonzero value is a control only.
+        for threshold in (0, 1, 4):
+            self.assertEqual(self._timer3_replay(0x10AA, threshold=threshold),
+                             (threshold, threshold * 33280))
+
+        # Same four waits even when FocusWait exits on the first expiry.
+        self.assertEqual(self._timer3_replay(0x10AA, threshold=4, response_at=1),
+                         (4, 133120))
+
+    def test_timer3_focuswait_completion_depends_on_event_order(self):
+        # Six caps the count of one decision, not the number of callback rounds.
+        for period, step in ((0x10AA, 33280), (0x1400, 40000), (8 * 256, 16000)):
+            for response in (1, 3, 4, 5, 8):
+                self.assertEqual(self._timer3_replay(period, response_at=response),
+                                 (response, response * step))
+
     def test_native_move_command_selects_focuswait_with_declared_support(self):
         from lens_unlock_replay import LENS
         for ident,advertise4a,expected_opcode in ((0x8051,True,0x4A),(0x8051,False,0x34),(0xC123,True,0x34)):
