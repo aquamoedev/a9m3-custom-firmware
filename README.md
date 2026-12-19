@@ -122,8 +122,5 @@
 - [Erlla/sony-a7m4-custom-firmware](https://github.com/Erlla/sony-a7m4-custom-firmware) 提供 A7M4 自定义固件研究路线和补丁组织方式的参考。
 - `a7c2-fl23-research/src/fl23` 提供 USB 传输层，用于 worker 安装链。
 - `a7c2-v3.0.2` 提供 fwtool 密钥库和 shutter_sound 编解码能力。
-- `a9m3-qemu/scripts/probe` 提供 appFw 菜单结构解析器。
-- `a9m3-fw-analysis` 提供容器、引导流程和根文件系统分析资料。
-- `pyelftools`、`pycryptodome`、`numpy` 与 `Unicorn` 为 ELF 解析、密码学运算、数值处理和离线模拟验收提供基础能力。
 
 上述项目和 Python 依赖的许可证以其各自仓库、发行包或随附许可文件为准。本仓库不重新声明或替换这些外部项目的许可证。
