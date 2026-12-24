@@ -1,0 +1,109 @@
+{
+  "cp_sha256": "5da0e9124aa927f2b2fc7b47fb362522cd617fd647a4ccd45e34a5784ac675fe",
+  "spans": [
+    {
+      "start": "0xc84682",
+      "end_exclusive": "0xc846e6",
+      "name": "second-region-address",
+      "sha256": "ae6e70acdd939c8f9a20b720666a817170e0efa67aa56f6f663ddd308c35707c"
+    },
+    {
+      "start": "0x5b40d8",
+      "end_exclusive": "0x5b414a",
+      "name": "second-region-binder",
+      "sha256": "145add4c5d38defa6abefcafaa91ed46d3006b6837e4f77e3ee22458629191ff"
+    },
+    {
+      "start": "0xc83c48",
+      "end_exclusive": "0xc83cc0",
+      "name": "second-region-reader",
+      "sha256": "d617bf1660253d45bca438a19a02ceea8704e8c7921d1dd216eeb88991066ab7"
+    },
+    {
+      "start": "0xc84428",
+      "end_exclusive": "0xc844ec",
+      "name": "second-region-lookup-and-pointer",
+      "sha256": "0041d16c3706f96015ac48a8c5cf8b5d620e70e7cbc2c3e45c74baeac4587ca6"
+    },
+    {
+      "start": "0xc8454c",
+      "end_exclusive": "0xc84574",
+      "name": "second-region-length",
+      "sha256": "f60a4a5cbc96c5a991a2760d773521ae74194dd48e031bbb479c1343dee3c4e9"
+    }
+  ],
+  "regions": [
+    {
+      "file": "CX89600_ALLLANG.bin",
+      "sha256": "e4066d7f82160d1368d3b6436eff165ddedc1c71ef39c0a76d20435710299622",
+      "second_offset": "0xf2000",
+      "parameter_sha256": "1af82f60b217e2756413ac44c9a5f0b2c90c2754d1199e878f4acf998508b112"
+    },
+    {
+      "file": "CX89600_E38.bin",
+      "sha256": "4bb61928db5ff071ff98632ff2b69dfc3711b07f794fc71342ab00c0df6173e8",
+      "second_offset": "0xf2000",
+      "parameter_sha256": "1af82f60b217e2756413ac44c9a5f0b2c90c2754d1199e878f4acf998508b112"
+    },
+    {
+      "file": "CX89600_J1.bin",
+      "sha256": "bb6bcdadd1fb2956f63c9b19a9c0cd5d1e788f1cb960e0d7746a7e032c1fceb8",
+      "second_offset": "0xf2000",
+      "parameter_sha256": "1af82f60b217e2756413ac44c9a5f0b2c90c2754d1199e878f4acf998508b112"
+    },
+    {
+      "file": "CX89600_KR2.bin",
+      "sha256": "d860f1e12d06e6e917f5ddb838107ac615f7d59e82c322cf6fa934d54b772e27",
+      "second_offset": "0xf2000",
+      "parameter_sha256": "1af82f60b217e2756413ac44c9a5f0b2c90c2754d1199e878f4acf998508b112"
+    },
+    {
+      "file": "CX89600_UC2.bin",
+      "sha256": "f8e921bc87d156c3ece49ea9ab33f55ea630ab152e25c84fb52f9dd27ba9e2e1",
+      "second_offset": "0xf2000",
+      "parameter_sha256": "1af82f60b217e2756413ac44c9a5f0b2c90c2754d1199e878f4acf998508b112"
+    },
+    {
+      "file": "CX89601_AF1.bin",
+      "sha256": "4d0e9da02e6d71cec28373fef904e0aae14a19a9a622a725a66da87ba4d6c617",
+      "second_offset": "0xf2000",
+      "parameter_sha256": "1af82f60b217e2756413ac44c9a5f0b2c90c2754d1199e878f4acf998508b112"
+    },
+    {
+      "file": "CX89601_ALLLANG.bin",
+      "sha256": "753804f16d9c3e83e26e5f5b5b09ca0d131002e9985c6d14b2dc5f1153ba6f1d",
+      "second_offset": "0xf2000",
+      "parameter_sha256": "1af82f60b217e2756413ac44c9a5f0b2c90c2754d1199e878f4acf998508b112"
+    },
+    {
+      "file": "CX89601_AP2.bin",
+      "sha256": "40c3340f192a872da6c48576b6759c4d914f4a7994013c606301bec65a79e300",
+      "second_offset": "0xf2000",
+      "parameter_sha256": "1af82f60b217e2756413ac44c9a5f0b2c90c2754d1199e878f4acf998508b112"
+    },
+    {
+      "file": "CX89601_CEC.bin",
+      "sha256": "7b82ee21020566fc13eb1f567e4d7d7c2206c08f04deb201a39d77faa64aee64",
+      "second_offset": "0xf2000",
+      "parameter_sha256": "1af82f60b217e2756413ac44c9a5f0b2c90c2754d1199e878f4acf998508b112"
+    },
+    {
+      "file": "CX89601_CN2.bin",
+      "sha256": "3f34a20e950b5b13bf4de82861437bb7651490b279db90e07bfded127e5ce562",
+      "second_offset": "0xf2000",
+      "parameter_sha256": "1af82f60b217e2756413ac44c9a5f0b2c90c2754d1199e878f4acf998508b112"
+    },
+    {
+      "file": "CX89601_IN5.bin",
+      "sha256": "7fd6e0014a16cc5d99d7f0b0d62451a7c29f7b3378763850b294df2c8431e7f1",
+      "second_offset": "0xf2000",
+      "parameter_sha256": "1af82f60b217e2756413ac44c9a5f0b2c90c2754d1199e878f4acf998508b112"
+    },
+    {
+      "file": "CX89601_JE3.bin",
+      "sha256": "904dc90d2e7c6c7901650f513a9c199ba6e732fca05423762bf43a417e23a425",
+      "second_offset": "0xf2000",
+      "parameter_sha256": "1af82f60b217e2756413ac44c9a5f0b2c90c2754d1199e878f4acf998508b112"
+    }
+  ]
+}

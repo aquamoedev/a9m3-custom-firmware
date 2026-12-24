@@ -69,7 +69,7 @@ SECTIONS {
             undefined = sorted(s.name for s in symbols.iter_symbols() if s.name and s['st_shndx'] == 'SHN_UNDEF')
         self.assertTrue(undefined)
         self.assertEqual(files[pack.LIB]['imports'], sorted(f'{s}@GLIBC_2.17' for s in undefined))
-        self.assertEqual(files[pack.LIB]['needed'], ['libc.so.6', 'libpthread.so.0'])
+        self.assertEqual(files[pack.LIB]['needed'], ['libc.so.6', 'libdl.so.2', 'libpthread.so.0'])
         self.assertEqual(files['pilot-fixture.so']['loads'], 4)
         self.assertEqual(files[pack.CP]['machine'], 'EM_ARM')
         self.assertEqual(self.entry, HANDLER | 1)

@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "internal.h"
+#include "cp_ranges.h"
 #include <fcntl.h>
 #include <stdio.h>
 #include <string.h>
@@ -66,16 +67,16 @@ static int ready(unsigned *count)
     return 0;
 }
 
-/* Caller holds CP lock and checked the complete span. Small reads have
- * guards on both sides within one page. Large reads require a contiguous
+/* Caller holds CP lock and checked the complete span. Small transfers have
+ * guards on both sides within one page. Large transfers require a contiguous
  * pair. mlock + PFN checks are not equivalent to a kernel DMA mapping. */
-static PilotStatus transfer_once(uint64_t bus, void *out, size_t n)
+static PilotStatus transfer_once(uint64_t bus, void *buf, size_t n, int is_write)
 {
     uint64_t ctr;
     __asm__ volatile("mrs %0, ctr_el0" : "=r"(ctr));
     if (sysconf(_SC_PAGESIZE) != PAGE || ((ctr >> 16) & 15) != 4)
         return PILOT_STATUS_UNSUPPORTED;
-    if (!n || n > PAGE || !out) return PILOT_STATUS_RANGE;
+    if (!n || n > PAGE || !buf) return PILOT_STATUS_RANGE;
     size_t bytes = n <= PAGE - LINE*2 ? PAGE : 2*PAGE;
     size_t offset = ((bytes - n) / 2) & ~(size_t)(LINE - 1);
     unsigned char *p = mmap(NULL, bytes, PROT_READ | PROT_WRITE,
@@ -87,24 +88,30 @@ static PilotStatus transfer_once(uint64_t bus, void *out, size_t n)
     unsigned before, after;
     if (mlock(p, bytes)) goto finish;
     memset(p, GUARD, bytes);
+    if (is_write) memcpy(p + offset, buf, n);
     pm = open("/proc/self/pagemap", O_RDONLY | O_CLOEXEC);
     if (pm < 0) goto finish;
     uint64_t pa = physical(pm, p, bytes);
     if (!pa) goto finish;
-    fd = open("/dev/pcidma", O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    fd = open("/dev/pcidma", (is_write ? O_RDWR : O_RDONLY) | O_CLOEXEC | O_NOFOLLOW);
     if (fd < 0 || fstat(fd, &st) || !S_ISCHR(st.st_mode) || st.st_rdev != makedev(240,1))
         goto finish;
-    struct transfer rd = {0, 7, 0, 0, (uint32_t)n, bus, pa + offset};
+    struct transfer xfer = {
+        .pcie = 0, .channel = 7, .direction = (uint8_t)(is_write ? 1u : 0u), .pad = 0,
+        .size = (uint32_t)n,
+        .src = is_write ? (pa + offset) : bus,
+        .dst = is_write ? bus : (pa + offset),
+    };
     sync_pages(p, bytes);
     if (!ready(&before) || physical(pm, p, bytes) != pa) goto finish;
     result = PILOT_STATUS_IO;
-    int rc = ioctl(fd, _IOW('P', 1, struct transfer), &rd); /* once, even on EINTR */
+    int rc = ioctl(fd, _IOW('P', 1, struct transfer), &xfer); /* once, even on EINTR */
     int balanced = ready(&after) && after == before + 1u;
-    sync_pages(p, bytes);
+    if (!is_write) sync_pages(p, bytes);
     if (rc || !balanced || physical(pm, p, bytes) != pa) goto finish;
     for (size_t i = 0; i < bytes; ++i)
         if ((i < offset || i >= offset + n) && p[i] != GUARD) goto finish;
-    memcpy(out, p + offset, n);
+    if (!is_write) memcpy(buf, p + offset, n);
     result = PILOT_STATUS_OK;
 finish:
     if (fd >= 0) close(fd);
@@ -117,7 +124,20 @@ finish:
 PilotStatus a9m3_dma_read(uint64_t bus, void *out, size_t n)
 {
     if (!a9m3_cp_allowed(bus, n)) return PILOT_STATUS_RANGE;
-    return transfer_once(bus, out, n);
+    return transfer_once(bus, out, n, 0);
+}
+
+PilotStatus a9m3_dma_write(uint64_t bus, const void *in, size_t n)
+{
+    if (!in || !n) return PILOT_STATUS_INVALID_ARGUMENT;
+    if (a9m3_write_class(bus, n) != A9_DATA) return PILOT_STATUS_RANGE;
+    return transfer_once(bus, (void *)in, n, 1);
+}
+
+PilotStatus a9m3_dma_read_status(void *out, size_t n)
+{
+    if (!out || n != PILOT_A9M3_CP_STATUS_BYTES) return PILOT_STATUS_INVALID_ARGUMENT;
+    return transfer_once(PILOT_A9M3_CP_STATUS_VA, out, n, 0);
 }
 
 #ifdef PILOT_A9M3_TEST
@@ -127,7 +147,7 @@ PilotStatus a9m3_test_tail(void)
 {
     unsigned char tail[32];
     const unsigned char zeros[32] = {0};
-    PilotStatus rc = transfer_once(0x014efc58, tail, sizeof tail);
+    PilotStatus rc = transfer_once(0x014efc58, tail, sizeof tail, 0);
     if (rc) return rc;
     return memcmp(tail, zeros, sizeof tail) ? PILOT_STATUS_CONFLICT : PILOT_STATUS_OK;
 }

@@ -164,7 +164,10 @@ static uint32_t next_seq(void) {
 /* Private replies are observed by the existing imaging receiver. Never ask
  * the factory sender to hold its imaging-wide mutex until a private ACK. */
 #include "ap_reply_mailbox.h"
-static a9clut_mailbox private_reply;
+static a9clut_mailbox private_reply, record_reply;
+static a9clut_mailbox *mailbox_for(uint8_t op) {
+    return op == A9CLUT_OP_RECORD_GET || op == A9CLUT_OP_RECORD_PUT ? &record_reply : &private_reply;
+}
 extern int32_t clut_recv_imaging(uint32_t, void **, uint32_t);
 extern uint32_t clut_received_size(const void *);
 extern uint32_t clut_received_source(const void *);
@@ -172,13 +175,14 @@ static uint64_t rpc_millis(void);
 __attribute__((retain)) int32_t a9clut_recv_imaging(uint32_t queue, void **out, uint32_t timeout) {
     int32_t rc=clut_recv_imaging(queue,out,timeout);
     if (!rc && queue==0x80020002u && out && *out &&
-        __atomic_load_n(&private_reply.state,__ATOMIC_ACQUIRE)==MB_WAIT &&
+        (__atomic_load_n(&private_reply.state,__ATOMIC_ACQUIRE)==MB_WAIT ||
+         __atomic_load_n(&record_reply.state,__ATOMIC_ACQUIRE)==MB_WAIT) &&
         clut_received_source(*out)==A9CLUT_IPC_MQ_ID &&
         clut_received_size(*out)==sizeof(a9clut_rpc_reply)) {
         const a9clut_rpc_reply *p=*out;
         uint64_t received=(p->op==A9CLUT_OP_BUILD_ID && p->api_id==A9CLUT_IPC_API_ID &&
                            p->magic==A9CLUT_RPC_MAGIC && p->msg_type==1) ? rpc_millis() : 0;
-        (void)mb_deliver(&private_reply,p,sizeof(*p),received);
+        (void)mb_deliver(mailbox_for(p->op),p,sizeof(*p),received);
     }
     return rc;  /* original receiver retains ownership, including of private replies */
 }
@@ -198,7 +202,8 @@ static int32_t rpc_call(const void *req, size_t req_len, a9clut_rpc_reply *rep, 
     ap_zero(rep, sizeof(*rep));
     uint64_t start=rpc_millis();
     if (!start) return AP_REPLY_UNCERTAIN;
-    if (!mb_begin(&private_reply,hdr->seq,hdr->op)) return AP_MAILBOX_BUSY;
+    a9clut_mailbox *mailbox = mailbox_for(hdr->op);
+    if (!mb_begin(mailbox,hdr->seq,hdr->op)) return AP_MAILBOX_BUSY;
     clut_exec_infra_cmd(A9CLUT_IPC_MQ_ID, req, req_len, 0, NULL, 0);
     for (unsigned i=0;i<=200;i++) {
         uint64_t now=rpc_millis();
@@ -206,7 +211,7 @@ static int32_t rpc_call(const void *req, size_t req_len, a9clut_rpc_reply *rep, 
         int expired = now-start>=1000u;
         if (expired && hdr->op!=A9CLUT_OP_BUILD_ID) break;
         uint64_t received=0;
-        if (mb_take(&private_reply,rep,&received)) {
+        if (mb_take(mailbox,rep,&received)) {
             if (expired && (received<start || received-start>=1000u)) {
                 /* A late (or undated) frame is not a valid probe observation. */
                 ap_zero(rep,sizeof(*rep));
@@ -217,7 +222,7 @@ static int32_t rpc_call(const void *req, size_t req_len, a9clut_rpc_reply *rep, 
         if (expired) break; /* never wait longer for an unreceived ID */
         if (i!=200) (void)clut_usleep(5000u);
     }
-    mb_expire(&private_reply);
+    mb_expire(mailbox);
     return AP_REPLY_UNCERTAIN;
 }
 
@@ -284,6 +289,76 @@ __attribute__((retain)) int32_t a9clut_ap_read_cp_build_id(uint8_t out[16]) {
     int32_t rc = request_build_id(power_session(), out, NULL);
     return rc == AP_MAILBOX_BUSY ? A9CLUT_ST_BUSY : rc;
 }
+
+#ifdef A9CLUT_PILOT_RECORD
+#include "../../../sdk/pilot.h"
+_Static_assert(PILOT_CP_RECORD_BYTES == A9CLUT_RECORD_BYTES, "record wire size");
+
+/* The transport returns only 12 record bytes plus the version per reply.
+ * Do not expose a partial snapshot to the caller. */
+static PilotStatus record_snapshot(uint32_t session, uint8_t *dst, uint32_t n,
+                                   uint32_t start, uint32_t *version) {
+    for (uint32_t off = 0; off < n; off += 12) {
+        a9clut_rpc_req_hdr req = {.msg_type=5, .op=A9CLUT_OP_RECORD_GET,
+            .api_id=A9CLUT_IPC_API_ID, .magic=A9CLUT_RPC_MAGIC, .seq=next_seq(), .arg0=start + off};
+        a9clut_rpc_reply rep;
+        if (rpc_call(&req, sizeof(req), &rep, session)) return PILOT_STATUS_IO;
+        if (off && *version != rep.bank) return PILOT_STATUS_CONFLICT;
+        *version = rep.bank;
+        cache_copy(dst + off, (uint8_t *)&rep + offsetof(a9clut_rpc_reply, style_marker),
+                   n - off < 12 ? n - off : 12);
+    }
+    return PILOT_STATUS_OK;
+}
+
+/* Private entry linked only to the matching Pilot build. Called by a worker
+ * thread in this process. No pointers or bus addresses travel over RPC. */
+__attribute__((retain)) PilotStatus a9clut_pilot_record(void *out, const void *old,
+                                                       const void *next, size_t n, uint32_t offset) {
+    static uint32_t busy;
+    static a9clut_rpc_write_req put;
+    static uint8_t snapshot[PILOT_CP_RECORD_BYTES];
+    if (!n || (!!out == !!next) || (old && out)) return PILOT_STATUS_INVALID_ARGUMENT;
+    if (offset >= sizeof snapshot || n > sizeof snapshot - offset) return PILOT_STATUS_RANGE;
+    if (__atomic_exchange_n(&busy, 1u, __ATOMIC_ACQUIRE)) return PILOT_STATUS_SYSTEM;
+    uint32_t session = power_session(), version = 0;
+    uint8_t id[16];
+    PilotStatus rc = PILOT_STATUS_DISABLED;
+    if (request_build_id(session, id, NULL)) goto done;
+    for (unsigned i=0; i<16; ++i) if (id[i] != a9clut_expected_cp_id[i]) goto done;
+    rc = record_snapshot(session, snapshot, n, offset, &version);
+    if (rc) goto done;
+    if (out) { cache_copy(out, snapshot, n); goto done; }
+    if (old && !cache_equal(old, snapshot, n)) { rc = PILOT_STATUS_CONFLICT; goto done; }
+    if (cache_equal(next, snapshot, n)) goto done;
+    if (version == UINT32_MAX) { rc = PILOT_STATUS_DISABLED; goto done; }
+    uint32_t crc = ~cache_crc_update(~0u, next, n);
+    uint32_t slice = ((uint32_t)n << 16) | offset;
+    /* A lost final reply may follow a commit. Never replay a PUT automatically. */
+    rc = PILOT_STATUS_IO;
+    for (uint32_t pos = 0; pos < n;) {
+        uint32_t chunk = n - pos;
+        if (chunk > sizeof put.data) chunk = sizeof put.data;
+        cache_copy(put.data, (const uint8_t *)next + pos, chunk);
+        put.hdr = (a9clut_rpc_req_hdr){.msg_type=5, .op=A9CLUT_OP_RECORD_PUT,
+            .api_id=A9CLUT_IPC_API_ID, .magic=A9CLUT_RPC_MAGIC, .seq=next_seq(),
+            .arg0=version, .arg1=chunk, .arg2=crc, .arg3=slice, .reserved=pos};
+        a9clut_rpc_reply ack;
+        int32_t status = rpc_call(&put, sizeof(put.hdr) + chunk, &ack, session);
+        if (status == A9CLUT_ST_STALE) { rc = PILOT_STATUS_CONFLICT; goto done; }
+        pos += chunk;
+        if (status || ack.bank != version + (pos == n) || ack.style_marker != crc ||
+            ack.gen_lo != pos || ack.gen_hi != slice) goto done;
+    }
+    uint32_t observed = 0;
+    if (!record_snapshot(session, snapshot, n, offset, &observed) && observed == version + 1u &&
+        cache_equal(snapshot, next, n)) rc = PILOT_STATUS_OK;
+ done:
+    __atomic_store_n(&busy, 0u, __ATOMIC_RELEASE);
+    return rc;
+}
+
+#endif
 
 /* Only the serialized owner probes and uses this cache. A fresh diagnostic
  * read uses the transport independently and never changes this decision. */

@@ -58,7 +58,8 @@ def build_cp_elf(tmpdir: Path, *, st_source: Path | None = None, photo_tasks=Fal
         "-Wall", "-Wextra", "-Werror", "-std=c11",
         *(["-DA9CLUT_PHOTO_TASKS=1"] if photo_tasks else []),
         *(["-DA9PHOTO_INLINE_RESEARCH=1"] if inline_research else []),
-        f"-I{COMMON}", f"-I{CP_DIR}", "-c",
+        f"-I{COMMON}", f"-I{CP_DIR}",
+        f"-I{ROOT / 'sdk'}", f"-I{ROOT / 'native' / 'pilot'}", "-c",
     ]
     objs = []
     for src in [
@@ -70,6 +71,7 @@ def build_cp_elf(tmpdir: Path, *, st_source: Path | None = None, photo_tasks=Fal
         CP_DIR / "evf_grid.c",
         CP_DIR / "evf_direct.c",
         CP_DIR / "rpc_handler.c",
+        CP_DIR / "pilot_uipc_v4.c",
         *([CP_DIR/'photo_inline_directory.c', CP_DIR/'photo_receive_prepare.c', COMMON/'photo_inline_codec.c', COMMON/'p4_json.c'] if inline_research else []),
         *([CP_DIR / "photo_task.c"] if photo_tasks else []),
         *([CP_DIR / "photo_settings_job.c", CP_DIR / "photo_book_owner.c"] if photo_tasks and inline_research else []),

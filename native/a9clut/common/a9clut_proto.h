@@ -63,6 +63,11 @@ typedef struct __attribute__((packed)) {
 
 _Static_assert(sizeof(a9clut_p3_header) == A9CLUT_P3_HDR_BYTES, "P3 header must be 128 bytes");
 
+/* Record v2. PUT arg0 = expected generation, arg1 = frame bytes, arg2 = CRC32
+ * of the entire replacement, arg3 = length:offset (two 16-bit integers),
+ * reserved = progress within that replacement. GET arg0 = record offset. */
+#define A9CLUT_RECORD_BYTES 4096u
+
 /* RPC opcodes */
 enum a9clut_rpc_op {
     A9CLUT_OP_PING        = 1u, /* Query CP readiness and active bank/marker/generation */
@@ -79,7 +84,10 @@ enum a9clut_rpc_op {
     A9CLUT_OP_BUILD_ID    = 11u, /* Read-only: 16 ID bytes at reply +16, no body */
     /* Distinct opcodes: an old CP rejects the request before activation. */
     A9CLUT_OP_LIBRARY_COMMIT = 12u, /* COMMIT + library source, always activate */
-    A9CLUT_OP_LIBRARY_SELECT = 13u  /* SELECT + library source */
+    A9CLUT_OP_LIBRARY_SELECT = 13u, /* SELECT + library source */
+    A9CLUT_OP_RECORD_GET = 14u, /* reply: version and up to 12 data bytes */
+    /* 15 was v1 prefix-only PUT. A v1 peer must reject the new wire format. */
+    A9CLUT_OP_RECORD_PUT = 16u  /* v2 conditional update of a private record slice */
 };
 
 /* RPC status codes (0 = OK) */
@@ -106,7 +114,7 @@ typedef struct __attribute__((packed)) {
     uint32_t arg1;          /* +0x10: op-specific (chunk_len / strength / flags) */
     uint32_t arg2;          /* +0x14: op-specific (gen_lo / crc32 / slot) */
     uint32_t arg3;          /* +0x18: op-specific (gen_hi / reserved) */
-    uint32_t reserved;      /* +0x1C: SELECT fixed request size; otherwise 0 */
+    uint32_t reserved;      /* +0x1C: SELECT size or record PUT progress; otherwise 0 */
 } a9clut_rpc_req_hdr;
 
 _Static_assert(sizeof(a9clut_rpc_req_hdr) == 32, "RPC req header must be 32 bytes");
