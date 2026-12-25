@@ -139,6 +139,7 @@ def audit_appfw(manifest: dict) -> None:
     assert hex(struct.unpack_from("<Q", raw, builder.va_to_file_off(0x5435C60))[0]) == syms["clut_c6_dispatch"]
     assert hex(struct.unpack_from("<Q", raw, builder.va_to_file_off(0x5435CC8))[0]) == syms["clut_c7_dispatch"]
     assert hex(struct.unpack_from("<Q", raw, builder.va_to_file_off(0x5459268))[0]) == syms["clut_power_on"]
+    assert hex(struct.unpack_from("<Q", raw, builder.va_to_file_off(0x5459150))[0]) == syms["clut_power_off"]
     assert hex(struct.unpack_from("<Q", raw, builder.va_to_file_off(0x5494AA8))[0]) == syms["clut_snd_init"]
 
     print(f"[PASS] Combined appFw.so ELF audit ({len(raw):,} B, 10 PHDRs, {k_new}/{builder.STOCK_JMPREL_SZ//24} new relocs)")

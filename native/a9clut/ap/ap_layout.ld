@@ -18,6 +18,8 @@ EXTERN(
     a9clut_hook_leaf_402f
     a9clut_hook_capture_cmd
     a9clut_hook_power_resume
+    a9clut_hook_power_on
+    a9clut_hook_power_off
     a9clut_hook_power_quiesce
     a9clut_tramp_t1_insert
     a9clut_tramp_t2_insert
@@ -27,6 +29,7 @@ EXTERN(
     a9clut_tramp_t6_insert
     a9clut_tramp_t7_insert
     a9clut_tramp_power_on
+    a9clut_tramp_power_off
     a9clut_tramp_snd_init
     a9clut_tramp_leaf_402f
     a9clut_tramp_capture_cmd
@@ -167,6 +170,7 @@ clut_live_next_table         = 0x02865dc4;
 clut_orig_live_send          = 0x032c996c;
 clut_orig_still_batch_entry  = 0x032c79ac;
 clut_orig_capture_cmd        = 0x03325bf0;
+clut_orig_sequence_power_off = 0x031ff3c8;
 
 clut_orig_t1_insert          = 0x01d4a0ec;
 clut_orig_t2_insert          = 0x01d4a340;

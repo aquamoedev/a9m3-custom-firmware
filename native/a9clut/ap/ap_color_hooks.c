@@ -155,10 +155,18 @@ uintptr_t a9clut_enter_still_settings_from_source(void *settings, void *result,
                                                   uintptr_t outer, uintptr_t carrier) {
     /* Still look for an existing owner on a vetoed nested call, so it
      * cannot borrow that owner's identity while it formats. */
-    struct still_send *s=claim_still(settings,still_source_veto(outer,carrier));
-    if (!s) return clut_orig_still_batch_entry(settings,result);
-    uintptr_t native=clut_orig_still_batch_entry(settings,result);
-    __atomic_store_n(&s->owner,0,__ATOMIC_RELEASE);
+    int veto = still_source_veto(outer, carrier);
+    int direct_st = !veto && settings && !((uintptr_t)settings & 3u) &&
+        ordinary_space(settings) &&
+        a9clut_source_is_direct_st(word_le((const uint8_t *)settings + 0xf0),
+                                   word_le((const uint8_t *)settings + 0xf4));
+    struct still_send *s = claim_still(settings, veto);
+    uintptr_t native = clut_orig_still_batch_entry(settings, result);
+    if (s) {
+        __atomic_store_n(&s->owner, 0, __ATOMIC_RELEASE);
+        return native;
+    }
+    if (direct_st) a9clut_note_direct_st_ready();
     return native;
 }
 
@@ -277,6 +285,30 @@ void a9clut_hook_power_resume(void) {
 #if !defined(A9CLUT_LIBRARY_ONLY) && !defined(A9CLUT_NATIVE_SCALARS)
     a9clut_arm_saved_restore();
 #endif
+}
+
+void a9clut_hook_power_on(void) {
+    /* On A9M3 mem suspend/resume, Linux AP keeps RAM while CP cold-boots.
+     * Ensure stale CP state from the prior session is invalidated even if
+     * power-off bypassed PCM/sequence_power_off, then enqueue async restore
+     * on the sequence manager (zero blocking I/O or IPC on this thread). */
+#if !defined(A9CLUT_LIBRARY_ONLY) && !defined(A9CLUT_NATIVE_SCALARS)
+    a9clut_ap_power_on_diag();
+    if (a9clut_session_needs_quiesce()) {
+        a9clut_hook_power_quiesce();
+    }
+    a9clut_hook_power_resume();
+    a9clut_schedule_saved_restore();
+#else
+    a9clut_hook_power_resume();
+#endif
+}
+
+void a9clut_hook_power_off(void) {
+#if !defined(A9CLUT_LIBRARY_ONLY) && !defined(A9CLUT_NATIVE_SCALARS)
+    a9clut_ap_power_off_diag();
+#endif
+    a9clut_hook_power_quiesce();
 }
 
 void a9clut_hook_power_quiesce(void) {

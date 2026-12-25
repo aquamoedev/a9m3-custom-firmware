@@ -60,7 +60,7 @@ a9clut_tramp_power_on:
     stp     x19, x30, [sp, #-16]!
     mov     x19, x0
     bl      clut_chain_sequence_power_on
-    bl      a9clut_hook_power_resume
+    bl      a9clut_hook_power_on
     ldp     x19, x30, [sp], #16
     ret
 
@@ -74,6 +74,17 @@ a9clut_tramp_snd_init:
     bl      a9clut_hook_power_resume
     ldp     x19, x30, [sp], #16
     ret
+
+/* 2c. Power-off / mem-suspend trampoline (0x5459150 -> 0x031ff3c8) */
+    .global a9clut_tramp_power_off
+    .type a9clut_tramp_power_off, %function
+a9clut_tramp_power_off:
+    stp     x19, x30, [sp, #-16]!
+    mov     x19, x0
+    bl      a9clut_hook_power_off
+    mov     x0, x19
+    ldp     x19, x30, [sp], #16
+    b       clut_orig_sequence_power_off
 
 /* 3. Color pipeline, UI & lifecycle direct trampolines */
     .global a9clut_tramp_leaf_402f
