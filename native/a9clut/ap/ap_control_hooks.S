@@ -35,6 +35,15 @@ a9clut_get_aslr_base:
     ret
 .endm
 
+#ifdef A9OG_MOVIE_FRAMEWORK
+MAKE_CLUT_MAP_HOOK a9clut_tramp_t1_insert, clut_chain_t1_insert, clut_orig_t1_insert, a9clut_t1_entries, (4 * 16)
+MAKE_CLUT_MAP_HOOK a9clut_tramp_t2_insert, clut_chain_t2_insert, clut_orig_t2_insert, a9clut_t2_entries, (20 * 16)
+MAKE_CLUT_MAP_HOOK a9clut_tramp_t3_insert, clut_chain_t3_insert, clut_orig_t3_insert, a9clut_t3_entries, (5 * 16)
+MAKE_CLUT_MAP_HOOK a9clut_tramp_t4_insert, clut_chain_t4_insert, clut_orig_t4_insert, a9clut_t4_entries, (1 * 16)
+MAKE_CLUT_MAP_HOOK a9clut_tramp_t5_insert, clut_chain_t5_insert, clut_orig_t5_insert, a9clut_t5_entries, (5 * 8)
+MAKE_CLUT_MAP_HOOK a9clut_tramp_t6_insert, clut_chain_t6_insert, clut_orig_t6_insert, a9clut_t6_entries, (20 * 8)
+MAKE_CLUT_MAP_HOOK a9clut_tramp_t7_insert, clut_chain_t7_insert, clut_orig_t7_insert, a9clut_t7_entries, (5 * 8)
+#else
 MAKE_CLUT_MAP_HOOK a9clut_tramp_t1_insert, clut_chain_t1_insert, clut_orig_t1_insert, a9clut_t1_entries, (3 * 16)
 MAKE_CLUT_MAP_HOOK a9clut_tramp_t2_insert, clut_chain_t2_insert, clut_orig_t2_insert, a9clut_t2_entries, (17 * 16)
 MAKE_CLUT_MAP_HOOK a9clut_tramp_t3_insert, clut_chain_t3_insert, clut_orig_t3_insert, a9clut_t3_entries, (4 * 16)
@@ -42,6 +51,7 @@ MAKE_CLUT_MAP_HOOK a9clut_tramp_t4_insert, clut_chain_t4_insert, clut_orig_t4_in
 MAKE_CLUT_MAP_HOOK a9clut_tramp_t5_insert, clut_chain_t5_insert, clut_orig_t5_insert, a9clut_t5_entries, (4 * 8)
 MAKE_CLUT_MAP_HOOK a9clut_tramp_t6_insert, clut_chain_t6_insert, clut_orig_t6_insert, a9clut_t6_entries, (17 * 8)
 MAKE_CLUT_MAP_HOOK a9clut_tramp_t7_insert, clut_chain_t7_insert, clut_orig_t7_insert, a9clut_t7_entries, (4 * 8)
+#endif
 
 /* 2. Power-on / mem-resume chained trampoline (0x5459268) */
     .global a9clut_tramp_power_on

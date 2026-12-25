@@ -18,9 +18,13 @@
 #define A9OG_AP_SCREEN_1B_TITLE  0x02006069u
 #define A9OG_AP_SCREEN_1B_ID     0x001Bu
 #define A9OG_AP_SCREEN_1B_GROUP  5u
-#define A9OG_AP_SLOT_INSERT_IDX  5u /* between 0x204 (idx 4) and 0x210 (idx 5->6) */
+#define A9OG_AP_SCREEN_1B_T5_GRP 0x075Eu /* Stock T5 group shared by 0x204/0x210 */
+#define A9OG_AP_SLOT_INSERT_IDX  5u /* RAM clone insert index (between 0x204 and 0x210) */
+#define A9OG_AP_SLOT_APPEND_IDX  6u /* Static in-place Screen 0x1B append index (after 0x210) */
 #define A9OG_AP_STOCK_SLOTS      6u
 #define A9OG_AP_CLONED_SLOTS     7u
+#define A9OG_SCENE_SETTING_LIST  0x02D3u /* Native Sony scr7001_1005 option list */
+#define A9OG_SCENE_INVALID       0x048Bu
 
 /* Private menu/option/text IDs (strictly after a9clut 0x5A6 / 0x1435 / 0x0200AB81) */
 #define A9OG_MENU_MOVIE_SPEC     0x05A7u
@@ -137,6 +141,21 @@ typedef struct __attribute__((packed)) {
 _Static_assert(sizeof(a9og_option_rec_t) == 0xB0u, "OG option record must be 0xB0 bytes");
 _Static_assert(sizeof(a9og_leaf_rec_t) == 0xC0u, "OG leaf record must be 0xC0 bytes");
 
+typedef struct __attribute__((packed)) {
+    uint32_t id;
+    uint32_t title_id;
+    uint64_t flags08[4];
+    uint64_t pad28;
+    uint64_t neg30;
+    uint64_t neg38;
+    uint64_t avail_cb;
+    uint64_t pad48[2];
+    uint64_t flags58;
+    uint64_t flags60;
+} a9og_profile_rec_t;
+
+_Static_assert(sizeof(a9og_profile_rec_t) == 0x68u, "OG profile record must be 0x68 bytes");
+
 /* Volatile AP Open Gate session controller state */
 typedef struct {
     uint32_t seq;
@@ -154,6 +173,7 @@ typedef struct {
 
 extern a9og_option_rec_t       a9og_menu_options[A9OG_OPT_COUNT];
 extern a9og_leaf_rec_t         a9og_movie_spec_leaf;
+extern a9og_profile_rec_t      a9og_movie_spec_profile;
 extern a9og_screen_1b_cloned_t a9og_screen_1b_cloned;
 
 /* Initialization & menu callbacks */

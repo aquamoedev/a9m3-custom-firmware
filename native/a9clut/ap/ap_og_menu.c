@@ -111,8 +111,8 @@ a9og_leaf_rec_t a9og_movie_spec_leaf = {
     .pad10          = 0xffffffffu,
     .invalid_parent = 0x973u,
     .alias18        = 0x2000000120000001ULL,
-    .scene1         = 0x48bu,
-    .scene2         = 0x48bu,
+    .scene1         = A9OG_SCENE_SETTING_LIST,
+    .scene2         = A9OG_SCENE_INVALID,
     .flags28        = { 0x0001000100010101ULL, 0x0001000100010001ULL,
                         0x0001000100010001ULL, 0x0001000100010001ULL,
                         0x0001000100010001ULL },
@@ -129,6 +129,20 @@ a9og_leaf_rec_t a9og_movie_spec_leaf = {
     .enable_cb      = (uintptr_t)a9og_menu_enable_cb,
     .tag_b8         = 0x4103u,
     .parent_bc      = 0x973u,
+};
+
+A9OG_RW_SEC
+a9og_profile_rec_t a9og_movie_spec_profile = {
+    .id       = A9OG_MENU_MOVIE_SPEC,
+    .title_id = 0x0200a003u,
+    .flags08  = { 0x000100010200a003ULL, 0x0000000000000001ULL,
+                  0x0001000100010001ULL, 0x0000000000010000ULL },
+    .pad28    = 1ULL,
+    .neg30    = 0xffffffffffffffffULL,
+    .neg38    = 0xffffffffffffffffULL,
+    .avail_cb = (uintptr_t)a9og_menu_avail_cb,
+    .flags58  = 0x0000001900004103ULL,
+    .flags60  = 0x0000333700000858ULL,
 };
 
 A9OG_RW_SEC

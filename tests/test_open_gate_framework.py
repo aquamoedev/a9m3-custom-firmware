@@ -29,9 +29,11 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from capstone import Cs, CS_ARCH_ARM, CS_ARCH_ARM64, CS_MODE_ARM, CS_MODE_THUMB
 from elftools.elf.elffile import ELFFile
 import unicorn as uc
 from unicorn import arm_const as A
+from unicorn import arm64_const as A64
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -279,8 +281,11 @@ static void run_screen_1b_test(const uint8_t *stock_1b) {
 
     /* Leaf & option descriptors sanity */
     CHECK(a9og_movie_spec_leaf.title_id == A9OG_TXT_TITLE);
+    CHECK(a9og_movie_spec_leaf.scene1 == A9OG_SCENE_SETTING_LIST);
+    CHECK(a9og_movie_spec_leaf.scene2 == A9OG_SCENE_INVALID);
     CHECK(a9og_movie_spec_leaf.opt_count == A9OG_OPT_COUNT);
     CHECK(a9og_movie_spec_leaf.opt_array == (uintptr_t)a9og_menu_options);
+    CHECK(a9og_movie_spec_profile.id == A9OG_MENU_MOVIE_SPEC);
     CHECK(a9og_menu_options[0].option_id == A9OG_OPT_OFF && a9og_menu_options[0].raw_val == 0u);
     CHECK(a9og_menu_options[1].option_id == A9OG_OPT_4K32 && a9og_menu_options[1].raw_val == 1u);
     CHECK(a9og_menu_options[2].option_id == A9OG_OPT_57K32 && a9og_menu_options[2].raw_val == 2u);
@@ -859,6 +864,169 @@ class OpenGateFrameworkTest(unittest.TestCase):
         self.assertIn("Arcane Lantern", tables_txt)
         self.assertIn("https://github.com/ArcaneLantern", tables_txt)
         self.assertIn("GPL-3.0-only", tables_txt)
+
+    # ---------- Pillar 6: Combined Packager (--experimental-open-gate) & Default Invariance ----------
+    def test_6_combined_packager_experimental_open_gate(self):
+        if not (STOCK_APPFW.exists() and STOCK_CPAPP.exists() and comb.STOCK_APP_DIR.exists()):
+            self.skipTest("unpacked stock firmware directory absent")
+
+        out_og = self.tmp / "combined_og"
+        manifest_og = comb.build_all(out_og, experimental_open_gate=True)
+        self.assertTrue(manifest_og.get("experimental_open_gate"))
+        self.assertEqual(manifest_og["uxc_string_count"], len(comb.UXC_STRINGS_WITH_OG))
+        self.assertEqual(manifest_og["uxc_banks_patched"], 68)
+        self.assertEqual(manifest_og["cp_record"]["cp_build_id"], manifest_og["cpapp"]["build_id"])
+
+        # 6a) Audit patched appFw.so (Screen 0x1B slot 6, 0x1C9C864 == cmp w1, #0x5a7, RELA slot)
+        ap_raw = (out_og / "lib" / "appFw.so").read_bytes()
+        s1b_off = comb.va_to_file_off(comb.SCREEN1B_VA)
+        self.assertEqual(struct.unpack_from("<I", ap_raw, s1b_off + 8)[0], 7)
+        # Stock slots 0..5 untouched verbatim
+        self.assertEqual(ap_raw[s1b_off + 16 : s1b_off + 16 + 6 * 24], STOCK_SCREEN_1B_FIXTURE[16:])
+        og_leaf_va = int(manifest_og["appFw"]["symbols"]["og_movie_spec_leaf"], 16)
+        self.assertEqual(struct.unpack_from("<QQQ", ap_raw, s1b_off + 0xA0), (0x5A7, og_leaf_va, 0))
+        self.assertEqual(struct.unpack_from("<I", ap_raw, 0x1C9C864)[0], 0x71169C3F)
+
+        # Verify Screen 0x1B slot 6 leaf_ptr relocation is present in .rela.dyn
+        with (out_og / "lib" / "appFw.so").open("rb") as fp:
+            ef = ELFFile(fp)
+            self.assertEqual(ef.num_segments(), 10)
+            rela = ef.get_section_by_name(".rela.dyn")
+            found_s1b_reloc = False
+            for r in rela.iter_relocations():
+                if r["r_offset"] == comb.SCREEN1B_VA + 0xA8:
+                    self.assertEqual(r["r_info_type"], comb.R_AARCH64_RELATIVE)
+                    self.assertEqual(r["r_addend"], og_leaf_va)
+                    found_s1b_reloc = True
+                    break
+            self.assertTrue(found_s1b_reloc, "missing R_AARCH64_RELATIVE for Screen 0x1B slot 6")
+
+        # 6b) Audit linked replay-symbols/a9clut_ap.elf T1..T7 tables & replay OG AP hooks in AArch64 Unicorn
+        ap_elf = out_og / "replay-symbols" / "a9clut_ap.elf"
+        ap_syms = comb.read_elf_syms(ap_elf)
+        with ap_elf.open("rb") as fp:
+            ef = ELFFile(fp)
+            symtab = ef.get_section_by_name(".symtab")
+            for sym_name, expected_bytes in [
+                ("a9clut_t1_entries", 4 * 16),
+                ("a9clut_t2_entries", 20 * 16),
+                ("a9clut_t3_entries", 5 * 16),
+                ("a9clut_t5_entries", 5 * 8),
+                ("a9clut_t6_entries", 20 * 8),
+                ("a9clut_t7_entries", 5 * 8),
+            ]:
+                (s,) = symtab.get_symbol_by_name(sym_name)
+                self.assertEqual(s["st_size"], expected_bytes, f"{sym_name} size mismatch")
+
+            # Load linked a9clut_ap.elf into AArch64 Unicorn at ASLR bias 0x20000000
+            bias = 0x20000000
+            mu64 = uc.Uc(uc.UC_ARCH_ARM64, uc.UC_MODE_ARM)
+            mu64.mem_map(bias + comb.CLUT_RX_VA, comb.CLUT_RX_SZ)
+            mu64.mem_map(bias + comb.CLUT_RW_VA, comb.CLUT_RW_SZ)
+            stack_top = bias + 0x0C080000
+            sentinel = bias + 0x0E000000
+            mu64.mem_map(bias + 0x0C000000, 0x100000)
+            mu64.mem_map(sentinel, 0x1000)
+            for sec in ef.iter_sections():
+                if (sec["sh_flags"] & 0x2) and sec["sh_size"] > 0 and sec["sh_type"] != "SHT_NOBITS":
+                    mu64.mem_write(bias + sec["sh_addr"], sec.data())
+            rela = ef.get_section_by_name(".rela.dyn")
+            if rela is not None:
+                for r in rela.iter_relocations():
+                    self.assertEqual(r["r_info_type"], comb.R_AARCH64_RELATIVE)
+                    mu64.mem_write(bias + r["r_offset"], struct.pack("<Q", bias + r["r_addend"]))
+
+        def call64(sym: str, x0: int = 0) -> int:
+            mu64.reg_write(A64.UC_ARM64_REG_SP, stack_top)
+            mu64.reg_write(A64.UC_ARM64_REG_LR, sentinel)
+            mu64.reg_write(A64.UC_ARM64_REG_X0, x0)
+            mu64.emu_start(bias + ap_syms[sym], sentinel, timeout=2_000_000)
+            self.assertEqual(mu64.reg_read(A64.UC_ARM64_REG_PC), sentinel)
+            return mu64.reg_read(A64.UC_ARM64_REG_X0)
+
+        call64("a9og_ap_init")
+        self.assertEqual(call64("a9og_menu_getter"), MODE_OFF)
+        call64("a9og_menu_setter", MODE_57K32)
+        self.assertEqual(call64("a9og_menu_getter"), MODE_57K32)
+        # Standby quiesce MUST reset volatile Open Gate selection back to OFF (zero I/O)
+        call64("a9clut_hook_power_quiesce")
+        self.assertEqual(call64("a9og_menu_getter"), MODE_OFF)
+
+        # 6c) Audit all 68 UXC banks + real stock libObj.so @ 0x123560 lookup of all OG strings
+        uxc_dir = out_og / "share" / "app"
+        banks = sorted(uxc_dir.glob("string_*_*.uxc"))
+        self.assertEqual(len(banks), 68)
+        for b in banks:
+            raw_b = b.read_bytes()
+            self.assertEqual(raw_b[:4], b"uxc\x07")
+            cnt, rem = divmod(struct.unpack_from("<I", raw_b, 12)[0], 0x1001)
+            self.assertEqual(rem, 0)
+            self.assertEqual(cnt & 1, 0)
+
+        libobj = comb.STOCK_FW / "lib" / "libObj.so"
+        if libobj.exists():
+            mu_obj = uc.Uc(uc.UC_ARCH_ARM64, uc.UC_MODE_ARM)
+            base_obj, bank_va, stk_va, ret_va = 0x20000000, 0x30000000, 0x38000000, 0x3F000000
+            with libobj.open("rb") as fp:
+                ef_obj = ELFFile(fp)
+                for seg in ef_obj.iter_segments():
+                    if seg["p_type"] != "PT_LOAD":
+                        continue
+                    va = (base_obj + seg["p_vaddr"]) & ~0xFFF
+                    end = ((base_obj + seg["p_vaddr"] + seg["p_memsz"]) + 0xFFF) & ~0xFFF
+                    mu_obj.mem_map(va, end - va)
+                    mu_obj.mem_write(base_obj + seg["p_vaddr"], seg.data())
+            mu_obj.mem_map(bank_va, 0x200000)
+            mu_obj.mem_map(stk_va, 0x10000)
+            mu_obj.mem_map(ret_va, 0x1000)
+
+            def lookup_uxc(bank_bytes: bytes, sid: int) -> str:
+                mu_obj.mem_write(bank_va, bank_bytes)
+                mu_obj.reg_write(A64.UC_ARM64_REG_SP, stk_va + 0x8000)
+                mu_obj.reg_write(A64.UC_ARM64_REG_LR, ret_va)
+                mu_obj.reg_write(A64.UC_ARM64_REG_X0, bank_va + 8)
+                mu_obj.reg_write(A64.UC_ARM64_REG_X1, sid - 0x1E00A000)
+                mu_obj.emu_start(base_obj + 0x123560, ret_va, timeout=2_000_000)
+                ptr = mu_obj.reg_read(A64.UC_ARM64_REG_X0)
+                self.assertNotEqual(ptr, 0)
+                rec_id = struct.unpack("<I", bytes(mu_obj.mem_read(ptr, 4)))[0]
+                self.assertEqual(rec_id, sid)
+                return bytes(mu_obj.mem_read(ptr + 4, 256)).split(b"\x00", 1)[0].decode("utf-8")
+
+            zh_b = (uxc_dir / "string_simplifiedchinese_horizontal.uxc").read_bytes()
+            en_b = (uxc_dir / "string_english_horizontal.uxc").read_bytes()
+            for sid, zh_exp, en_exp in comb.UXC_STRINGS_WITH_OG:
+                self.assertEqual(lookup_uxc(zh_b, sid), zh_exp)
+                self.assertEqual(lookup_uxc(en_b, sid), en_exp)
+
+        # 6d) Audit patched cp/cpapp-b.bin Capstone disassembly for both OG Thumb-2 hooks
+        cp_raw = (out_og / "cp" / "cpapp-b.bin").read_bytes()
+        cp_syms = comb.read_elf_syms(out_og / "replay-symbols" / "a9clut_cp.elf", mask_thumb=True)
+        md_th = Cs(CS_ARCH_ARM, CS_MODE_THUMB)
+        ins_ss = next(md_th.disasm(cp_raw[0x00323800 - CP_LOAD_BASE : 0x00323804 - CP_LOAD_BASE], 0x00323800))
+        self.assertEqual(ins_ss.mnemonic, "bl")
+        self.assertEqual(int(ins_ss.op_str.lstrip("#"), 16), cp_syms["a9og_gate_startset"])
+        ins_sp = list(md_th.disasm(cp_raw[0x005131EE - CP_LOAD_BASE : 0x005131F4 - CP_LOAD_BASE], 0x005131EE))
+        self.assertEqual([i.mnemonic for i in ins_sp], ["bl", "nop"])
+        self.assertEqual(int(ins_sp[0].op_str.lstrip("#"), 16), cp_syms["a9og_gate_split_rule"])
+
+        # 6e) Verify default build (experimental_open_gate=False) remains 100% untouched
+        out_std = self.tmp / "combined_std"
+        manifest_std = comb.build_all(out_std, experimental_open_gate=False)
+        self.assertNotIn("experimental_open_gate", manifest_std)
+        self.assertEqual(manifest_std["uxc_string_count"], len(comb.UXC_STRINGS_ALL))
+        ap_std = (out_std / "lib" / "appFw.so").read_bytes()
+        self.assertEqual(struct.unpack_from("<I", ap_std, s1b_off + 8)[0], 6)
+        self.assertEqual(struct.unpack_from("<QQQ", ap_std, s1b_off + 0xA0), (0, 0, 0))
+        self.assertEqual(struct.unpack_from("<I", ap_std, 0x1C9C864)[0], 0x7116983F)
+        cp_std = (out_std / "cp" / "cpapp-b.bin").read_bytes()
+        self.assertEqual(cp_std[0x00323800 - CP_LOAD_BASE : 0x00323804 - CP_LOAD_BASE], bytes.fromhex("c6f126f5"))
+        self.assertEqual(cp_std[0x005131EE - CP_LOAD_BASE : 0x005131F4 - CP_LOAD_BASE], bytes.fromhex("032c18bf0221"))
+        print(
+            f"[OG COMBINED] appFw new_relocs={manifest_og['appFw']['new_relocs']}/{manifest_og['appFw']['new_relocs_capacity']}, "
+            f"clut_rx={manifest_og['appFw']['clut_rx_used']} B, clut_rw={manifest_og['appFw']['clut_rw_used']} B, "
+            f"cp_build_id={manifest_og['cpapp']['build_id'][:16]}..."
+        )
 
 
 if __name__ == "__main__":

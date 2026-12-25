@@ -106,6 +106,7 @@ R_AARCH64_RELATIVE = 0x403
 
 SCREEN7_VA    = 0x049B31F8  # Shutter/Silent (a9csnd rows 10..11)
 COLOR_SCR_VA  = 0x049B4EE0  # Color/Tone (a9clut row 7)
+SCREEN1B_VA   = 0x049B8678  # Movie Image Quality / Rec (opt-in Open Gate row 6: 0x5A7)
 
 # ---------- CP Unified Memory Layout (ZERO overlap between a9csnd and a9clut) ----------
 CP_LOAD_BASE      = 0x00108000
@@ -174,6 +175,18 @@ UXC_STRINGS_CLUT = [
 
 UXC_STRINGS_ALL = UXC_STRINGS_CSND + UXC_STRINGS_CLUT
 assert len(UXC_STRINGS_ALL) % 2 == 0
+
+# Opt-in Movie-mode 3-state Open Gate UXC strings (0x1E00AB82..87 -> resource 0x0200AB82..87; EVEN!)
+UXC_STRINGS_OG = [
+    (0x1E00AB82, "Open Gate 录制规格",                              "Open Gate Spec"),
+    (0x1E00AB83, "选择视频挡 3:2 Open Gate 录制规格（易失，重启复位）。", "Selects volatile 3:2 Open Gate movie spec (resets on reboot)."),
+    (0x1E00AB84, "4K 3:2 (3840x2560)",                             "4K 3:2 (3840x2560)"),
+    (0x1E00AB85, "5.7K 3:2 (5760x3840)",                           "5.7K 3:2 (5760x3840)"),
+    (0x1E00AB86, "3:2 模式下屏幕预览可能存在拉伸。",                     "EVF/LCD preview may stretch in 3:2 mode."),
+    (0x1E00AB87, "",                                               ""),
+]
+UXC_STRINGS_WITH_OG = UXC_STRINGS_ALL + UXC_STRINGS_OG
+assert len(UXC_STRINGS_WITH_OG) % 2 == 0
 
 
 def run_zig(cmd: list[str], label: str) -> None:
@@ -267,7 +280,13 @@ def write_chain_ld(csnd_syms: dict[str, int], chain_ld: Path) -> None:
     chain_ld.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
-def compile_a9clut_ap(chain_ld: Path | None = None, *, library_only: bool = False, native_scalars: bool = False) -> tuple[Path, dict[str, int]]:
+def compile_a9clut_ap(
+    chain_ld: Path | None = None,
+    *,
+    library_only: bool = False,
+    native_scalars: bool = False,
+    experimental_open_gate: bool = False,
+) -> tuple[Path, dict[str, int]]:
     srcs = [
         CLUT_DIR / "common" / "p4_json.c",
         CLUT_DIR / "common" / "p4_library.c",
@@ -279,11 +298,15 @@ def compile_a9clut_ap(chain_ld: Path | None = None, *, library_only: bool = Fals
         CLUT_DIR / "ap" / "live_source.c",
         CLUT_DIR / "ap" / "ap_menu_tables.c",
         CLUT_DIR / "ap" / "ap_ui_dispatch.c",
+        *( [CLUT_DIR / "ap" / "ap_og_menu.c"] if experimental_open_gate else [] ),
         CLUT_DIR / "ap" / "ap_control_hooks.S",
     ]
     if native_scalars and library_only: raise ValueError("select only one AP profile")
+    if experimental_open_gate and (library_only or native_scalars):
+        raise ValueError("experimental_open_gate requires full combined AP profile")
     out_elf = CLUT_DIR / "ap" / ("a9clut_library.elf" if library_only else
-                                 "a9clut_scalars.elf" if native_scalars else "a9clut_ap.elf")
+                                 "a9clut_scalars.elf" if native_scalars else
+                                 "a9clut_ap_og.elf" if experimental_open_gate else "a9clut_ap.elf")
     script = CLUT_DIR / "ap" / "ap_layout.ld"
     if library_only or native_scalars:
         # EXTERN roots for the full transport must not introduce undefined symbols.
@@ -293,6 +316,21 @@ def compile_a9clut_ap(chain_ld: Path | None = None, *, library_only: bool = Fals
         script = HERE / "build" / "ap-library" / "layout.ld"
         script.parent.mkdir(parents=True, exist_ok=True)
         script.write_text(text, encoding="utf-8")
+    elif experimental_open_gate:
+        og_externs = (
+            "EXTERN(\n"
+            "    a9og_ap_init a9og_ap_get_state a9og_menu_getter a9og_menu_setter\n"
+            "    a9og_menu_avail_cb a9og_menu_enable_cb a9og_ap_clone_screen_1b\n"
+            "    a9og_ap_check_eligibility a9og_ap_on_prepare_rec a9og_ap_on_cp_committed\n"
+            "    a9og_ap_on_rec_start a9og_ap_on_rec_stop a9og_ap_on_all_movie_write_finished\n"
+            "    a9og_ap_on_cp_restored a9og_ap_build_status a9og_ap_build_prepare\n"
+            "    a9og_ap_build_commit a9og_ap_build_restore a9og_ap_ingest_reply\n"
+            "    a9og_movie_spec_leaf a9og_movie_spec_profile a9og_menu_options a9og_screen_1b_cloned\n"
+            ")\n"
+        )
+        script = HERE / "build" / "ap-og" / "layout.ld"
+        script.parent.mkdir(parents=True, exist_ok=True)
+        script.write_text(og_externs + (CLUT_DIR / "ap" / "ap_layout.ld").read_text(encoding="utf-8"), encoding="utf-8")
     ld_args = [f"-Wl,-T,{script}"]
     if chain_ld is not None:
         ld_args.append(str(chain_ld))
@@ -307,6 +345,7 @@ def compile_a9clut_ap(chain_ld: Path | None = None, *, library_only: bool = Fals
         f"-I{CLUT_DIR / 'common'}",
         f"-I{CLUT_DIR / 'ap'}",
         *([] if library_only or native_scalars else ["-DA9CLUT_PILOT_RECORD=1"]),
+        *(["-DA9OG_MOVIE_FRAMEWORK=1"] if experimental_open_gate else []),
         *(["-DA9CLUT_LIBRARY_ONLY=1", "-Wl,--no-undefined"] if library_only else []),
         *(["-DA9CLUT_NATIVE_SCALARS=1", "-Wl,--no-undefined"] if native_scalars else []),
         *ld_args,
@@ -315,7 +354,7 @@ def compile_a9clut_ap(chain_ld: Path | None = None, *, library_only: bool = Fals
         "-shared", "-nostdlib",
         "-o", str(out_elf),
         *[str(s) for s in srcs],
-    ], "compile a9clut_ap.elf")
+    ], f"compile {out_elf.name}")
     return out_elf, read_elf_syms(out_elf)
 
 
@@ -332,9 +371,9 @@ def compile_a9csnd_cp() -> tuple[Path, dict[str, int]]:
     return out_elf, read_elf_syms(out_elf, mask_thumb=True)
 
 
-def _stamp_linked_cp(out_elf: Path) -> tuple[Path, dict[str, int]]:
+def _stamp_linked_cp(out_elf: Path, *, experimental_open_gate: bool = False) -> tuple[Path, dict[str, int]]:
     syms = read_elf_syms(out_elf, mask_thumb=True)
-    template, _ = _render_cpapp_combined(out_elf, syms)
+    template, _ = _render_cpapp_combined(out_elf, syms, experimental_open_gate=experimental_open_gate)
     va = syms["a9clut_cp_build_id"]
     field = va - CP_LOAD_BASE
     if template[field:field+16] != bytes(16):
@@ -358,10 +397,10 @@ def _stamp_linked_cp(out_elf: Path) -> tuple[Path, dict[str, int]]:
     return out_elf, syms
 
 
-def compile_a9clut_cp() -> tuple[Path, dict[str, int]]:
+def compile_a9clut_cp(*, experimental_open_gate: bool = False) -> tuple[Path, dict[str, int]]:
     """Compile CP C sources & cp_gates.S as Thumb-2 and boot_wrapper.S as ARM32
     (exact parity with test_a9clut_cp_unicorn.py)."""
-    obj_dir = CLUT_DIR / "cp" / ".obj"
+    obj_dir = CLUT_DIR / "cp" / (".obj-og" if experimental_open_gate else ".obj")
     obj_dir.mkdir(parents=True, exist_ok=True)
     objs: list[Path] = []
     c_srcs = [
@@ -377,6 +416,7 @@ def compile_a9clut_cp() -> tuple[Path, dict[str, int]]:
         CLUT_DIR / "cp" / "rpc_handler.c",
         CLUT_DIR / "cp" / "pilot_uipc_v4.c",
         CLUT_DIR / "cp" / "st_reference.c",
+        *( [CLUT_DIR / "cp" / "og_engine.c", CLUT_DIR / "cp" / "og_tables.c"] if experimental_open_gate else [] ),
     ]
     for src in c_srcs:
         obj = obj_dir / f"{src.stem}.o"
@@ -392,16 +432,20 @@ def compile_a9clut_cp() -> tuple[Path, dict[str, int]]:
             f"-I{HERE / 'sdk'}",
             f"-I{HERE / 'native' / 'pilot'}",
             "-DA9CLUT_PILOT_RECORD=1",
+            *(["-DA9OG_MOVIE_FRAMEWORK=1"] if experimental_open_gate else []),
             "-c", str(src), "-o", str(obj),
         ], f"compile {src.name}")
         objs.append(obj)
 
-    for asm, target in [
+    asm_list = [
         (CLUT_DIR / "cp" / "boot_wrapper.S", "arm-freestanding-eabi"),
         (CLUT_DIR / "cp" / "cp_gates.S",     "thumb-freestanding-eabi"),
         (CLUT_DIR / "cp" / "evf_runtime.S",  "thumb-freestanding-eabi"),
         (CLUT_DIR / "cp" / "live_origin.S",  "thumb-freestanding-eabi"),
-    ]:
+    ]
+    if experimental_open_gate:
+        asm_list.append((CLUT_DIR / "cp" / "og_gates.S", "thumb-freestanding-eabi"))
+    for asm, target in asm_list:
         obj = obj_dir / f"{asm.stem}_asm.o"
         run_zig([
             sys.executable, "-m", "ziglang", "cc",
@@ -410,7 +454,7 @@ def compile_a9clut_cp() -> tuple[Path, dict[str, int]]:
         ], f"assemble {asm.name}")
         objs.append(obj)
 
-    out_elf = CLUT_DIR / "cp" / "a9clut_cp.elf"
+    out_elf = CLUT_DIR / "cp" / ("a9clut_cp_og.elf" if experimental_open_gate else "a9clut_cp.elf")
     run_zig([
         sys.executable, "-m", "ziglang", "cc",
         "-target", "arm-freestanding-eabi", "-mcpu=cortex_r5",
@@ -418,8 +462,8 @@ def compile_a9clut_cp() -> tuple[Path, dict[str, int]]:
         f"-Wl,-T,{CLUT_DIR / 'cp' / 'cp_layout.ld'}",
         "-o", str(out_elf),
         *[str(o) for o in objs],
-    ], "link a9clut_cp.elf")
-    return _stamp_linked_cp(out_elf)
+    ], f"link {out_elf.name}")
+    return _stamp_linked_cp(out_elf, experimental_open_gate=experimental_open_gate)
 
 
 def encode_arm64_b(src_va: int, dst_va: int, link: bool) -> bytes:
@@ -543,6 +587,7 @@ def patch_appfw_combined(
     csnd_elf: Path, csnd_syms: dict[str, int],
     clut_elf: Path, clut_syms: dict[str, int],
     out_so: Path, *, library_only: bool = False, native_scalars: bool = False,
+    experimental_open_gate: bool = False,
 ) -> dict:
     stock = STOCK_APPFW.read_bytes()
     sha_in = hashlib.sha256(stock).hexdigest()
@@ -595,9 +640,20 @@ def patch_appfw_combined(
     struct.pack_into("<QQQ", out, col_off + 0xB8, 0x5A3, 0, clut_sub_va)
     new_relocs[COLOR_SCR_VA + 0xC8] = clut_sub_va
 
-    # 3. Widen profile_update max menu ID check: cmp w1, #0x2EA -> cmp w1, #0x5A6
+    # 2b. Optional: Patch Movie Screen 0x1B (0x049B8678): count 6 -> 7, row 6 = 0x5A7 (Open Gate)
+    og_leaf_va = None
+    if experimental_open_gate:
+        s1b_off = va_to_file_off(SCREEN1B_VA)
+        assert struct.unpack_from("<I", out, s1b_off + 8)[0] == 6
+        assert struct.unpack_from("<QQQ", out, s1b_off + 0xA0) == (0, 0, 0)
+        struct.pack_into("<I", out, s1b_off + 8, 7)
+        og_leaf_va = clut_syms["a9og_movie_spec_leaf"]
+        struct.pack_into("<QQQ", out, s1b_off + 0xA0, 0x5A7, og_leaf_va, 0)
+        new_relocs[SCREEN1B_VA + 0xA8] = og_leaf_va
+
+    # 3. Widen profile_update max menu ID check: cmp w1, #0x2EA -> #0x5A6 (or #0x5A7 with OG)
     assert struct.unpack_from("<I", out, 0x1C9C864)[0] == 0x710BA83F
-    struct.pack_into("<I", out, 0x1C9C864, 0x7116983F)  # cmp w1, #0x5a6
+    struct.pack_into("<I", out, 0x1C9C864, 0x71169C3F if experimental_open_gate else 0x7116983F)
 
     # 4. Patch .text bl/b hooks (chained a9clut -> a9csnd -> stock where shared)
     text_hooks = [
@@ -883,6 +939,11 @@ def patch_appfw_combined(
                {"clut_still_send": hex(clut_syms["a9clut_still_batch_send"])}),
             "clut_power_on":       hex(clut_syms["a9clut_tramp_power_on"]),
             "clut_snd_init":       hex(clut_syms["a9clut_tramp_snd_init"]),
+            **({"og_movie_spec_leaf": hex(og_leaf_va),
+                "og_ap_init":         hex(clut_syms["a9og_ap_init"]),
+                "og_menu_getter":     hex(clut_syms["a9og_menu_getter"]),
+                "og_menu_setter":     hex(clut_syms["a9og_menu_setter"])}
+               if experimental_open_gate and og_leaf_va is not None else {}),
         },
     }
 
@@ -890,6 +951,8 @@ def patch_appfw_combined(
 def _render_cpapp_combined(
     clut_cp_elf: Path, clut_cp_syms: dict[str, int],
     base_cp_bytes: bytes | None = None,
+    *,
+    experimental_open_gate: bool = False,
 ) -> tuple[bytearray, dict]:
     """Patch cpapp-b.bin with a9clut ONLY (a9csnd is AP-only since commit 44aa7a0;
     deprecated a9csnd CP shutter hooks 0x2B7048/0x2B7B78 are strictly excluded!)."""
@@ -1038,6 +1101,22 @@ def _render_cpapp_combined(
         raise ValueError("only the four-byte grid pointer store may change")
     if out[mapping] != stock_cp[mapping]:
         raise ValueError("factory Gamma mapping, overrides and both row checks must be preserved")
+    og_hooks_patched = 0
+    if experimental_open_gate:
+        # Hook 1 @ 0x00323800: 4-byte BL replacing `bl #0x8ea250` (Start-Set selector)
+        ss_off = 0x00323800 - CP_LOAD_BASE
+        if out[ss_off:ss_off + 4] != bytes.fromhex("c6f126f5"):
+            raise ValueError("unexpected stock Start-Set BL at 0x00323800")
+        out[ss_off:ss_off + 4] = encode_thumb_bw(0x00323800, clut_cp_syms["a9og_gate_startset"], link=True)
+        # Hook 2 @ 0x005131EE: 6-byte BL+NOP replacing `cmp r4,#3; it ne; movne r1,#2` (4-scaler split)
+        sp_off = 0x005131EE - CP_LOAD_BASE
+        if out[sp_off:sp_off + 6] != bytes.fromhex("032c18bf0221"):
+            raise ValueError("unexpected stock split-rule sequence at 0x005131EE")
+        out[sp_off:sp_off + 6] = (
+            encode_thumb_bw(0x005131EE, clut_cp_syms["a9og_gate_split_rule"], link=True)
+            + bytes.fromhex("00bf")
+        )
+        og_hooks_patched = 2
     sha_in = hashlib.sha256(stock_cp).hexdigest()
     if sha_in != STOCK_CPAPP_SHA:
         raise ValueError("CP input is not the ILCE-9M3 4.00 factory component")
@@ -1056,13 +1135,27 @@ def _render_cpapp_combined(
         "gamma_table_va": hex(gamma_tbl_va),
         "factory_gamma_mapper_preserved": True,
         "unified_st_consumers": {"cc1":"0x7ab8b4","matrix":"0x7ab662","grid_store":"0x245cca","photo_gamma":["0x482f70","0x4839b6"]},
-        "gates_patched": len(cp_gate_specs) + len(live_sites) + 3,
+        "gates_patched": len(cp_gate_specs) + len(live_sites) + 3 + og_hooks_patched,
+        **({"open_gate_hooks": {
+            "startset_site": "0x323800",
+            "startset_target": hex(clut_cp_syms["a9og_gate_startset"]),
+            "split_rule_site": "0x5131ee",
+            "split_rule_target": hex(clut_cp_syms["a9og_gate_split_rule"]),
+            "state_va": hex(clut_cp_syms["g_a9og_cp"]),
+        }} if experimental_open_gate else {}),
     }
 
 
-def patch_cpapp_combined(clut_cp_elf: Path, clut_cp_syms: dict[str, int],
-                         out_cp: Path, base_cp_bytes: bytes | None = None) -> dict:
-    out, info = _render_cpapp_combined(clut_cp_elf, clut_cp_syms, base_cp_bytes)
+def patch_cpapp_combined(
+    clut_cp_elf: Path, clut_cp_syms: dict[str, int],
+    out_cp: Path, base_cp_bytes: bytes | None = None,
+    *,
+    experimental_open_gate: bool = False,
+) -> dict:
+    out, info = _render_cpapp_combined(
+        clut_cp_elf, clut_cp_syms, base_cp_bytes,
+        experimental_open_gate=experimental_open_gate,
+    )
     pos = clut_cp_syms["a9clut_cp_build_id"] - CP_LOAD_BASE
     if not 0 <= pos <= len(out) - 16:
         raise ValueError("CP build-ID field outside component")
@@ -1088,6 +1181,8 @@ UXC_SHORT_EN = {
     0xAB63: "Manage looks on card.", 0xAB65: "Delete imported looks.",
     0xAB67: "Delete all looks?", 0xAB69: "Delete this look?", 0xAB6E: "Camera busy.",
     0xAB6F: "Storage error.", 0xAB80: "Result unknown. Check library.",
+    0xAB82: "Open Gate", 0xAB83: "3:2 movie spec.", 0xAB84: "4K 3:2",
+    0xAB85: "5.7K 3:2", 0xAB86: "EVF stretch.",
 }
 
 SCALAR_LABELS = {
@@ -1097,7 +1192,7 @@ SCALAR_LABELS = {
     0xAB61: ("降低强度使八项参数接近出厂 ST；LUT 曲线不应用。", "Lower strength moves eight controls toward factory ST. LUT curves are not applied."),
     0xAB66: ("微调强度", "Adjustment strength"),
 }
-def patch_uxc_bank(raw: bytes, is_zh: bool, *, native_scalars=False) -> bytes:
+def patch_uxc_bank(raw: bytes, is_zh: bool, *, native_scalars=False, experimental_open_gate=False) -> bytes:
     if len(raw) < 16 or raw[:4] != b"uxc\x07":
         raise ValueError("Not an indexed uxc\\x07 bank")
     cnt, rem = divmod(struct.unpack_from("<I", raw, 12)[0], 0x1001)
@@ -1112,13 +1207,14 @@ def patch_uxc_bank(raw: bytes, is_zh: bool, *, native_scalars=False) -> bytes:
     while len(body) & 3:
         body.append(0)
 
-    new_cnt = max(cnt, (UXC_STRINGS_ALL[-1][0] - first_id) + 1)
+    strings = UXC_STRINGS_WITH_OG if experimental_open_gate else UXC_STRINGS_ALL
+    new_cnt = max(cnt, (strings[-1][0] - first_id) + 1)
     if new_cnt & 1:
         new_cnt += 1
     offs = old_offs + [0xFFFF] * (new_cnt - cnt)
     def records(compact):
         items = []
-        for sid, zh, en in UXC_STRINGS_ALL:
+        for sid, zh, en in strings:
             idx = sid - first_id
             if offs[idx] != 0xffff:
                 raise ValueError(f"UXC ID {sid:#x} already in use")
@@ -1165,7 +1261,13 @@ def patch_uxc_bank(raw: bytes, is_zh: bool, *, native_scalars=False) -> bytes:
     return bytes(hdr) + idx_bytes + bytes(body)
 
 
-def patch_all_uxc(out_app_dir: Path, *, expected_hashes: dict[str, str] | None = None, native_scalars=False) -> int:
+def patch_all_uxc(
+    out_app_dir: Path,
+    *,
+    expected_hashes: dict[str, str] | None = None,
+    native_scalars=False,
+    experimental_open_gate: bool = False,
+) -> int:
     out_app_dir.mkdir(parents=True, exist_ok=True)
     count = 0
     for src in sorted(STOCK_APP_DIR.glob("string_*_*.uxc")):
@@ -1173,7 +1275,11 @@ def patch_all_uxc(out_app_dir: Path, *, expected_hashes: dict[str, str] | None =
         if not (name.endswith("_horizontal.uxc") or name.endswith("_vertical.uxc")):
             continue
         is_zh = ("simplifiedchinese" in name) or ("traditionalchinese" in name)
-        payload = patch_uxc_bank(src.read_bytes(), is_zh, native_scalars=native_scalars)
+        payload = patch_uxc_bank(
+            src.read_bytes(), is_zh,
+            native_scalars=native_scalars,
+            experimental_open_gate=experimental_open_gate,
+        )
         if expected_hashes is not None:
             expected_hashes[name] = hashlib.sha256(payload).hexdigest()
         (out_app_dir / name).write_bytes(payload)
@@ -1231,7 +1337,12 @@ def require_committed_source(expected: str) -> None:
     subprocess.run(["git","diff","--quiet","HEAD","--","."],cwd=HERE,check=True)
 
 
-def build_all(out_dir: Path | None = None, *, source_commit: str | None = None) -> dict:
+def build_all(
+    out_dir: Path | None = None,
+    *,
+    source_commit: str | None = None,
+    experimental_open_gate: bool = False,
+) -> dict:
     if source_commit is not None:
         require_committed_source(source_commit)
     if out_dir is None:
@@ -1243,8 +1354,12 @@ def build_all(out_dir: Path | None = None, *, source_commit: str | None = None) 
     csnd_ap_elf, csnd_ap_syms = compile_a9csnd_ap()
     chain_ld = CLUT_DIR / "ap" / "a9csnd_chain.ld"
     write_chain_ld(csnd_ap_syms, chain_ld)
-    clut_ap_elf, clut_ap_syms = compile_a9clut_ap(chain_ld)
-    clut_cp_elf, clut_cp_syms = compile_a9clut_cp()
+    clut_ap_elf, clut_ap_syms = compile_a9clut_ap(
+        chain_ld, experimental_open_gate=experimental_open_gate,
+    )
+    clut_cp_elf, clut_cp_syms = compile_a9clut_cp(
+        experimental_open_gate=experimental_open_gate,
+    )
     # Pin full-table requests to the CP that contains these exact live hooks.
     # A stock or older CP may share the transport API without the consumers.
     with clut_cp_elf.open("rb") as cp, clut_ap_elf.open("r+b") as ap:
@@ -1261,45 +1376,61 @@ def build_all(out_dir: Path | None = None, *, source_commit: str | None = None) 
     appfw_info = patch_appfw_combined(
         csnd_ap_elf, csnd_ap_syms, clut_ap_elf, clut_ap_syms,
         out_dir / "lib" / "appFw.so",
+        experimental_open_gate=experimental_open_gate,
     )
     cpapp_info = patch_cpapp_combined(
         clut_cp_elf, clut_cp_syms,
         out_dir / "cp" / "cpapp-b.bin",
+        experimental_open_gate=experimental_open_gate,
     )
     resources: dict[str, str] = {}
-    uxc_count = patch_all_uxc(out_dir / "share" / "app", expected_hashes=resources)
+    uxc_count = patch_all_uxc(
+        out_dir / "share" / "app",
+        expected_hashes=resources,
+        experimental_open_gate=experimental_open_gate,
+    )
 
     symbols = out_dir / "replay-symbols"
     symbols.mkdir()
     replay_sha = {}
-    for elf in (clut_ap_elf, clut_cp_elf):
+    for canonical_name, elf in (("a9clut_ap.elf", clut_ap_elf), ("a9clut_cp.elf", clut_cp_elf)):
         linked = elf.read_bytes()
-        (symbols / elf.name).write_bytes(linked)
-        replay_sha[elf.name] = hashlib.sha256(linked).hexdigest()
+        (symbols / canonical_name).write_bytes(linked)
+        replay_sha[canonical_name] = hashlib.sha256(linked).hexdigest()
 
     pilot_lib, cp_record = build_pilot_library(out_dir, clut_ap_elf)
     if cp_record['cp_build_id'] != cpapp_info['build_id']:
         raise ValueError('Pilot record build ID mismatch')
+    active_uxc = UXC_STRINGS_WITH_OG if experimental_open_gate else UXC_STRINGS_ALL
     manifest = {
         "target": "ILCE-9M3 4.00",
         "source_commit": source_commit,
         "replay_elf_sha256": replay_sha,
-        "profile": "research-components: photo looks and shutter sounds",
+        "profile": (
+            "research-components: photo looks, shutter sounds, and experimental open-gate framework"
+            if experimental_open_gate else
+            "research-components: photo looks and shutter sounds"
+        ),
         "device_image": None,
         "lens_unlock": False,
         "photo_lut_verified": False,
         "viewfinder_lut_verified": False,
+        **({"experimental_open_gate": True} if experimental_open_gate else {}),
         "uxc_sha256": resources,
         "appFw": appfw_info,
         "pilot_lib": pilot_lib,
         "cp_record": cp_record,
         "cpapp": cpapp_info,
         "uxc_banks_patched": uxc_count,
-        "uxc_string_count": len(UXC_STRINGS_ALL),
+        "uxc_string_count": len(active_uxc),
         "uxc_strings_clut": [
             {"resource_id": hex(sid - 0x1C000000), "zh": zh, "en": en}
             for sid, zh, en in UXC_STRINGS_CLUT
         ],
+        **({"uxc_strings_og": [
+            {"resource_id": hex(sid - 0x1C000000), "zh": zh, "en": en}
+            for sid, zh, en in UXC_STRINGS_OG
+        ]} if experimental_open_gate else {}),
     }
     verify_component_files(out_dir, manifest)
     if source_commit is not None:
@@ -1313,9 +1444,15 @@ def build_all(out_dir: Path | None = None, *, source_commit: str | None = None) 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--commit", help="full HEAD hash for a clean, commit-specific build")
-    commit = parser.parse_args().commit
-    out_dir = COMPONENT_BUILDS / commit[:7] if commit else None
-    manifest = build_all(out_dir, source_commit=commit)
+    parser.add_argument(
+        "--experimental-open-gate",
+        action="store_true",
+        help="opt-in: bundle experimental Movie-mode 3-state Open Gate framework (Screen 0x1B, UXC, CP 0x323800/0x5131EE)",
+    )
+    args = parser.parse_args()
+    commit = args.commit
+    out_dir = COMPONENT_BUILDS / (f"{commit[:7]}-og" if args.experimental_open_gate else commit[:7]) if commit else None
+    manifest = build_all(out_dir, source_commit=commit, experimental_open_gate=args.experimental_open_gate)
     print(json.dumps(manifest, ensure_ascii=False, indent=2))
     return 0
 
