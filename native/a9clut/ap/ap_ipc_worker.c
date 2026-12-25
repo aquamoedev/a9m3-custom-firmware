@@ -792,18 +792,102 @@ static uint32_t revert_if_save_fails;  /* pending save ticket, set only by expli
 static int32_t completed_result, storage_result, metadata_result;
 static uint64_t queued_at, started_at;
 static uint32_t saved_restore_armed;
+static uint32_t restore_settled, restore_settled_session;
+#if !defined(A9CLUT_NATIVE_SCALARS) && !defined(A9CLUT_LIBRARY_ONLY)
+static uint32_t direct_st_seen, direct_st_session;
+static uint32_t restore_retries, restore_retry_session;
+static uint64_t restore_retry_after_ms;
+static struct {
+    uint32_t power_off_cnt;
+    uint32_t power_on_cnt;
+    uint32_t direct_st_cnt;
+    uint32_t restore_sched_cnt;
+    uint32_t restore_done_cnt;
+    int32_t  restore_last_rc;
+} a9clut_boot_diag;
+void a9clut_ap_power_on_diag(void) {
+    __atomic_add_fetch(&a9clut_boot_diag.power_on_cnt, 1u, __ATOMIC_RELAXED);
+}
+void a9clut_ap_power_off_diag(void) {
+    __atomic_add_fetch(&a9clut_boot_diag.power_off_cnt, 1u, __ATOMIC_RELAXED);
+}
+static int restore_session_settled(uint32_t session) {
+    return __atomic_load_n(&restore_settled, __ATOMIC_ACQUIRE) &&
+           __atomic_load_n(&restore_settled_session, __ATOMIC_ACQUIRE) == session;
+}
+int a9clut_session_needs_quiesce(void) {
+    uint32_t session = power_session();
+    ap_lock();
+    int dirty = __atomic_load_n(&g_a9clut_ap.cp_synced, __ATOMIC_ACQUIRE) != 0u ||
+        restore_session_settled(session) ||
+        (g_a9clut_ap.initialized && g_a9clut_ap.active_marker != 0u &&
+         g_a9clut_ap.active_session == session) ||
+        (cp_peer.probed && cp_peer.session == session);
+    ap_unlock();
+    return dirty;
+}
+#endif
+static void rearm_boot_restore_locked(uint32_t session, uint64_t retry_after_ms) {
+#if !defined(A9CLUT_NATIVE_SCALARS) && !defined(A9CLUT_LIBRARY_ONLY)
+    if (session != power_session() || restore_session_settled(session)) return;
+    if (restore_retry_session != session) {
+        restore_retry_session = session;
+        restore_retries = 0;
+        restore_retry_after_ms = 0;
+    }
+    if (restore_retries >= 2u) return;
+    restore_retries++;
+    restore_retry_after_ms = retry_after_ms;
+    uint32_t zero = 0u;
+    __atomic_compare_exchange_n(&saved_restore_armed, &zero, 1u, 0,
+                                __ATOMIC_ACQ_REL, __ATOMIC_RELAXED);
+#else
+    (void)session;
+    (void)retry_after_ms;
+#endif
+}
 void a9clut_arm_saved_restore(void) {
 #if !defined(A9CLUT_NATIVE_SCALARS) && !defined(A9CLUT_LIBRARY_ONLY)
-    __atomic_store_n(&saved_restore_armed,1u,__ATOMIC_RELEASE);
+    uint32_t session = power_session();
+    if (restore_session_settled(session)) return;
+    uint32_t zero = 0u;
+    __atomic_compare_exchange_n(&saved_restore_armed, &zero, 1u, 0,
+                                __ATOMIC_ACQ_REL, __ATOMIC_RELAXED);
+    if (__atomic_load_n(&direct_st_seen, __ATOMIC_ACQUIRE) &&
+        __atomic_load_n(&direct_st_session, __ATOMIC_ACQUIRE) == session) {
+        a9clut_schedule_saved_restore();
+    }
+#endif
+}
+void a9clut_note_direct_st_ready(void) {
+#if !defined(A9CLUT_NATIVE_SCALARS) && !defined(A9CLUT_LIBRARY_ONLY)
+    uint32_t session = power_session();
+    __atomic_add_fetch(&a9clut_boot_diag.direct_st_cnt, 1u, __ATOMIC_RELAXED);
+    __atomic_store_n(&direct_st_session, session, __ATOMIC_RELEASE);
+    __atomic_store_n(&direct_st_seen, 1u, __ATOMIC_RELEASE);
+    a9clut_schedule_saved_restore();
 #endif
 }
 void a9clut_schedule_saved_restore(void) {
 #if !defined(A9CLUT_NATIVE_SCALARS) && !defined(A9CLUT_LIBRARY_ONLY)
+    uint32_t session = power_session();
+    if (restore_session_settled(session)) {
+        __atomic_store_n(&saved_restore_armed, 0u, __ATOMIC_RELEASE);
+        return;
+    }
+    ap_lock();
+    uint64_t wait_until = (restore_retry_session == session) ? restore_retry_after_ms : 0u;
+    ap_unlock();
+    if (wait_until) {
+        uint64_t now = rpc_millis();
+        if (!now || now < wait_until) return;
+    }
     uint32_t expected=1u;
     if(!__atomic_compare_exchange_n(&saved_restore_armed,&expected,2u,0,__ATOMIC_ACQ_REL,__ATOMIC_RELAXED))return;
     /* Already on the ordinary settings dispatch path, outside its model lock.
      * Register only: the owner performs all reads/IPC later. */
     uint32_t ticket=a9clut_worker_submit(A9CLUT_REQ_BOOT_RESTORE,P4L_OFF_SLOT,0,0,NULL);
+    if (ticket) __atomic_add_fetch(&a9clut_boot_diag.restore_sched_cnt, 1u, __ATOMIC_RELAXED);
     expected=2u;
     __atomic_compare_exchange_n(&saved_restore_armed,&expected,ticket?0u:1u,0,__ATOMIC_ACQ_REL,__ATOMIC_RELAXED);
 #endif
@@ -852,8 +936,11 @@ static void release_job(void) {
 static void cancel_waiting(uint32_t id, int32_t rc) {
     ap_lock();
     if (id && owner == id && !executing) {
-        record_result(&g_a9clut_ap.pending_req, rc);
+        a9clut_worker_req canceled = g_a9clut_ap.pending_req;
+        record_result(&canceled, rc);
         g_a9clut_ap.req_pending = 0; release_job();
+        if (canceled.kind == A9CLUT_REQ_BOOT_RESTORE && rc == P4L_CANCELED)
+            rearm_boot_restore_locked(canceled.session, 0u);
     }
     ap_unlock();
 }
@@ -886,7 +973,7 @@ static void clut_job_delete(a9clut_seq_job *j) {
     if (!j) return;
     clut_job_destroy(j); clut_native_sized_delete(j, sizeof(*j));
 }
-static void schedule(uint32_t id);
+static int schedule(uint32_t id);
 /* Call with the AP state lock held. Zero is never a work ticket. */
 static uint32_t new_ticket(void) {
     uint32_t id = ++g_a9clut_ap.req_gen_counter;
@@ -902,6 +989,8 @@ static uint32_t expire_pending(uint64_t now, int allow_restore) {
         (req.kind == A9CLUT_REQ_COMMIT || req.kind == A9CLUT_REQ_OFF);
     record_result(&req, P4L_CANCELED);
     revert_if_save_fails = 0;
+    if (req.kind == A9CLUT_REQ_BOOT_RESTORE)
+        rearm_boot_restore_locked(req.session, 0u);
     if (restore) {
         uint32_t next = new_ticket();
         g_a9clut_ap.pending_req = (a9clut_worker_req){ .kind = A9CLUT_REQ_REVERT,
@@ -955,6 +1044,23 @@ static void clut_job_execute(a9clut_seq_job *j) {
             g_a9clut_ap.req_pending = 1;
         }
         record_result(&req, rc);
+#if !defined(A9CLUT_NATIVE_SCALARS) && !defined(A9CLUT_LIBRARY_ONLY)
+        if (req.kind == A9CLUT_REQ_BOOT_RESTORE && req.session == power_session()) {
+            a9clut_boot_diag.restore_done_cnt++;
+            a9clut_boot_diag.restore_last_rc = rc;
+            if (rc == P4L_OK) {
+                restore_retry_after_ms = 0u;
+                __atomic_store_n(&restore_settled_session, req.session, __ATOMIC_RELEASE);
+                __atomic_store_n(&restore_settled, 1u, __ATOMIC_RELEASE);
+                __atomic_store_n(&saved_restore_armed, 0u, __ATOMIC_RELEASE);
+            } else if (rc < 0) {
+                rearm_boot_restore_locked(req.session, 0u);
+            } else if (rc == A9CLUT_NATIVE_ONLY && cp_peer.session == req.session &&
+                       cp_peer.retry_after_ms != 0) {
+                rearm_boot_restore_locked(req.session, cp_peer.retry_after_ms);
+            }
+        }
+#endif
         if (!g_a9clut_ap.req_pending) { release_job(); ap_unlock(); return; }
         /* Playback and style refreshes share this native worker thread.
          * Return it between requests. The old object's later destructor
@@ -966,10 +1072,10 @@ static void clut_job_execute(a9clut_seq_job *j) {
         schedule(next);
     }
 }
-static void schedule(uint32_t id) {
+static int schedule(uint32_t id) {
     void *mgr = clut_native_manager_get();
     a9clut_seq_job *j = mgr ? clut_malloc(sizeof(*j)) : NULL;
-    if (!j) { cancel_waiting(id, P4L_IO); return; }
+    if (!j) { cancel_waiting(id, P4L_IO); return 0; }
     ap_zero(j, sizeof(*j));
     clut_native_base_construct(j);
     j->private_vtable[0] = 0u;
@@ -982,6 +1088,7 @@ static void schedule(uint32_t id) {
     j->vtable = &j->private_vtable[2];
     j->magic = A9CLUT_JOB_MAGIC; j->owner = id;
     clut_native_register(mgr, j, 0x1a6u, 0, 1);
+    return 1;
 }
 
 static int32_t recover_library(p4l_context *ctx, enum recovery_mode mode) {
@@ -1043,17 +1150,20 @@ static int preview_superseded(uint32_t ticket) {
 }
 
 static int32_t apply_slot(uint32_t slot, const p6_settings *st, int is_commit, uint32_t session,
-                          uint32_t preview_ticket, int16_t eff_adj[8]) {
+                          uint32_t preview_ticket, int is_restore, int16_t eff_adj[8]) {
     p4l_context *ctx = g_a9clut_ap.lib_ctx;
     if (session != power_session() || !ctx->ready) return P4L_CANCELED;
     int32_t rc = native_slot_values(ctx, slot, st, eff_adj);
     if (rc != P4L_OK) return rc;
 #ifdef A9CLUT_NATIVE_SCALARS
     (void)preview_ticket;
+    (void)is_restore;
     if (!is_commit) return P4L_OK;
     return p6_library_commit(ctx, slot, &ctx->current.slot[slot].id, st);
 #else
-    int use_peer = is_commit ? 0 : peer_can_apply(session, preview_ticket != 0);
+    int allow_retry = preview_ticket != 0 ||
+                      (is_restore && restore_retry_session == session && restore_retries > 0u);
+    int use_peer = is_commit ? 0 : peer_can_apply(session, allow_retry);
     if (session != power_session()) return P4L_CANCELED;
     if (preview_superseded(preview_ticket)) return P4L_NOOP;
     if (!is_commit && !use_peer) return A9CLUT_NATIVE_ONLY;
@@ -1099,7 +1209,7 @@ static int32_t apply_slot(uint32_t slot, const p6_settings *st, int is_commit, u
     }
 
     if (!preview_ticket || is_commit)
-        irc = try_resident(compiled->content_sha256,eff_st.strength,&bank,&marker,&gen,session,&library,is_commit);
+        irc = try_resident(compiled->content_sha256,eff_st.strength,&bank,&marker,&gen,session,&library,is_commit || is_restore);
     if (irc == AP_TABLE_MISS)
         irc = upload_in_session(compiled,&eff_st,1u,&bank,&marker,&gen,session,&library,preview_ticket,&full);
     clut_free(compiled);
@@ -1208,8 +1318,11 @@ uint32_t a9clut_worker_submit(uint32_t kind, uint32_t slot, uint32_t cand_or_mas
         ap_unlock(); return 0;
     }
     uint32_t gen = new_ticket();
-    if(kind==A9CLUT_REQ_PREVIEW || kind==A9CLUT_REQ_COMMIT || kind==A9CLUT_REQ_OFF)
+    if(kind==A9CLUT_REQ_PREVIEW || kind==A9CLUT_REQ_COMMIT || kind==A9CLUT_REQ_OFF) {
+        __atomic_store_n(&restore_settled_session,session,__ATOMIC_RELEASE);
+        __atomic_store_n(&restore_settled,1u,__ATOMIC_RELEASE);
         __atomic_store_n(&saved_restore_armed,0u,__ATOMIC_RELEASE); /* explicit choice wins over deferred boot restore */
+    }
     uint32_t must_schedule = !owner;
     if (must_schedule) owner = gen;
     /* A confirmation can take over a queued preview's native object. Its
@@ -1231,7 +1344,7 @@ uint32_t a9clut_worker_submit(uint32_t kind, uint32_t slot, uint32_t cand_or_mas
     g_a9clut_ap.req_pending = g_a9clut_ap.worker_queued = 1u;
     g_a9clut_ap.worker_state = A9CLUT_WST_RUNNING;
     ap_unlock();
-    if (must_schedule) schedule(gen);
+    if (must_schedule && !schedule(gen) && kind == A9CLUT_REQ_BOOT_RESTORE) return 0;
     return gen;
 }
 
@@ -1367,7 +1480,8 @@ static int32_t run_request(a9clut_worker_req req) {
         if (native_slot == P4L_OFF_SLOT) {
             rc = stop_runtime(req.session, 0, 0);
         } else {
-            rc = apply_slot(native_slot, NULL, 0, req.session, 0, values);
+            rc = apply_slot(native_slot, NULL, 0, req.session, 0,
+                            req.kind == A9CLUT_REQ_BOOT_RESTORE, values);
         }
         break;
     }
@@ -1377,7 +1491,7 @@ static int32_t run_request(a9clut_worker_req req) {
             rc = stop_runtime(req.session, req.gen, 1);
         } else {
             rc = apply_slot(native_slot, req.use_saved_settings ? NULL : &req.settings,
-                            0, req.session, req.gen, values);
+                            0, req.session, req.gen, 0, values);
         }
         break;
     }
@@ -1388,7 +1502,7 @@ static int32_t run_request(a9clut_worker_req req) {
             rc = commit_off(ctx, req.session);
         } else {
             rc = apply_slot(native_slot, req.use_saved_settings ? NULL : &req.settings,
-                            1, req.session, 0, values);
+                            1, req.session, 0, 0, values);
         }
         sync_meta_from(ctx);
         break;

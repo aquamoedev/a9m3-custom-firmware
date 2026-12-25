@@ -211,7 +211,7 @@ uintptr_t a9clut_live_send(const uint32_t *req,uint32_t *status,const void *obj)
     }
     __atomic_fetch_sub(&inflight,1,__ATOMIC_RELEASE);
     if(matched && !*status && a9clut_source_is_direct_st(req[1],req[2]))
-        a9clut_schedule_saved_restore();
+        a9clut_note_direct_st_ready();
     return result;
 }
 

@@ -156,9 +156,13 @@ int32_t a9clut_ap_ipc_off(void);
 int a9clut_ap_read_native_preview(int16_t out[8]);
 /* True for a temporary preview, including previewing Off. */
 int a9clut_ap_native_preview_staged(void);
-/* Power callback arms only; ordinary native dispatch schedules storage work. */
+/* Power callback arms only; ordinary still/live dispatch schedules storage work. */
 void a9clut_arm_saved_restore(void);
+void a9clut_note_direct_st_ready(void);
 void a9clut_schedule_saved_restore(void);
+int  a9clut_session_needs_quiesce(void);
+void a9clut_ap_power_on_diag(void);
+void a9clut_ap_power_off_diag(void);
 
 uint32_t a9clut_worker_submit(uint32_t kind, uint32_t slot, uint32_t cand_or_mask,
                               uint32_t card_idx, const p6_settings *st);
@@ -173,6 +177,8 @@ int32_t  a9clut_ap_get_candidates(uint32_t first, uint32_t count,
 void     a9clut_hook_leaf_402f(void *request, void *out_status);
 void     a9clut_hook_capture_cmd(void *a0, void *a1);
 void     a9clut_hook_power_resume(void);
+void     a9clut_hook_power_on(void);
+void     a9clut_hook_power_off(void);
 void     a9clut_hook_power_quiesce(void);
 
 /* ---------- M4 AP Native Menu, 0xC6/0xC7 UI & scr7246 Coordinator ---------- */

@@ -79,7 +79,8 @@ def run(folder):
   ef=ELFFile(f)
   def instruction(va):
    off,=ef.address_offsets(va,4);f.seek(off);return f.read(4)
-  sender=OrdinarySend(host,instruction(0x33276d8),instruction(0x31c9590))
+  send_insn,entry_insn=instruction(0x33276d8),instruction(0x31c9590)
+  sender=OrdinarySend(host,send_insn,entry_insn)
  gamma=Gamma(peer,image,mapping);live_gamma=LiveGamma(peer,image,mapping)
  # Establish the ordinary published native frame before first LUT activation,
  # as the camera and the existing unified-consumer regression do.
@@ -162,6 +163,34 @@ def run(folder):
   assert len(host.registered_jobs)==before+1
   drain_worker_and_refresh();assert host.internal_fs==saved
   delivered()
+  # Live A9M3 mem suspend/resume WITHOUT PCM quiesce: AP RAM survives while CP cold-boots.
+  # sequence_power_on (a9clut_hook_power_on) must invalidate stale CP state, bump cp_session,
+  # and schedule BOOT_RESTORE + D1 refresh directly without waiting for another mode entry.
+  ap_st=host.call('a9clut_ap_get_state')
+  sess_before=struct.unpack_from('<I',host.mu.mem_read(ap_st+728,4))[0]
+  peer.call(peer.syms['a9clut_cp_boot_init'])
+  before=len(host.registered_jobs)
+  host.call('a9clut_hook_power_on')
+  sess_after=struct.unpack_from('<I',host.mu.mem_read(ap_st+728,4))[0]
+  synced_after=struct.unpack_from('<I',host.mu.mem_read(ap_st+20,4))[0]
+  assert sess_after==sess_before+1 and synced_after==0,(sess_before,sess_after,synced_after)
+  assert len(host.registered_jobs)==before+1
+  drain_worker_and_refresh();assert host.internal_fs==saved
+  delivered()
+  # Normal mem suspend/resume WITH sequence_power_off -> CP cold-boot -> sequence_power_on:
+  # power_off bumps session once; power_on must not double-bump and still schedules restore.
+  sess_before=struct.unpack_from('<I',host.mu.mem_read(ap_st+728,4))[0]
+  host.call('a9clut_hook_power_off')
+  sess_off=struct.unpack_from('<I',host.mu.mem_read(ap_st+728,4))[0]
+  assert sess_off==sess_before+1
+  assert struct.unpack_from('<I',host.mu.mem_read(ap_st+20,4))[0]==0
+  peer.call(peer.syms['a9clut_cp_boot_init'])
+  before=len(host.registered_jobs)
+  host.call('a9clut_hook_power_on')
+  assert struct.unpack_from('<I',host.mu.mem_read(ap_st+728,4))[0]==sess_off
+  assert len(host.registered_jobs)==before+1
+  drain_worker_and_refresh();assert host.internal_fs==saved
+  delivered()
  # True cold VM: only durable filesystem copied, no AP RAM/cache survives.
  cold=Editor(*a,0x40000000,{});cold.internal_fs=dict(saved)
  cold.peer=cp.CpUnicornHarness(*c);cold.peer.call(cold.peer.syms['a9clut_cp_boot_init'])
@@ -185,6 +214,55 @@ def run(folder):
   cold.callback(job,2);assert cold.poll(ticket)==0
   coldlive.construct();frames=coldlive.dispatch();expect_frames(frames,coldlive.sequence,0,ST_DEFAULTS)
   assert cold.call('a9clut_ap_frame_selection',active,0)==0
+ # Cold boot where only enter_rec_still_mode_proc (0x31C9590) runs (no prior 0x325451C live send).
+ for reverse_order in (False, True):
+  cold_still=Editor(*a,0x44000000,{});cold_still.internal_fs=dict(saved)
+  cold_still.peer=cp.CpUnicornHarness(*c);cold_still.peer.call(cold_still.peer.syms['a9clut_cp_boot_init'])
+  still_probe=OrdinarySend(cold_still,send_insn,entry_insn)
+  assert cold_still.call('a9clut_menu_select_getter')==0
+  if not reverse_order:
+   cold_still.call('a9clut_hook_power_resume');assert not cold_still.registered_jobs and not cold_still.rpc_log
+   # Early missing manager must NOT consume saved_restore_armed.
+   saved_mgr=cold_still.mock_manager;cold_still.mock_manager=0
+   still_probe.run(ST_DEFAULTS,native_values=ST_DEFAULTS,apply=False,receive=False,during=lambda:None)
+   assert not cold_still.registered_jobs
+   cold_still.mock_manager=saved_mgr
+   still_probe.run(ST_DEFAULTS,native_values=ST_DEFAULTS,apply=False,receive=False,during=lambda:None)
+  else:
+   # Reverse boot order: 0x31C9590 runs BEFORE a9clut_hook_power_resume().
+   still_probe.run(ST_DEFAULTS,native_values=ST_DEFAULTS,apply=False,receive=False,during=lambda:None)
+   assert not cold_still.registered_jobs
+   cold_still.call('a9clut_hook_power_resume')
+  assert len(cold_still.registered_jobs)==1
+  # Second power hook in same session must not schedule a duplicate restore.
+  cold_still.drain()
+  assert cold_still.call('a9clut_menu_select_getter')==1
+  active_s=cold_still.scratch+0x2000
+  assert cold_still.call('a9clut_ap_frame_selection',active_s,0)==1
+  jobs_after=len(cold_still.registered_jobs)
+  cold_still.call('a9clut_hook_power_resume');assert len(cold_still.registered_jobs)==jobs_after
+  assert cold_still.call('a9clut_ui_open_selector')==0
+  assert cold_still.settings()==(1,1,1,1,1,1,1,1,10,0)
+ # Cold boot where CP is initially NOT_READY on first BOOT_RESTORE, then becomes ready after 6s.
+ cold_nr=Editor(*a,0x48000000,{});cold_nr.internal_fs=dict(saved)
+ cold_nr.peer=cp.CpUnicornHarness(*c)  # not booted yet -> NOT_READY
+ still_nr=OrdinarySend(cold_nr,send_insn,entry_insn)
+ cold_nr.call('a9clut_hook_power_resume')
+ still_nr.run(ST_DEFAULTS,native_values=ST_DEFAULTS,apply=False,receive=False,during=lambda:None)
+ assert len(cold_nr.registered_jobs)==1
+ cold_nr.drain()
+ assert cold_nr.call('a9clut_menu_select_getter')==1
+ active_nr=cold_nr.scratch+0x2000
+ assert cold_nr.call('a9clut_ap_frame_selection',active_nr,0)==0
+ cold_nr.peer.call(cold_nr.peer.syms['a9clut_cp_boot_init'])
+ # Early retry before 5s backoff expires must NOT burn a retry slot.
+ still_nr.run(ST_DEFAULTS,native_values=ST_DEFAULTS,apply=False,receive=False,during=lambda:None)
+ assert len(cold_nr.registered_jobs)==1
+ cold_nr.seconds+=6
+ still_nr.run(ST_DEFAULTS,native_values=ST_DEFAULTS,apply=False,receive=False,during=lambda:None)
+ assert len(cold_nr.registered_jobs)==2
+ cold_nr.drain()
+ assert cold_nr.call('a9clut_ap_frame_selection',active_nr,0)==1
  print('PASS C7 production UI edits change all eight native AP/CP wire scalars, same-slot live/photo LUT Strength; save returns ready C6; cold/resume restore from internal storage')
 
 if __name__=='__main__':

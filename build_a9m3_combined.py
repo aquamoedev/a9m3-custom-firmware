@@ -687,9 +687,10 @@ def patch_appfw_combined(
         0x5197250: csnd_syms["a9_tramp_1005_touch"],
         0x5197380: csnd_syms["a9_tramp_1005_cancel"],
         0x5197390: csnd_syms["a9_tramp_1005_exit"],
-        # Power-on & cold-boot snd_init_worker (both chained a9clut -> a9csnd -> stock)
+        # Power-on, power-off & cold-boot snd_init_worker
         0x5494AA8: clut_syms["a9clut_tramp_snd_init"],
         0x5459268: clut_syms["a9clut_tramp_power_on"],
+        0x5459150: clut_syms["a9clut_tramp_power_off"],
         0x545CAE8: csnd_syms["a9_hook_sequence_set_audio_signals"],
         # Creative Look 0xC6 (scr7036_0029 list + 0x020F0001 touch) & 0xC7 (scr7036_0030 8+1 detail) vtable[2]
         0x5435C60: clut_syms["a9clut_tramp_c6_dispatch"],
@@ -766,6 +767,7 @@ def patch_appfw_combined(
     if library_only or native_scalars:
         rela_updates[0x5494AA8] = csnd_syms["a9_hook_snd_init_worker"]
         rela_updates[0x5459268] = csnd_syms["a9_hook_sequence_power_on"]
+        del rela_updates[0x5459150]
     if library_only:
         del rela_updates[0x5435C60], rela_updates[0x5435CC8]
     updated_seen = set()
@@ -882,6 +884,8 @@ def patch_appfw_combined(
             **({} if library_only or native_scalars else
                {"clut_still_send": hex(clut_syms["a9clut_still_batch_send"])}),
             "clut_power_on":       hex(clut_syms["a9clut_tramp_power_on"]),
+            **({} if library_only or native_scalars else
+               {"clut_power_off": hex(clut_syms["a9clut_tramp_power_off"])}),
             "clut_snd_init":       hex(clut_syms["a9clut_tramp_snd_init"]),
         },
     }
