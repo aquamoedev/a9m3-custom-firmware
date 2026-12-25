@@ -160,5 +160,39 @@ class OpenGate(unittest.TestCase):
             for n in NAMES:(d/n).unlink(missing_ok=True)
             d.rmdir()
 
+    @unittest.skipUnless(HAVE,MISSING)
+    def test_4k32_50_60p_candidate_spec(self):
+        p=OUT/'a9m3_400_4k32_50_60p_candidate_spec.json'
+        raw=p.read_bytes()
+        self.assertNotIn(b'141053',raw)
+        s=json.loads(raw)
+        self.assertEqual((s['status'],s['camera'],s['firmware'],s['recording']['raster']),('offline_candidate_hold','Sony ILCE-9M3','4.00',[3840,2560]))
+        cp=self.stock['cpapp-b.bin']
+        ss=s['cp_layer_summary']['start_set']
+        self.assertEqual((ss['mode_code'],ss['struct_va'],ss['stock_record_counts']),('0x70','0xfcc0d0',[20,23,6,9]))
+        ptrs=struct.unpack_from('<4I',cp,0xfcc0d0-0x108000)
+        self.assertEqual([struct.unpack_from('<3I',cp,x-0x108000)[2] for x in ptrs],[20,23,6,9])
+        anchors=s['cp_layer_summary']['table_anchors']
+        self.assertEqual(len(anchors),5)
+        for name,r in anchors.items():
+            off=int(r['file_off'],16);stk=bytes.fromhex(r['stock_hex'])
+            self.assertEqual(int(r['va'],16),off+0x108000,name)
+            self.assertEqual(cp[off:off+len(stk)],stk,name)
+        av_mpr=s['av_mpr_layer']['entries']
+        self.assertEqual(len(av_mpr),277)
+        seen={}
+        for r in av_mpr:
+            k=r['binary'];off=int(r['file_off'],16);stk=bytes.fromhex(r['stock_hex']);tgt=bytes.fromhex(r['target_hex'])
+            self.assertEqual(len(stk),len(tgt))
+            self.assertEqual(self.stock[k][off:off+len(stk)],stk,(k,r['file_off']))
+            self.assertEqual(int(r['va'],16),off+{'av-cam.bin':0xffffffc001000000,'libmpr.so':0}[k])
+            for i,b in enumerate(tgt):
+                key=(k,off+i)
+                if key in seen:self.assertEqual(seen[key],b,key)
+                seen[key]=b
+        track_a_av={int(r['file_off'],16) for r in self.spec[0]['layers']['C']['av_entries'] if r['kind'] in ('A1-desc','A2-prof')}
+        cand_av={int(r['file_off'],16) for r in av_mpr if r['binary']=='av-cam.bin' and r['field'].startswith(('A1','A2'))}
+        self.assertEqual(track_a_av&cand_av,set())
+
 
 if __name__=='__main__':unittest.main()
