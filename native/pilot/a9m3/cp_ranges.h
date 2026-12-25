@@ -57,6 +57,11 @@ static inline int a9m3_write_class(uint64_t a, size_t n)
 #define PILOT_A9M3_CP_UIPC_ENT     6u
 #define PILOT_A9M3_CP_UIPC_PROBE   20u
 
+/* Opt-in Open Gate volatile RAM test UIPC v4 flags (msg[3]); compiled on CP
+ * strictly under #ifdef A9OG_MOVIE_FRAMEWORK. flags==0 stays stock PilotApi. */
+#define PILOT_A9M3_UIPC_FLAG_OG_WRITE 1u /* CODE|RO|DATA|UpperRAM write (NVRAM hard-blocked) */
+#define PILOT_A9M3_UIPC_FLAG_OG_CLEAN 2u /* Read-only DCCMVAC clean before AP DMA read */
+
 enum {
     PILOT_CP_PATCH_OK = 0,
     PILOT_CP_PATCH_BAD_LENGTH = 1,

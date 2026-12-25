@@ -683,6 +683,94 @@ class OpenGateFrameworkTest(unittest.TestCase):
         self.assertEqual(r["cp_state"], CP_OFF)
         self.assertEqual(r["generation"], 2)
 
+    def test_2b_cp_og_cache_coherent_uipc_ram_ops_and_nvram_guard(self):
+        h = self._new_og_harness()
+        # Map Seg 2 RO + Upper RAM test windows
+        for base, size in [
+            (0x00DF0000, 0x20000),  # Seg 2 RO (Picture 0x00DFBDE0)
+            (0x01150000, 0x10000),  # Reserved SOLID BOOT table (0x0115114C) + lcdfill
+            (0x01B00000, 0x10000),  # Upper RAM (0x01B02E6C + NVRAM 0x01B03048..3588)
+            (0x01B70000, 0x10000),  # NVRAM 0x01B77C2A..7D2E
+            (0x01BD0000, 0x10000),  # NVRAM 0x01BD45AF..4747 + 0x01BD4754
+            (0x024B0000, 0x10000),  # Upper RAM layout limits (0x024BF6B0)
+            (0x026F0000, 0x10000),  # Upper RAM startup copies (0x026F4B0C / 0x026F73A4)
+        ]:
+            h.mu.mem_map(base, size)
+
+        def status():
+            return struct.unpack("<4I", h.mu.mem_read(uipc.STATUS_VA, 16))
+
+        # 1) Stock flags=0 MUST still reject Seg 2 RO and Upper RAM
+        for seq, dst in [(101, 0x00DFBDE0), (102, 0x026F73A4)]:
+            h.receive_ipc(uipc.make_v4_frame(seq, [(dst, b"\x11\x22\x33\x44")], flags=0), source=SRC_AP)
+            self.assertEqual(status(), (uipc.UIPC_MAGIC, seq, uipc.RES_BAD_TARGET, dst))
+
+        # 2) flags=1 (OG_WRITE) writes Seg 2 RO + Upper RAM + CODE atomically with readback
+        h.receive_ipc(
+            uipc.make_v4_frame(
+                103,
+                [
+                    (0x00DFBDE0, b"\xDE\xAD\xBE\xEF"),
+                    (0x01B02E6C, b"\x80\x16\x00\x0F"),
+                    (0x026F73A4, b"\x88\x05\x34\x12"),
+                ],
+                flags=1,
+            ),
+            source=SRC_AP,
+        )
+        self.assertEqual(status(), (uipc.UIPC_MAGIC, 103, uipc.RES_OK, 0x00DFBDE0))
+        self.assertEqual(bytes(h.mu.mem_read(0x00DFBDE0, 4)), b"\xDE\xAD\xBE\xEF")
+        self.assertEqual(bytes(h.mu.mem_read(0x01B02E6C, 4)), b"\x80\x16\x00\x0F")
+        self.assertEqual(bytes(h.mu.mem_read(0x026F73A4, 4)), b"\x88\x05\x34\x12")
+
+        # 3) flags=1 MUST hard-reject ALL 15 NVRAM saved RAM blocks & reserved hook pages
+        seq = 110
+        for forbidden in [
+            0x01B03048,  # NVRAM 0x30072 start
+            0x01B03136,  # NVRAM 0x30072 old K16 byte
+            0x01B03147,  # NVRAM 0x30072 last byte
+            0x01B033C8,  # NVRAM 0x30137 start
+            0x01B03587,  # NVRAM 0x3015a last byte
+            0x01B77C2A,  # NVRAM 0x300af start
+            0x01B77D2D,  # NVRAM 0x3008e last byte
+            0x01BD45AF,  # NVRAM 0x30074 start
+            0x01BD4746,  # NVRAM 0x30114 last byte
+            0x00111FC0,  # PILOT_ST
+            0x00112000,  # CLUT_RX
+            0x0038E2AC,  # IPC hook page
+            0x0115114C,  # SOLID BOOT table page
+        ]:
+            h.mu.mem_write(forbidden, b"\xA5")
+            h.receive_ipc(uipc.make_v4_frame(seq, [(forbidden, b"\x5A")], flags=1), source=SRC_AP)
+            self.assertEqual(status(), (uipc.UIPC_MAGIC, seq, uipc.RES_BAD_TARGET, forbidden),
+                             f"OG_WRITE must reject {forbidden:#x}")
+            if forbidden != uipc.STATUS_VA:
+                self.assertEqual(bytes(h.mu.mem_read(forbidden, 1)), b"\xA5")
+            seq += 1
+
+        # Adjacent non-NVRAM byte right outside 0x30072 (0x01B03044) & after 0x30114 (0x01BD4754) allowed
+        h.receive_ipc(uipc.make_v4_frame(seq, [(0x01B03044, b"\x12\x34"), (0x01BD4754, b"\x00")], flags=1), source=SRC_AP)
+        self.assertEqual(status(), (uipc.UIPC_MAGIC, seq, uipc.RES_OK, 0x01B03044))
+        seq += 1
+
+        # 4) flags=2 (OG_CLEAN) cleans D-cache without mutating target bytes, rejects invalid sizes/ranges
+        h.mu.mem_write(0x026F4B0C, b"\xAA\xBB\xCC\xDD")
+        clean_ok = struct.pack("<BBBBIIH", uipc.UIPC_TYPE, uipc.UIPC_CMD, uipc.UIPC_VER, 2, seq, 0x026F4B0C, 64)
+        h.receive_ipc(clean_ok, source=SRC_AP)
+        self.assertEqual(status(), (uipc.UIPC_MAGIC, seq, uipc.RES_OK, 0x026F4B0C))
+        self.assertEqual(bytes(h.mu.mem_read(0x026F4B0C, 4)), b"\xAA\xBB\xCC\xDD")
+        seq += 1
+
+        # Zero size -> BAD_WIDTH; out-of-range -> BAD_TARGET; unknown flags=3 -> BAD_HEADER
+        h.receive_ipc(struct.pack("<BBBBIIH", uipc.UIPC_TYPE, uipc.UIPC_CMD, uipc.UIPC_VER, 2, seq, 0x026F4B0C, 0), source=SRC_AP)
+        self.assertEqual(status(), (uipc.UIPC_MAGIC, seq, uipc.RES_BAD_WIDTH, 0x026F4B0C))
+        seq += 1
+        h.receive_ipc(struct.pack("<BBBBIIH", uipc.UIPC_TYPE, uipc.UIPC_CMD, uipc.UIPC_VER, 2, seq, 0x00112000, 16), source=SRC_AP)
+        self.assertEqual(status(), (uipc.UIPC_MAGIC, seq, uipc.RES_BAD_TARGET, 0x00112000))
+        seq += 1
+        h.receive_ipc(uipc.make_v4_frame(seq, [(0x00700000, b"\x01")], flags=3), source=SRC_AP)
+        self.assertEqual(status(), (uipc.UIPC_MAGIC, seq, uipc.RES_BAD_HEADER, 0x00700000))
+
     # ---------- Pillar 3: Unicorn Execution of Patched Stock 0x323800 & 0x5131EE ----------
     def test_3_cp_unicorn_startset_and_split_rule_hooks(self):
         h = self._new_og_harness()
