@@ -108,6 +108,7 @@ class PilotCpUipcV4Test(unittest.TestCase):
         # Map additional CP target pages for CODE, RO, old csnd, DATA, BSS
         for base, size in [
             (0x00700000, 0x10000),  # CODE test window
+            (0x00B2F000, 0x1000),   # reserved lens-unlock page (0xB2FC9C)
             (0x00CD0000, 0x40000),  # RO + old csnd (0xD006A4)
             (0x01370000, 0x10000),  # DATA start (0x1374000)
             (0x014B0000, 0x10000),  # BSS start (0x14B1000)
@@ -188,6 +189,7 @@ class PilotCpUipcV4Test(unittest.TestCase):
             STATUS_VA,   # status page itself
             0x00112000,  # CLUT_RX
             0x0038E2AC,  # IPC hook page
+            0x00B2FC9C,  # reserved lens-unlock page
             0x00CCC000,  # RO start
             0x00D006A4,  # reserved old a9csnd
             0x014B1000,  # BSS

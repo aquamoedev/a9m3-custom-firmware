@@ -155,7 +155,7 @@ class OpenGate(unittest.TestCase):
         try:
             subprocess.run([sys.executable,'-B',str(ROOT/'tools/generate_open_gate_specs.py'),'--out-dir',str(d)],check=True,stdout=subprocess.PIPE)
             self.assertEqual(sorted(p.name for p in d.iterdir()),sorted(NAMES))
-            for n in NAMES:self.assertEqual((OUT/n).read_bytes(),(d/n).read_bytes())
+            for n in NAMES:self.assertEqual((OUT/n).read_bytes().replace(b'\r\n',b'\n'),(d/n).read_bytes().replace(b'\r\n',b'\n'))
         finally:
             for n in NAMES:(d/n).unlink(missing_ok=True)
             d.rmdir()
