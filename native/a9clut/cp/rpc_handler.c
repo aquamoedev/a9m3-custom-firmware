@@ -232,6 +232,15 @@ int32_t a9clut_cp_rpc_dispatch(const void *msg, uint32_t msg_src) {
             return 1;
     }
     if (msg_src != A9CLUT_IPC_AP_SRC_ID) return 0;
+#ifdef A9OG_MOVIE_FRAMEWORK
+    /* Fast check for Movie-mode Open Gate RPC v1 (msg[0]=5, api_id=0x41F1) */
+    if (((const uint8_t *)msg)[0] == 5u &&
+        ((uint16_t)((const uint8_t *)msg)[2] | ((uint16_t)((const uint8_t *)msg)[3] << 8)) == 0x41F1u) {
+        int32_t msg_size = a9clut_cp_msg_size(msg);
+        if (a9og_cp_rpc_handle(msg, msg_size, msg_src))
+            return 1;
+    }
+#endif
     /* Peek only at the prefix already used by the stock receiver/dispatcher.
      * Ordinary traffic never needs the private protocol's size check. */
     const a9clut_rpc_req_hdr *req = (const a9clut_rpc_req_hdr *)msg;
