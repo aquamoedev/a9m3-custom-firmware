@@ -41,8 +41,9 @@ STOCK_NFLASHA3 = STOCK_DEV / "nflasha3"
 STOCK_NFLASHA3_SHA = "49a7815f1243a30b6c6c7d514cfdb643f90ac93216a970919a6bbbeeb077ecd1"
 STOCK_AVCAM_SHA = "a0b15e2573eff03e57c9d5c976bd99fd1e5b8b6a037c27a3ad338f0f215cfb27"
 STOCK_LIBMPR_SHA = "b06e09a6bccb70e5a18fd3210a9b27717c932e16ee38b24e8539bb38d7c9aefd"
-STOCK_NFLASHA8 = STOCK_DEV / "nflasha8"
-STOCK_CPAPP_SHA = "5da0e9124aa927f2b2fc7b47fb362522cd617fd647a4ccd45e34a5784ac675fe"
+PREV_NFLASHA8 = ROOT / "output/photo-look-experimental/e412fd3-og/nflasha8_cp_staging.bin"
+PREV_NFLASHA8_SHA = "966a72f2e6feef7d7cd7063056c1046f8ab23db5c398e03140ed27b197b489df"
+PREV_CPAPP_SHA = "83df59a6561e8023c72c6badb26157a44398f6b62243c13dcdcdae1cee82f028"
 
 NFLASHA3_COMPANIONS = (
     "adam_app.bin",
@@ -157,18 +158,20 @@ def _pack_nflasha3(work: Path, av_cam: Path, manifest: dict) -> Path:
 
 
 def _pack_nflasha8(work: Path, cpapp: Path, manifest: dict) -> Path:
-    if not STOCK_NFLASHA8.is_file() or STOCK_NFLASHA8.stat().st_size != 67_108_864:
-        raise ValueError(f"Unexpected stock nflasha8: {STOCK_NFLASHA8}")
+    if not PREV_NFLASHA8.is_file() or PREV_NFLASHA8.stat().st_size != 67_108_864:
+        raise ValueError(f"Unexpected baseline nflasha8 (64 MiB eMMC geometry): {PREV_NFLASHA8}")
+    if sha(PREV_NFLASHA8) != PREV_NFLASHA8_SHA:
+        raise ValueError("Baseline nflasha8 SHA-256 mismatch")
     if cpapp.stat().st_size != 20_872_312 or sha(cpapp) != manifest["cpapp"]["sha256_out"]:
         raise ValueError("cpapp-b.bin manifest mismatch")
 
     img = work / "nflasha8_cp_staging.bin"
-    shutil.copyfile(STOCK_NFLASHA8, img)
+    shutil.copyfile(PREV_NFLASHA8, img)
 
     tmp = work / "fat8_cp.bin"
     subprocess.run(["mcopy", "-i", str(img), "::/cpapp-b.bin", str(tmp)], check=True)
-    if sha(tmp) != STOCK_CPAPP_SHA:
-        raise ValueError("Stock nflasha8 ::/cpapp-b.bin preimage mismatch")
+    if sha(tmp) != PREV_CPAPP_SHA:
+        raise ValueError("Baseline nflasha8 ::/cpapp-b.bin preimage mismatch")
     tmp.unlink(missing_ok=True)
 
     subprocess.run(["mcopy", "-o", "-i", str(img), str(cpapp), "::/cpapp-b.bin"], check=True)
@@ -179,7 +182,7 @@ def _pack_nflasha8(work: Path, cpapp: Path, manifest: dict) -> Path:
     tmp.unlink(missing_ok=True)
     if got_sha != manifest["cpapp"]["sha256_out"]:
         raise ValueError("nflasha8 ::/cpapp-b.bin readback mismatch")
-    if img.stat().st_size != STOCK_NFLASHA8.stat().st_size:
+    if img.stat().st_size != PREV_NFLASHA8.stat().st_size:
         raise ValueError("nflasha8 partition size changed")
     return img
 
@@ -222,17 +225,20 @@ def package(src: Path, dst: Path) -> dict:
         out15 = release / img15.name
         out3 = release / img3.name
         out8 = release / img8.name
+        out_av = release / "av-cam.bin"
         out_cp = release / "cpapp-b.bin"
         out_ospi = release / "cpapp-b.ospi-bswap16.bin"
         img15.rename(out15)
         img3.rename(out3)
         img8.rename(out8)
+        shutil.copyfile(av_cam, out_av)
         shutil.copyfile(cpapp, out_cp)
         shutil.copyfile(cpapp_ospi, out_ospi)
 
         rows = [
             dict(file=out15.name, partition="nflasha15", bytes=out15.stat().st_size, sha256=sha(out15)),
             dict(file=out3.name, partition="nflasha3", bytes=out3.stat().st_size, sha256=sha(out3)),
+            dict(file=out_av.name, partition="nflasha3:/system/av-cam.bin", bytes=out_av.stat().st_size, sha256=sha(out_av)),
             dict(file=out8.name, partition="nflasha8", bytes=out8.stat().st_size, sha256=sha(out8)),
             dict(file=out_ospi.name, partition="cetus-ospi-nor@0x200000", bytes=out_ospi.stat().st_size, sha256=sha(out_ospi)),
             dict(file=out_cp.name, partition="cpapp-logical", bytes=out_cp.stat().st_size, sha256=sha(out_cp)),
