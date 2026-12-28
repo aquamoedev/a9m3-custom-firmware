@@ -46,10 +46,15 @@ STOCK_FW = (
     "0700_part_image" / "dev" / "nflasha15_unpacked"
 )
 STOCK_APPFW = STOCK_FW / "lib" / "appFw.so"
+STOCK_LIBMPR = STOCK_FW / "lib" / "libmpr.so"
 STOCK_APP_DIR = STOCK_FW / "share" / "app"
 STOCK_CPAPP = (
     ROOT / "unpacked" / "a9m3_fw" / "firmware.tar_unpacked" /
     "0700_part_image" / "dev" / "nflasha8_unpacked" / "cpapp-b.bin"
+)
+STOCK_AVCAM = (
+    ROOT / "unpacked" / "a9m3_fw" / "firmware.tar_unpacked" /
+    "0700_part_image" / "dev" / "nflasha3_unpacked" / "av-cam.bin"
 )
 STOCK_APPFW_SHA = "81a40044a4a2f5ec498a3666d0ba4c1a9256d9ec9fa4cceb08227e42ea6d211d"
 
@@ -106,9 +111,8 @@ R_AARCH64_RELATIVE = 0x403
 
 SCREEN7_VA    = 0x049B31F8  # Shutter/Silent (a9csnd rows 10..11)
 COLOR_SCR_VA  = 0x049B4EE0  # Color/Tone (a9clut row 7)
-SCREEN1B_VA   = 0x049B8678  # Movie Image Quality / Rec (opt-in Open Gate row 6: 0x5A7)
 
-# ---------- CP Unified Memory Layout (ZERO overlap between a9csnd and a9clut) ----------
+# ---------- CP Unified Memory Layout (ZERO overlap across a9clut, C30 Lens Unlock, and OG) ----------
 CP_LOAD_BASE      = 0x00108000
 CP_CSND_CAVE_VA   = 0x00D006A4
 CP_CSND_CAVE_SZ   = 0x00002080
@@ -117,6 +121,12 @@ CP_CLUT_SLACK_SZ  = 0x000000E0
 CP_CLUT_RW_VA     = 0x0010A000
 CP_CLUT_RW_SZ     = 0x00008000
 CP_CLUT_RX_VA     = 0x00112000
+CP_CLUT_RX_LO_END = 0x00119000
+CP_LENS_RX_VA     = 0x00119000
+CP_LENS_RX_SZ     = 0x00001000
+CP_CLUT_RX_HI_VA  = 0x0011A000
+CP_OG_CTL_RX_VA   = 0x00126F00
+CP_OG_CTL_RX_SZ   = 0x00001100
 CP_CLUT_RX_SZ     = 0x00016000
 
 # ---------- Combined UXC Strings (a9csnd 0x1E00AB44..5D + a9clut 0x1E00AB5E..6F; EVEN!) ----------
@@ -176,14 +186,27 @@ UXC_STRINGS_CLUT = [
 UXC_STRINGS_ALL = UXC_STRINGS_CSND + UXC_STRINGS_CLUT
 assert len(UXC_STRINGS_ALL) % 2 == 0
 
-# Opt-in Movie-mode 3-state Open Gate UXC strings (0x1E00AB82..87 -> resource 0x0200AB82..87; EVEN!)
+# Movie Settings -> Record Setting (0x2D..0x3C) OG-suffix UXC labels
+# (0x1E00AB82..87 left absent 0xFFFF in index; 0x1E00AB88..99 = 18 OG labels; EVEN!)
 UXC_STRINGS_OG = [
-    (0x1E00AB82, "Open Gate 录制规格",                              "Open Gate Spec"),
-    (0x1E00AB83, "选择视频挡 3:2 Open Gate 录制规格（易失，重启复位）。", "Selects volatile 3:2 Open Gate movie spec (resets on reboot)."),
-    (0x1E00AB84, "4K 3:2 (3840x2560)",                             "4K 3:2 (3840x2560)"),
-    (0x1E00AB85, "5.7K 3:2 (5760x3840)",                           "5.7K 3:2 (5760x3840)"),
-    (0x1E00AB86, "3:2 模式下屏幕预览可能存在拉伸。",                     "EVF/LCD preview may stretch in 3:2 mode."),
-    (0x1E00AB87, "",                                               ""),
+    (0x1E00AB88, "200M 4:2:2 10bit OG", "200M 4:2:2 10bit OG"),
+    (0x1E00AB89, "150M 4:2:0 10bit OG", "150M 4:2:0 10bit OG"),
+    (0x1E00AB8A, "100M 4:2:2 10bit OG", "100M 4:2:2 10bit OG"),
+    (0x1E00AB8B, "75M 4:2:0 10bit OG",  "75M 4:2:0 10bit OG"),
+    (0x1E00AB8C, "45M 4:2:0 10bit OG",  "45M 4:2:0 10bit OG"),
+    (0x1E00AB8D, "100M 4:2:0 10bit OG", "100M 4:2:0 10bit OG"),
+    (0x1E00AB8E, "50M 4:2:2 10bit OG",  "50M 4:2:2 10bit OG"),
+    (0x1E00AB8F, "50M 4:2:0 10bit OG",  "50M 4:2:0 10bit OG"),
+    (0x1E00AB90, "30M 4:2:0 10bit OG",  "30M 4:2:0 10bit OG"),
+    (0x1E00AB91, "150M 4:2:0 8bit OG",  "150M 4:2:0 8bit OG"),
+    (0x1E00AB92, "140M 4:2:2 10bit OG", "140M 4:2:2 10bit OG"),
+    (0x1E00AB93, "100M 4:2:0 8bit OG",  "100M 4:2:0 8bit OG"),
+    (0x1E00AB94, "60M 4:2:0 8bit OG",   "60M 4:2:0 8bit OG"),
+    (0x1E00AB95, "600M 4:2:2 10bit OG", "600M 4:2:2 10bit OG"),
+    (0x1E00AB96, "500M 4:2:2 10bit OG", "500M 4:2:2 10bit OG"),
+    (0x1E00AB97, "300M 4:2:2 10bit OG", "300M 4:2:2 10bit OG"),
+    (0x1E00AB98, "250M 4:2:2 10bit OG", "250M 4:2:2 10bit OG"),
+    (0x1E00AB99, "240M 4:2:2 10bit OG", "240M 4:2:2 10bit OG"),
 ]
 UXC_STRINGS_WITH_OG = UXC_STRINGS_ALL + UXC_STRINGS_OG
 assert len(UXC_STRINGS_WITH_OG) % 2 == 0
@@ -319,13 +342,12 @@ def compile_a9clut_ap(
     elif experimental_open_gate:
         og_externs = (
             "EXTERN(\n"
-            "    a9og_ap_init a9og_ap_get_state a9og_menu_getter a9og_menu_setter\n"
-            "    a9og_menu_avail_cb a9og_menu_enable_cb a9og_ap_clone_screen_1b\n"
-            "    a9og_ap_check_eligibility a9og_ap_on_prepare_rec a9og_ap_on_cp_committed\n"
-            "    a9og_ap_on_rec_start a9og_ap_on_rec_stop a9og_ap_on_all_movie_write_finished\n"
-            "    a9og_ap_on_cp_restored a9og_ap_build_status a9og_ap_build_prepare\n"
-            "    a9og_ap_build_commit a9og_ap_build_restore a9og_ap_ingest_reply\n"
-            "    a9og_movie_spec_leaf a9og_movie_spec_profile a9og_menu_options a9og_screen_1b_cloned\n"
+            "    a9og_ap_init a9og_ap_quiesce a9og_ap_prepare_t2_records a9og_ap_get_state\n"
+            "    a9og_ap_rpc_send_sync a9og_rec_options\n"
+            "    a9og_hook_list a9og_hook_select_by_id a9og_hook_selected_option\n"
+            "    a9og_hook_raw_only a9og_hook_cb88\n"
+            "    a9og_orig_list a9og_orig_select_by_id a9og_orig_selected_option\n"
+            "    a9og_orig_raw_only a9og_orig_cb88\n"
             ")\n"
         )
         script = HERE / "build" / "ap-og" / "layout.ld"
@@ -371,9 +393,18 @@ def compile_a9csnd_cp() -> tuple[Path, dict[str, int]]:
     return out_elf, read_elf_syms(out_elf, mask_thumb=True)
 
 
-def _stamp_linked_cp(out_elf: Path, *, experimental_open_gate: bool = False) -> tuple[Path, dict[str, int]]:
+def _stamp_linked_cp(
+    out_elf: Path,
+    *,
+    experimental_open_gate: bool = False,
+    with_lens_unlock: bool = False,
+) -> tuple[Path, dict[str, int]]:
     syms = read_elf_syms(out_elf, mask_thumb=True)
-    template, _ = _render_cpapp_combined(out_elf, syms, experimental_open_gate=experimental_open_gate)
+    template, _ = _render_cpapp_combined(
+        out_elf, syms,
+        experimental_open_gate=experimental_open_gate,
+        with_lens_unlock=with_lens_unlock,
+    )
     va = syms["a9clut_cp_build_id"]
     field = va - CP_LOAD_BASE
     if template[field:field+16] != bytes(16):
@@ -397,7 +428,11 @@ def _stamp_linked_cp(out_elf: Path, *, experimental_open_gate: bool = False) -> 
     return out_elf, syms
 
 
-def compile_a9clut_cp(*, experimental_open_gate: bool = False) -> tuple[Path, dict[str, int]]:
+def compile_a9clut_cp(
+    *,
+    experimental_open_gate: bool = False,
+    with_lens_unlock: bool = False,
+) -> tuple[Path, dict[str, int]]:
     """Compile CP C sources & cp_gates.S as Thumb-2 and boot_wrapper.S as ARM32
     (exact parity with test_a9clut_cp_unicorn.py)."""
     obj_dir = CLUT_DIR / "cp" / (".obj-og" if experimental_open_gate else ".obj")
@@ -416,7 +451,7 @@ def compile_a9clut_cp(*, experimental_open_gate: bool = False) -> tuple[Path, di
         CLUT_DIR / "cp" / "rpc_handler.c",
         CLUT_DIR / "cp" / "pilot_uipc_v4.c",
         CLUT_DIR / "cp" / "st_reference.c",
-        *( [CLUT_DIR / "cp" / "og_engine.c", CLUT_DIR / "cp" / "og_tables.c"] if experimental_open_gate else [] ),
+        *([CLUT_DIR / "cp" / "og_engine.c"] if experimental_open_gate else []),
     ]
     for src in c_srcs:
         obj = obj_dir / f"{src.stem}.o"
@@ -454,7 +489,12 @@ def compile_a9clut_cp(*, experimental_open_gate: bool = False) -> tuple[Path, di
         ], f"assemble {asm.name}")
         objs.append(obj)
 
-    out_elf = CLUT_DIR / "cp" / ("a9clut_cp_og.elf" if experimental_open_gate else "a9clut_cp.elf")
+    out_elf = CLUT_DIR / "cp" / (
+        "a9clut_cp_og_lens.elf" if (experimental_open_gate and with_lens_unlock) else
+        "a9clut_cp_og.elf" if experimental_open_gate else
+        "a9clut_cp_lens.elf" if with_lens_unlock else
+        "a9clut_cp.elf"
+    )
     run_zig([
         sys.executable, "-m", "ziglang", "cc",
         "-target", "arm-freestanding-eabi", "-mcpu=cortex_r5",
@@ -463,7 +503,11 @@ def compile_a9clut_cp(*, experimental_open_gate: bool = False) -> tuple[Path, di
         "-o", str(out_elf),
         *[str(o) for o in objs],
     ], f"link {out_elf.name}")
-    return _stamp_linked_cp(out_elf, experimental_open_gate=experimental_open_gate)
+    return _stamp_linked_cp(
+        out_elf,
+        experimental_open_gate=experimental_open_gate,
+        with_lens_unlock=with_lens_unlock,
+    )
 
 
 def encode_arm64_b(src_va: int, dst_va: int, link: bool) -> bytes:
@@ -640,20 +684,9 @@ def patch_appfw_combined(
     struct.pack_into("<QQQ", out, col_off + 0xB8, 0x5A3, 0, clut_sub_va)
     new_relocs[COLOR_SCR_VA + 0xC8] = clut_sub_va
 
-    # 2b. Optional: Patch Movie Screen 0x1B (0x049B8678): count 6 -> 7, row 6 = 0x5A7 (Open Gate)
-    og_leaf_va = None
-    if experimental_open_gate:
-        s1b_off = va_to_file_off(SCREEN1B_VA)
-        assert struct.unpack_from("<I", out, s1b_off + 8)[0] == 6
-        assert struct.unpack_from("<QQQ", out, s1b_off + 0xA0) == (0, 0, 0)
-        struct.pack_into("<I", out, s1b_off + 8, 7)
-        og_leaf_va = clut_syms["a9og_movie_spec_leaf"]
-        struct.pack_into("<QQQ", out, s1b_off + 0xA0, 0x5A7, og_leaf_va, 0)
-        new_relocs[SCREEN1B_VA + 0xA8] = og_leaf_va
-
-    # 3. Widen profile_update max menu ID check: cmp w1, #0x2EA -> #0x5A6 (or #0x5A7 with OG)
+    # 3. Widen profile_update max menu ID check: cmp w1, #0x2EA -> #0x5A6 (Screen 0x1B untouched!)
     assert struct.unpack_from("<I", out, 0x1C9C864)[0] == 0x710BA83F
-    struct.pack_into("<I", out, 0x1C9C864, 0x71169C3F if experimental_open_gate else 0x7116983F)
+    struct.pack_into("<I", out, 0x1C9C864, 0x7116983F)
 
     # 4. Patch .text bl/b hooks (chained a9clut -> a9csnd -> stock where shared)
     text_hooks = [
@@ -734,6 +767,19 @@ def patch_appfw_combined(
             if stock[0x33276D8:0x33276DC]!=bytes.fromhex("7e f8 ff 97"):
                 raise ValueError("unexpected ILCE-9M3 4.00 settings batch sender")
             text_hooks.append((0x33276D8,clut_syms["a9clut_still_batch_send"],True))
+    if experimental_open_gate:
+        # Movie Settings -> Record Setting (Screen 0x00, Key 0x23, leaves 0x2D..0x3C)
+        # 5 entry-prologue hooks (every site displaces one `stp x29, x30, [sp, #-N]!`).
+        for site, expected, sym in (
+            (0x01C9274C, "fd7bbba9", "a9og_hook_list"),
+            (0x01C9C47C, "fd7bbca9", "a9og_hook_select_by_id"),
+            (0x01C895C4, "fd7bbca9", "a9og_hook_selected_option"),
+            (0x01C928AC, "fd7bbda9", "a9og_hook_raw_only"),
+            (0x01D4F634, "fd7bbda9", "a9og_hook_cb88"),
+        ):
+            if stock[site:site + 4] != bytes.fromhex(expected):
+                raise ValueError(f"unexpected stock OG UI prologue at {site:#x}")
+            text_hooks.append((site, clut_syms[sym], False))
     for site, target, is_bl in text_hooks:
         out[site:site + 4] = encode_arm64_b(site, target, is_bl)
 
@@ -943,13 +989,93 @@ def patch_appfw_combined(
             **({} if library_only or native_scalars else
                {"clut_power_off": hex(clut_syms["a9clut_tramp_power_off"])}),
             "clut_snd_init":       hex(clut_syms["a9clut_tramp_snd_init"]),
-            **({"og_movie_spec_leaf": hex(og_leaf_va),
-                "og_ap_init":         hex(clut_syms["a9og_ap_init"]),
-                "og_menu_getter":     hex(clut_syms["a9og_menu_getter"]),
-                "og_menu_setter":     hex(clut_syms["a9og_menu_setter"])}
-               if experimental_open_gate and og_leaf_va is not None else {}),
+            **({"og_hook_list":            hex(clut_syms["a9og_hook_list"]),
+                "og_hook_select_by_id":    hex(clut_syms["a9og_hook_select_by_id"]),
+                "og_hook_selected_option": hex(clut_syms["a9og_hook_selected_option"]),
+                "og_hook_raw_only":        hex(clut_syms["a9og_hook_raw_only"]),
+                "og_hook_cb88":            hex(clut_syms["a9og_hook_cb88"]),
+                "og_rec_options":          hex(clut_syms["a9og_rec_options"])}
+               if experimental_open_gate else {}),
         },
     }
+
+
+def _apply_c30_lens_unlock(out: bytearray, stock_cp: bytes) -> dict:
+    """Stamp silicon-verified C30 Lens Unlock (Route 2..M4-34-FB2+C30) cleanly into
+    LENS_RX [0x00119000, 0x0011A000) and its 14 pure-stock CP .text hook sites.
+    Verifies ZERO collision against a9clut and Open Gate on every single byte!"""
+    tools_dir = str(HERE / "tools")
+    if tools_dir not in sys.path:
+        sys.path.insert(0, tools_dir)
+    import build_lens_afc_route2 as r2
+    import build_lens_afc_route2_c30 as c30
+
+    base_90632c7 = r2.BASE_FILE.read_bytes()
+    c30_img = c30.assemble_c30(base_90632c7)[0]
+
+    # Collect exact contiguous changed spans of C30 relative to 90632c7 base
+    spans: list[tuple[int, int]] = []
+    i, n = 0, len(c30_img)
+    while i < n:
+        if c30_img[i] != base_90632c7[i]:
+            j = i + 1
+            while j < n and c30_img[j] != base_90632c7[j]:
+                j += 1
+            spans.append((i, j))
+            i = j
+        else:
+            i += 1
+
+    total_bytes = 0
+    lens_rx_bytes = 0
+    text_hooks = []
+    for off, end in spans:
+        va = CP_LOAD_BASE + off
+        sz = end - off
+        # Strict orthogonality check: every C30 target byte MUST still match stock!
+        if out[off:end] != stock_cp[off:end]:
+            raise RuntimeError(
+                f"C30 Lens Unlock collision at VA {va:#x}..{va+sz:#x} ({sz} B)"
+            )
+        out[off:end] = c30_img[off:end]
+        total_bytes += sz
+        if CP_LENS_RX_VA <= va and va + sz <= CP_LENS_RX_VA + CP_LENS_RX_SZ:
+            lens_rx_bytes += sz
+        else:
+            text_hooks.append(hex(va))
+
+    # Verify every C30 byte outside LENS_RX falls strictly inside its 14 verified .text hook windows
+    c30_text_windows = (
+        (0x0040D118, 0x0040D11C), (0x0040D130, 0x0040D134), (0x00435E78, 0x00435E7C),
+        (0x004FAA5A, 0x004FAA5E), (0x00A27BC2, 0x00A27BC6), (0x00A8E2BA, 0x00A8E2BE),
+        (0x00A92512, 0x00A92516), (0x00AA4058, 0x00AA405C), (0x00ACF974, 0x00ACF97E),
+        (0x00AF65F4, 0x00AF65F8), (0x00AF714E, 0x00AF7152), (0x00B198A6, 0x00B198AA),
+        (0x00B2FCBE, 0x00B2FCC2), (0x00BB1FB8, 0x00BB1FBC),
+    )
+    for off, end in spans:
+        va = CP_LOAD_BASE + off
+        sz = end - off
+        if not (CP_LENS_RX_VA <= va and va + sz <= CP_LENS_RX_VA + CP_LENS_RX_SZ):
+            if not any(lo <= va and va + sz <= hi for lo, hi in c30_text_windows):
+                raise RuntimeError(f"Unexpected C30 byte outside verified hook windows: {va:#x}..{va+sz:#x}")
+    if total_bytes != 3139:
+        raise RuntimeError(f"Unexpected C30 overlay footprint: bytes={total_bytes}")
+    return {
+        "profile": "route2-l1-e1-c5r-p1-m41d-m434-fb2-c30",
+        "source_c30_sha256": c30.C30_SHA,
+        "total_bytes": total_bytes,
+        "lens_rx_bytes": lens_rx_bytes,
+        "text_hook_count": len(c30_text_windows),
+        "text_hooks": [hex(lo) for lo, _ in c30_text_windows],
+    }
+
+
+def _swap16_ospi(data: bytes) -> bytes:
+    if len(data) % 2 != 0:
+        raise ValueError("OSPI image length must be even")
+    raw = bytearray(len(data))
+    raw[::2], raw[1::2] = data[1::2], data[::2]
+    return bytes(raw)
 
 
 def _render_cpapp_combined(
@@ -957,16 +1083,19 @@ def _render_cpapp_combined(
     base_cp_bytes: bytes | None = None,
     *,
     experimental_open_gate: bool = False,
+    with_lens_unlock: bool = False,
 ) -> tuple[bytearray, dict]:
-    """Patch cpapp-b.bin with a9clut ONLY (a9csnd is AP-only since commit 44aa7a0;
-    deprecated a9csnd CP shutter hooks 0x2B7048/0x2B7B78 are strictly excluded!)."""
+    """Patch cpapp-b.bin with a9clut + optional dual-pipeline Open Gate + optional C30 Lens Unlock.
+    (a9csnd is AP-only since commit 44aa7a0; deprecated CP shutter hooks excluded.)"""
     stock_cp = base_cp_bytes if base_cp_bytes is not None else STOCK_CPAPP.read_bytes()
     out = bytearray(stock_cp)
     nop_w = struct.pack("<HH", 0xF3AF, 0x8000)
 
-    # --- A. Inject a9clut CP SLACK (0x00108F20) & CLUT_RX (0x00112000); verify CLUT_RW zero ---
+    # --- A. Inject a9clut CP SLACK (0x00108F20), CLUT_RX_LO (0x00112000..0x00119000),
+    #        and optional OG_CTL_RX (0x00126F00..0x00128000); keep LENS_RX & CLUT_RX_HI zero ---
     slack_bytes_written = 0
     rx_bytes_written = 0
+    og_ctl_bytes_written = 0
     rw_bytes_used = 0
     with clut_cp_elf.open("rb") as fp:
         elf = ELFFile(fp)
@@ -987,17 +1116,24 @@ def _render_cpapp_combined(
                 assert out[off:off + sh_size] == b"\x00" * sh_size, f"SLACK not zero at {hex(sh_addr)}"
                 out[off:off + sh_size] = data
                 slack_bytes_written += sh_size
-            elif CP_CLUT_RX_VA <= sh_addr and sh_addr + sh_size <= CP_CLUT_RX_VA + CP_CLUT_RX_SZ:
+            elif CP_CLUT_RX_VA <= sh_addr and sh_addr + sh_size <= CP_CLUT_RX_LO_END:
                 off = sh_addr - CP_LOAD_BASE
-                assert out[off:off + sh_size] == b"\x00" * sh_size, f"CLUT_RX not zero at {hex(sh_addr)}"
+                assert out[off:off + sh_size] == b"\x00" * sh_size, f"CLUT_RX_LO not zero at {hex(sh_addr)}"
                 out[off:off + sh_size] = data
                 rx_bytes_written += sh_size
+            elif CP_OG_CTL_RX_VA <= sh_addr and sh_addr + sh_size <= CP_OG_CTL_RX_VA + CP_OG_CTL_RX_SZ:
+                off = sh_addr - CP_LOAD_BASE
+                assert out[off:off + sh_size] == b"\x00" * sh_size, f"OG_CTL_RX not zero at {hex(sh_addr)}"
+                out[off:off + sh_size] = data
+                og_ctl_bytes_written += sh_size
             else:
-                raise RuntimeError(f"Unexpected alloc section {sec.name} @ {hex(sh_addr)} in a9clut_cp.elf")
+                raise RuntimeError(f"Unexpected alloc section {sec.name} @ {hex(sh_addr)}..{hex(sh_addr+sh_size)} in {clut_cp_elf.name}")
 
-    # Verify CLUT_RW region in stock cpapp-b.bin is completely zero
+    # Verify CLUT_RW & LENS_RX regions are completely zero before applying overlays
     rw_off = CP_CLUT_RW_VA - CP_LOAD_BASE
     assert out[rw_off:rw_off + CP_CLUT_RW_SZ] == b"\x00" * CP_CLUT_RW_SZ
+    lens_off = CP_LENS_RX_VA - CP_LOAD_BASE
+    assert out[lens_off:lens_off + CP_LENS_RX_SZ] == b"\x00" * CP_LENS_RX_SZ, "LENS_RX [0x119000..0x11A000) polluted!"
 
     # --- B. Patch ARM pre-MMU map hook @ 0x001086D0 & post-MMU init hook @ 0x00108758 ---
     pre_off = 0x001086D0 - CP_LOAD_BASE
@@ -1106,21 +1242,46 @@ def _render_cpapp_combined(
     if out[mapping] != stock_cp[mapping]:
         raise ValueError("factory Gamma mapping, overrides and both row checks must be preserved")
     og_hooks_patched = 0
+    og_payload_info = None
     if experimental_open_gate:
-        # Hook 1 @ 0x00323800: 4-byte BL replacing `bl #0x8ea250` (Start-Set selector)
+        tools_dir = str(HERE / "tools")
+        if tools_dir not in sys.path:
+            sys.path.insert(0, tools_dir)
+        import og_cp_payload
+
+        # 1. Inject all 46 Thumb-2 runtime stubs + 42 immutable shadow tables in
+        #    CLUT_RX_HI [0x11A000..0x126ECC) and 40 stock runtime hooks (0x323800 wrapped below).
+        og_payload_info = og_cp_payload.apply_cp_og_payload(
+            out, stock_cp, skip_sites={0x00323800},
+        )
+        # 2. Control Hook A @ 0x00323800 (4-byte BL -> a9og_gate_startset_wrap -> 0x11A100)
         ss_off = 0x00323800 - CP_LOAD_BASE
         if out[ss_off:ss_off + 4] != bytes.fromhex("c6f126f5"):
             raise ValueError("unexpected stock Start-Set BL at 0x00323800")
-        out[ss_off:ss_off + 4] = encode_thumb_bw(0x00323800, clut_cp_syms["a9og_gate_startset"], link=True)
-        # Hook 2 @ 0x005131EE: 6-byte BL+NOP replacing `cmp r4,#3; it ne; movne r1,#2` (4-scaler split)
-        sp_off = 0x005131EE - CP_LOAD_BASE
-        if out[sp_off:sp_off + 6] != bytes.fromhex("032c18bf0221"):
-            raise ValueError("unexpected stock split-rule sequence at 0x005131EE")
-        out[sp_off:sp_off + 6] = (
-            encode_thumb_bw(0x005131EE, clut_cp_syms["a9og_gate_split_rule"], link=True)
+        out[ss_off:ss_off + 4] = encode_thumb_bw(
+            0x00323800, clut_cp_syms["a9og_gate_startset_wrap"], link=True
+        )
+        # 3. Control Hook B @ 0x0052DC76 (4-byte BL replacing `bl #0xbc480a` for native same-raw reconfig)
+        dc_off = 0x0052DC76 - CP_LOAD_BASE
+        if out[dc_off:dc_off + 4] != bytes.fromhex("96f2c8f5"):
+            raise ValueError("unexpected stock drive comparator BL at 0x0052DC76")
+        out[dc_off:dc_off + 4] = encode_thumb_bw(
+            0x0052DC76, clut_cp_syms["a9og_gate_drive_cmp"], link=True
+        )
+        # 4. Control Hook C @ 0x00385360 (6-byte B.W+NOP gating PID_SET_MOVIE_FORMAT completion)
+        fc_off = 0x00385360 - CP_LOAD_BASE
+        if out[fc_off:fc_off + 6] != bytes.fromhex("c26892f8c43d"):
+            raise ValueError("unexpected stock fmt completion prologue at 0x00385360")
+        out[fc_off:fc_off + 6] = (
+            encode_thumb_bw(0x00385360, clut_cp_syms["a9og_gate_fmt_complete"], link=False)
             + bytes.fromhex("00bf")
         )
-        og_hooks_patched = 2
+        og_hooks_patched = og_payload_info["runtime_hooks_applied"] + 3
+
+    lens_info = None
+    if with_lens_unlock:
+        lens_info = _apply_c30_lens_unlock(out, stock_cp)
+
     sha_in = hashlib.sha256(stock_cp).hexdigest()
     if sha_in != STOCK_CPAPP_SHA:
         raise ValueError("CP input is not the ILCE-9M3 4.00 factory component")
@@ -1134,6 +1295,7 @@ def _render_cpapp_combined(
         "clut_slack_bytes": slack_bytes_written,
         "clut_rx_va": hex(CP_CLUT_RX_VA),
         "clut_rx_bytes": rx_bytes_written,
+        "og_ctl_rx_bytes": og_ctl_bytes_written,
         "clut_rw_va": hex(CP_CLUT_RW_VA),
         "clut_rw_bytes": rw_bytes_used,
         "gamma_table_va": hex(gamma_tbl_va),
@@ -1142,11 +1304,16 @@ def _render_cpapp_combined(
         "gates_patched": len(cp_gate_specs) + len(live_sites) + 3 + og_hooks_patched,
         **({"open_gate_hooks": {
             "startset_site": "0x323800",
-            "startset_target": hex(clut_cp_syms["a9og_gate_startset"]),
-            "split_rule_site": "0x5131ee",
-            "split_rule_target": hex(clut_cp_syms["a9og_gate_split_rule"]),
+            "startset_target": hex(clut_cp_syms["a9og_gate_startset_wrap"]),
+            "drive_cmp_site": "0x52dc76",
+            "drive_cmp_target": hex(clut_cp_syms["a9og_gate_drive_cmp"]),
+            "fmt_complete_site": "0x385360",
+            "fmt_complete_target": hex(clut_cp_syms["a9og_gate_fmt_complete"]),
             "state_va": hex(clut_cp_syms["g_a9og_cp"]),
+            "ob_state_va": hex(clut_cp_syms["g_a9og_ob"]),
+            "payload": og_payload_info,
         }} if experimental_open_gate else {}),
+        **({"lens_unlock_c30": lens_info} if lens_info is not None else {}),
     }
 
 
@@ -1155,10 +1322,12 @@ def patch_cpapp_combined(
     out_cp: Path, base_cp_bytes: bytes | None = None,
     *,
     experimental_open_gate: bool = False,
+    with_lens_unlock: bool = False,
 ) -> dict:
     out, info = _render_cpapp_combined(
         clut_cp_elf, clut_cp_syms, base_cp_bytes,
         experimental_open_gate=experimental_open_gate,
+        with_lens_unlock=with_lens_unlock,
     )
     pos = clut_cp_syms["a9clut_cp_build_id"] - CP_LOAD_BASE
     if not 0 <= pos <= len(out) - 16:
@@ -1171,22 +1340,39 @@ def patch_cpapp_combined(
         raise ValueError("embedded CP build ID does not match normalized component")
     out_cp.parent.mkdir(parents=True, exist_ok=True)
     out_cp.write_bytes(out)
+    ospi_info = {}
+    if experimental_open_gate or with_lens_unlock:
+        ospi_bytes = _swap16_ospi(bytes(out))
+        ospi_path = out_cp.parent / "cpapp-b.ospi-bswap16.bin"
+        ospi_path.write_bytes(ospi_bytes)
+        ospi_info = {
+            "ospi_bswap16_file": "cp/cpapp-b.ospi-bswap16.bin",
+            "ospi_bswap16_sha256": hashlib.sha256(ospi_bytes).hexdigest(),
+        }
     return {**info, "build_id": build_id.hex(), "build_id_file_offset": pos,
-            "normalized_sha256": normalized.hexdigest()}
+            "normalized_sha256": normalized.hexdigest(), **ospi_info}
 
 
 # Shorter English fallback for banks whose 16-bit word offsets are almost full.
 # Normal banks use the original translations. Keep every button and help ID.
 UXC_SHORT_EN = {
-    0xAB45: "Select sound or Off.", 0xAB47: "Manage shutter sounds.",
-    0xAB4D: "Manage sounds on card.", 0xAB4F: "Delete imported sounds.",
-    0xAB54: "Delete all sounds?", 0xAB57: "Delete this sound?", 0xAB59: "Set sound volume.",
-    0xAB5F: "Manage photo looks.", 0xAB61: "Adjust look and strength.",
-    0xAB63: "Manage looks on card.", 0xAB65: "Delete imported looks.",
-    0xAB67: "Delete all looks?", 0xAB69: "Delete this look?", 0xAB6E: "Camera busy.",
-    0xAB6F: "Storage error.", 0xAB80: "Result unknown. Check library.",
-    0xAB82: "Open Gate", 0xAB83: "3:2 movie spec.", 0xAB84: "4K 3:2",
-    0xAB85: "5.7K 3:2", 0xAB86: "EVF stretch.",
+    0xAB44: "Shutter Snd", 0xAB45: "Sound/Off.", 0xAB46: "Import Snd", 0xAB47: "Edit sounds.",
+    0xAB48: "Sound A", 0xAB49: "Sound B", 0xAB4A: "Sound C", 0xAB4B: "Sound D",
+    0xAB4C: "Import", 0xAB4D: "Card sounds.", 0xAB4E: "Del All", 0xAB4F: "Del sounds.",
+    0xAB51: "Sound", 0xAB52: "Media", 0xAB54: "Del all?", 0xAB56: "Import?",
+    0xAB57: "Delete?", 0xAB58: "Volume", 0xAB59: "Set vol.",
+    0xAB5A: "Lv1", 0xAB5B: "Lv2", 0xAB5C: "Lv3",
+    0xAB5E: "Custom LUT", 0xAB5F: "Photo looks.", 0xAB60: "Select LUT", 0xAB61: "Edit look.",
+    0xAB62: "Import LUT", 0xAB63: "Card looks.", 0xAB64: "Del LUTs", 0xAB65: "Del looks.",
+    0xAB66: "Strength", 0xAB67: "Del all?", 0xAB68: "Import?", 0xAB69: "Delete?",
+    0xAB6A: "LUT", 0xAB6B: "File", 0xAB6C: "(Empty)", 0xAB6D: "Bad JSON.",
+    0xAB6E: "Busy.", 0xAB6F: "I/O err.", 0xAB80: "Unknown.", 0xAB81: "Canceled.",
+    0xAB88: "200M 422 OG", 0xAB89: "150M 420 OG", 0xAB8A: "100M 422 OG",
+    0xAB8B: "75M 420 OG",  0xAB8C: "45M 420 OG",  0xAB8D: "100M 420 OG",
+    0xAB8E: "50M 422 OG",  0xAB8F: "50M 420 OG",  0xAB90: "30M 420 OG",
+    0xAB91: "150M 8b OG",  0xAB92: "140M 422 OG", 0xAB93: "100M 8b OG",
+    0xAB94: "60M 8b OG",   0xAB95: "600M 422 OG", 0xAB96: "500M 422 OG",
+    0xAB97: "300M 422 OG", 0xAB98: "250M 422 OG", 0xAB99: "240M 422 OG",
 }
 
 SCALAR_LABELS = {
@@ -1315,7 +1501,12 @@ def verify_component_files(out_dir: Path, manifest: dict) -> None:
                 if hashlib.file_digest(src,"sha256").hexdigest() != manifest["replay_elf_sha256"][name]:
                     raise ValueError(f"replay ELF differs: {name}")
     # Compare disk content with hashes computed from the in-memory build.
-    for field, rel in (("appFw", "lib/appFw.so"), ("cpapp", "cp/cpapp-b.bin")):
+    checks = [("appFw", "lib/appFw.so"), ("cpapp", "cp/cpapp-b.bin")]
+    if "libmpr" in manifest:
+        checks.append(("libmpr", "lib/libmpr.so"))
+    if "avcam" in manifest:
+        checks.append(("avcam", "av/av-cam.bin"))
+    for field, rel in checks:
         path = out_dir / rel
         info = manifest[field]
         with path.open("rb") as src:
@@ -1346,6 +1537,7 @@ def build_all(
     *,
     source_commit: str | None = None,
     experimental_open_gate: bool = False,
+    with_lens_unlock: bool = False,
 ) -> dict:
     if source_commit is not None:
         require_committed_source(source_commit)
@@ -1363,6 +1555,7 @@ def build_all(
     )
     clut_cp_elf, clut_cp_syms = compile_a9clut_cp(
         experimental_open_gate=experimental_open_gate,
+        with_lens_unlock=with_lens_unlock,
     )
     # Pin full-table requests to the CP that contains these exact live hooks.
     # A stock or older CP may share the transport API without the consumers.
@@ -1386,7 +1579,28 @@ def build_all(
         clut_cp_elf, clut_cp_syms,
         out_dir / "cp" / "cpapp-b.bin",
         experimental_open_gate=experimental_open_gate,
+        with_lens_unlock=with_lens_unlock,
     )
+
+    mpr_info = None
+    avcam_info = None
+    if experimental_open_gate:
+        tools_dir = str(HERE / "tools")
+        if tools_dir not in sys.path:
+            sys.path.insert(0, tools_dir)
+        import og_mpr_payload
+        import og_av_payload
+
+        mpr_bytes, mpr_info = og_mpr_payload.build_libmpr_og(STOCK_LIBMPR.read_bytes())
+        mpr_path = out_dir / "lib" / "libmpr.so"
+        mpr_path.parent.mkdir(parents=True, exist_ok=True)
+        mpr_path.write_bytes(mpr_bytes)
+
+        av_bytes, avcam_info = og_av_payload.build_avcam_og(STOCK_AVCAM.read_bytes())
+        av_path = out_dir / "av" / "av-cam.bin"
+        av_path.parent.mkdir(parents=True, exist_ok=True)
+        av_path.write_bytes(av_bytes)
+
     resources: dict[str, str] = {}
     uxc_count = patch_all_uxc(
         out_dir / "share" / "app",
@@ -1406,22 +1620,25 @@ def build_all(
     if cp_record['cp_build_id'] != cpapp_info['build_id']:
         raise ValueError('Pilot record build ID mismatch')
     active_uxc = UXC_STRINGS_WITH_OG if experimental_open_gate else UXC_STRINGS_ALL
+    parts = ["photo looks", "shutter sounds"]
+    if experimental_open_gate:
+        parts.append("dual-pipeline 4K 3:2 Open Gate (Record Setting OG menu + libmpr + av-cam)")
+    if with_lens_unlock:
+        parts.append("C30 third-party lens burst unlock")
     manifest = {
         "target": "ILCE-9M3 4.00",
         "source_commit": source_commit,
         "replay_elf_sha256": replay_sha,
-        "profile": (
-            "research-components: photo looks, shutter sounds, and experimental open-gate framework"
-            if experimental_open_gate else
-            "research-components: photo looks and shutter sounds"
-        ),
+        "profile": "research-components: " + ", ".join(parts),
         "device_image": None,
-        "lens_unlock": False,
+        "lens_unlock": with_lens_unlock,
         "photo_lut_verified": False,
         "viewfinder_lut_verified": False,
         **({"experimental_open_gate": True} if experimental_open_gate else {}),
         "uxc_sha256": resources,
         "appFw": appfw_info,
+        **({"libmpr": mpr_info} if mpr_info is not None else {}),
+        **({"avcam": avcam_info} if avcam_info is not None else {}),
         "pilot_lib": pilot_lib,
         "cp_record": cp_record,
         "cpapp": cpapp_info,
@@ -1433,7 +1650,7 @@ def build_all(
         ],
         **({"uxc_strings_og": [
             {"resource_id": hex(sid - 0x1C000000), "zh": zh, "en": en}
-            for sid, zh, en in UXC_STRINGS_OG
+            for sid, zh, en in UXC_STRINGS_OG if en
         ]} if experimental_open_gate else {}),
     }
     verify_component_files(out_dir, manifest)
@@ -1451,12 +1668,30 @@ def main() -> int:
     parser.add_argument(
         "--experimental-open-gate",
         action="store_true",
-        help="opt-in: bundle experimental Movie-mode 3-state Open Gate framework (Screen 0x1B, UXC, CP 0x323800/0x5131EE)",
+        help="bundle dual-pipeline 4K 3:2 Open Gate (Record Setting OG menu + libmpr + av-cam + CP 6F/70 + OB tracker)",
+    )
+    parser.add_argument(
+        "--with-lens-unlock",
+        action="store_true",
+        help="integrate silicon-verified C30 third-party lens burst unlock into LENS_RX [0x119000..0x11A000)",
+    )
+    parser.add_argument(
+        "--full-custom",
+        action="store_true",
+        help="shortcut for --experimental-open-gate --with-lens-unlock",
     )
     args = parser.parse_args()
+    og = args.experimental_open_gate or args.full_custom
+    lens = args.with_lens_unlock or args.full_custom
     commit = args.commit
-    out_dir = COMPONENT_BUILDS / (f"{commit[:7]}-og" if args.experimental_open_gate else commit[:7]) if commit else None
-    manifest = build_all(out_dir, source_commit=commit, experimental_open_gate=args.experimental_open_gate)
+    suffix = ("-og-c30" if (og and lens) else "-og" if og else "-c30" if lens else "")
+    out_dir = COMPONENT_BUILDS / f"{commit[:7]}{suffix}" if commit else None
+    manifest = build_all(
+        out_dir,
+        source_commit=commit,
+        experimental_open_gate=og,
+        with_lens_unlock=lens,
+    )
     print(json.dumps(manifest, ensure_ascii=False, indent=2))
     return 0
 

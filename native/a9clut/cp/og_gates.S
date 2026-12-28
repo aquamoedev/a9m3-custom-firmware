@@ -1,63 +1,110 @@
 /* ============================================================================
- * Sony ILCE-9M3 (4.00) CP Open Gate Thumb-2 Hook Gates (.text.gates / CLUT_RX)
+ * Sony ILCE-9M3 (4.00) CP Open Gate Thumb-2 Control Gates (.og_ctl.gates)
  *
- * Hook 1 @ 0x00323800 (4 bytes: replaces `bl 0x008ea250`):
- *   Calls stock 0x8ea250(mode_code), then redirects via a9og_cp_select_startset
- *   BEFORE 0x323804 (`ldm.w r0, {r2, r3, r5, r6}`) populates Movie obj +0x34..40.
- *
- * Hook 2 @ 0x005131EE (6 bytes: replaces `cmp r4, #3; it ne; movne r1, #2`):
- *   Calls a9og_cp_want_4_scalers(). For 5.7K 3:2 executes `cmp r4, r4` (keeping
- *   r1=4 for 4 scaler units); for Stock & 4K 3:2 executes exact stock 6-byte
- *   sequence preserving exact CPSR flags and r1!
+ * Placed strictly in OG_CTL_RX [0x00126F00, 0x00128000):
+ *   1. a9og_gate_startset_wrap (@ 0x00323800, 4-byte BL):
+ *        Chains W26B 0x0011A100 (Start-Set 6F/70 selector) then calls
+ *        a9og_cp_on_startset_done() to stamp acquired_gen & clear reconfig_pending.
+ *   2. a9og_gate_drive_cmp (@ 0x0052DC76, 4-byte BL replacing `bl #0xbc480a`):
+ *        Returns 0 ("drive changed") while reconfig_pending != 0 so Sony's own
+ *        Movie Standby sequencer tears down & re-acquires Start-Set natively!
+ *   3. a9og_gate_fmt_complete (@ 0x00385360, 6-byte B.W+NOP replacing
+ *        `ldr r2, [r0, #0xc]; ldrb.w r3, [r2, #0xdc4]`):
+ *        Holds PID_SET_MOVIE_FORMAT completion while reconfig_pending != 0
+ *        (bounded by 120-tick watchdog), then resumes stock 0x00385366.
+ *   4. Weak call bridges to CLUT_RX_HI stubs 0x0011BE01 (Upper RAM 31 B delta)
+ *        and 0x0011AA01 (96 B Scalar OB tracker reset).
  * ============================================================================ */
 
     .syntax unified
     .thumb
-    .section .text.gates, "ax", %progbits
+    .section .og_ctl.gates, "ax", %progbits
     .align 2
 
-    /* Weak so offline Unicorn test harnesses can supply a mock if desired;
-     * on real firmware links straight to stock 0x008EA250 (Thumb, bit0=1). */
-    .weak a9og_stock_8ea250
-    .type a9og_stock_8ea250, %function
+    .weak a9og_call_upper_ram_delta
+    .type a9og_call_upper_ram_delta, %function
     .thumb_func
-a9og_stock_8ea250:
-    movw    r12, #0xA251
-    movt    r12, #0x008E
+a9og_call_upper_ram_delta:
+    movw    r12, #0xBE01
+    movt    r12, #0x0011
     bx      r12
 
-    /* ---------- Hook 1: Start-Set Selector @ 0x00323800 ----------
-     * Entry: r0 = mode_code ([r4+4]), r4 = Movie object (0x13a6694)
-     * Exit:  r0 = 4-word Start-Set bundle pointer, r4..r11 preserved */
-    .global a9og_gate_startset
-    .type a9og_gate_startset, %function
+    .weak a9og_call_ob_reset
+    .type a9og_call_ob_reset, %function
     .thumb_func
-a9og_gate_startset:
-    push    {r1, r2, r3, r4, r5, lr}
-    mov     r5, r0                  /* save mode_code */
-    bl      a9og_stock_8ea250       /* r0 = stock_bundle */
-    mov     r2, r0                  /* arg2: stock_bundle */
-    mov     r1, r4                  /* arg1: movie_obj */
-    mov     r0, r5                  /* arg0: mode_code */
-    bl      a9og_cp_select_startset
-    pop     {r1, r2, r3, r4, r5, pc}
+a9og_call_ob_reset:
+    movw    r12, #0xAA01
+    movt    r12, #0x0011
+    bx      r12
 
-    /* ---------- Hook 2: Split Rule @ 0x005131EE ----------
-     * Entry: r1 = 2 or 4, r4 = size class (3 for 4K/5.7K)
-     * Exit:  r1 & CPSR flags match stock unless effective_mode == 5.7K 3:2 */
-    .global a9og_gate_split_rule
-    .type a9og_gate_split_rule, %function
+    .weak a9og_inner_startset
+    .type a9og_inner_startset, %function
     .thumb_func
-a9og_gate_split_rule:
+a9og_inner_startset:
+    movw    r12, #0xA101
+    movt    r12, #0x0011
+    bx      r12
+
+    .weak a9og_stock_bc480a
+    .type a9og_stock_bc480a, %function
+    .thumb_func
+a9og_stock_bc480a:
+    movw    r12, #0x480B
+    movt    r12, #0x00BC
+    bx      r12
+
+    /* ---------- Hook A: Start-Set Selector Wrapper @ 0x00323800 ----------
+     * Entry: r0 = mode_code ([r4+4]), r4 = Movie object (0x13a6694 or 0x13a6754)
+     * Exit:  r0 = 4-word Start-Set bundle pointer, r4..r11 preserved */
+    .global a9og_gate_startset_wrap
+    .type a9og_gate_startset_wrap, %function
+    .thumb_func
+a9og_gate_startset_wrap:
+    push    {r1, r2, r3, r4, r5, r6, lr}
+    mov     r5, r0                      /* save mode_code */
+    bl      a9og_inner_startset         /* 0x0011A100(r0=mode_code, r4=movie_obj) */
+    mov     r6, r0                      /* save selected bundle */
+    mov     r0, r5                      /* arg0: mode_code */
+    mov     r1, r4                      /* arg1: movie_obj */
+    bl      a9og_cp_on_startset_done
+    mov     r0, r6                      /* return selected bundle */
+    pop     {r1, r2, r3, r4, r5, r6, pc}
+
+    /* ---------- Hook B: Native Movie Drive Comparator @ 0x0052DC76 ----------
+     * Replaces `bl #0xbc480a`. Entry: r0 = active_cfg, r1 = req_cfg.
+     * Exit: r0 = 0 (force re-acquire) or stock 0x00BC480A(r0, r1). */
+    .global a9og_gate_drive_cmp
+    .type a9og_gate_drive_cmp, %function
+    .thumb_func
+a9og_gate_drive_cmp:
     push    {r0, r1, r2, r3, r12, lr}
-    bl      a9og_cp_want_4_scalers
+    bl      a9og_cp_should_force_reconfig
     cmp     r0, #0
     pop     {r0, r1, r2, r3, r12, lr}
     bne     1f
-    cmp     r4, #3
-    it      ne
-    movne   r1, #2
-    bx      lr
+    b       a9og_stock_bc480a
 1:
-    cmp     r4, r4                  /* Z=1, keep r1=4 (four scaler units) */
+    movs    r0, #0                      /* config changed -> trigger native teardown */
+    bx      lr
+
+    /* ---------- Hook C: PID_SET_MOVIE_FORMAT Completion Gate @ 0x00385360 ----------
+     * Replaces 6 B (`c268 92f8c43d`: ldr r2,[r0,#0xc]; ldrb.w r3,[r2,#0xdc4]).
+     * Entry: r0 = ctx, r1 = reply_buf.
+     * Exit:  returns 0 while reconfig_pending != 0; otherwise resumes 0x00385366. */
+    .global a9og_gate_fmt_complete
+    .type a9og_gate_fmt_complete, %function
+    .thumb_func
+a9og_gate_fmt_complete:
+    push    {r0, r1, r2, r3, r12, lr}
+    bl      a9og_cp_should_hold_fmt_done
+    cmp     r0, #0
+    pop     {r0, r1, r2, r3, r12, lr}
+    bne     1f
+    ldr     r2, [r0, #0xc]
+    ldrb.w  r3, [r2, #0xdc4]
+    movw    r12, #0x5367
+    movt    r12, #0x0038
+    bx      r12
+1:
+    movs    r0, #0                      /* still reconfiguring; poll again next tick */
     bx      lr

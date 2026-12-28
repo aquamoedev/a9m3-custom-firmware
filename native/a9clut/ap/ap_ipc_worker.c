@@ -164,6 +164,48 @@ static uint32_t next_seq(void) {
 /* Private replies are observed by the existing imaging receiver. Never ask
  * the factory sender to hold its imaging-wide mutex until a private ACK. */
 #include "ap_reply_mailbox.h"
+#ifdef A9OG_MOVIE_FRAMEWORK
+#include "og_proto.h"
+typedef struct {
+    uint32_t state, seq;
+    uint8_t  op;
+    a9og_rpc_reply reply;
+} a9og_mailbox;
+static a9og_mailbox og_reply_box;
+
+static inline int og_mb_move(a9og_mailbox *m, uint32_t from, uint32_t to) {
+    return __atomic_compare_exchange_n(&m->state, &from, to, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+}
+static inline int og_mb_begin(a9og_mailbox *m, uint32_t seq, uint8_t op) {
+    if (!seq || !og_mb_move(m, MB_EMPTY, MB_SETUP)) return 0;
+    m->seq = seq;
+    m->op  = op;
+    __atomic_store_n(&m->state, MB_WAIT, __ATOMIC_RELEASE);
+    return 1;
+}
+static inline int og_mb_deliver(a9og_mailbox *m, const a9og_rpc_reply *p) {
+    if (!p || p->msg_type != 1u || p->api_id != A9OG_IPC_API_ID || p->magic != A9OG_RPC_MAGIC) return 0;
+    if (!og_mb_move(m, MB_WAIT, MB_COPY)) return 1;
+    int match = (p->seq == m->seq && p->op == m->op);
+    if (match) m->reply = *p;
+    if (!og_mb_move(m, MB_COPY, match ? MB_READY : MB_WAIT))
+        __atomic_store_n(&m->state, MB_EMPTY, __ATOMIC_RELEASE);
+    return 1;
+}
+static inline int og_mb_take(a9og_mailbox *m, a9og_rpc_reply *out) {
+    if (__atomic_load_n(&m->state, __ATOMIC_ACQUIRE) != MB_READY) return 0;
+    *out = m->reply;
+    __atomic_store_n(&m->state, MB_EMPTY, __ATOMIC_RELEASE);
+    return 1;
+}
+static inline void og_mb_expire(a9og_mailbox *m) {
+    for (;;) {
+        uint32_t s = __atomic_load_n(&m->state, __ATOMIC_ACQUIRE);
+        if (s != MB_WAIT && s != MB_READY && s != MB_COPY) return;
+        if (og_mb_move(m, s, s == MB_COPY ? MB_ABANDONED : MB_EMPTY)) return;
+    }
+}
+#endif
 static a9clut_mailbox private_reply, record_reply;
 static a9clut_mailbox *mailbox_for(uint8_t op) {
     return op == A9CLUT_OP_RECORD_GET || op == A9CLUT_OP_RECORD_PUT ? &record_reply : &private_reply;
@@ -175,17 +217,50 @@ static uint64_t rpc_millis(void);
 __attribute__((retain)) int32_t a9clut_recv_imaging(uint32_t queue, void **out, uint32_t timeout) {
     int32_t rc=clut_recv_imaging(queue,out,timeout);
     if (!rc && queue==0x80020002u && out && *out &&
-        (__atomic_load_n(&private_reply.state,__ATOMIC_ACQUIRE)==MB_WAIT ||
-         __atomic_load_n(&record_reply.state,__ATOMIC_ACQUIRE)==MB_WAIT) &&
-        clut_received_source(*out)==A9CLUT_IPC_MQ_ID &&
-        clut_received_size(*out)==sizeof(a9clut_rpc_reply)) {
-        const a9clut_rpc_reply *p=*out;
-        uint64_t received=(p->op==A9CLUT_OP_BUILD_ID && p->api_id==A9CLUT_IPC_API_ID &&
-                           p->magic==A9CLUT_RPC_MAGIC && p->msg_type==1) ? rpc_millis() : 0;
-        (void)mb_deliver(mailbox_for(p->op),p,sizeof(*p),received);
+        clut_received_source(*out)==A9CLUT_IPC_MQ_ID) {
+        uint32_t sz = clut_received_size(*out);
+#ifdef A9OG_MOVIE_FRAMEWORK
+        if (sz == sizeof(a9og_rpc_reply) &&
+            __atomic_load_n(&og_reply_box.state, __ATOMIC_ACQUIRE) == MB_WAIT) {
+            if (og_mb_deliver(&og_reply_box, (const a9og_rpc_reply *)(*out))) {
+                return rc;
+            }
+        }
+#endif
+        if (sz == sizeof(a9clut_rpc_reply) &&
+            (__atomic_load_n(&private_reply.state,__ATOMIC_ACQUIRE)==MB_WAIT ||
+             __atomic_load_n(&record_reply.state,__ATOMIC_ACQUIRE)==MB_WAIT)) {
+            const a9clut_rpc_reply *p=*out;
+            uint64_t received=(p->op==A9CLUT_OP_BUILD_ID && p->api_id==A9CLUT_IPC_API_ID &&
+                               p->magic==A9CLUT_RPC_MAGIC && p->msg_type==1) ? rpc_millis() : 0;
+            (void)mb_deliver(mailbox_for(p->op),p,sizeof(*p),received);
+        }
     }
     return rc;  /* original receiver retains ownership, including of private replies */
 }
+
+#ifdef A9OG_MOVIE_FRAMEWORK
+__attribute__((retain)) int32_t a9og_ap_rpc_send_sync(const a9og_rpc_req *req, a9og_rpc_reply *rep) {
+    if (!req || !rep) return A9OG_ST_BAD_ARG;
+    ap_zero(rep, sizeof(*rep));
+    uint32_t session = power_session();
+    uint64_t start = rpc_millis();
+    if (!start) return A9OG_ST_NOT_READY;
+    if (!og_mb_begin(&og_reply_box, req->seq, req->op)) return A9OG_ST_BUSY;
+    clut_exec_infra_cmd(A9OG_IPC_MQ_ID, req, sizeof(*req), 0u, NULL, 0u);
+    for (unsigned i = 0u; i <= 100u; ++i) {
+        uint64_t now = rpc_millis();
+        if (session != power_session() || now < start) break;
+        if (og_mb_take(&og_reply_box, rep)) {
+            return (session == power_session()) ? rep->status : A9OG_ST_NOT_READY;
+        }
+        if (now - start >= 500u) break;
+        if (i != 100u) (void)clut_usleep(5000u);
+    }
+    og_mb_expire(&og_reply_box);
+    return A9OG_ST_NOT_READY;
+}
+#endif
 
 static uint64_t rpc_millis(void) {
     long ts[2]={0};

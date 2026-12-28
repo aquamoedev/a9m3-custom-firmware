@@ -1,358 +1,400 @@
 #include "ap_og_menu.h"
 
 /* ============================================================================
- * Sony ILCE-9M3 (4.00) AP Movie-Mode 3-State Open Gate Menu & Session Bridge
+ * Sony ILCE-9M3 (4.00) AP Movie Settings -> Record Setting OG Controller
  *
- * Places packed Sony menu structs in .clut_rw on AArch64 firmware builds and
- * normal data on host builds (-DA9OG_HOST_TEST) for zero-friction unit testing.
+ * Adds 23 OG-suffixed options (0x1439..0x144F) directly under Sony's native
+ * Movie Settings -> Record Setting (Screen 0x00, Key 0x23, 10 4K leaves
+ * 0x2D..0x3C) covering all 33 verified Format x Rate x Bitrate tuples without
+ * mutating any stock 16:9 option, Backup ID, or NVRAM entry.
  * ============================================================================ */
 
 #ifdef A9OG_HOST_TEST
 #define A9OG_RW_SEC
 #else
 #define A9OG_RW_SEC __attribute__((section(".clut_rw"), used))
+extern uintptr_t a9clut_get_aslr_base(void);
+extern void     *clut_dlsym(void *handle, const char *symbol);
 #endif
+
+A9OG_RW_SEC
+a9og_option_rec_t a9og_rec_options[A9OG_ALIAS_COUNT];
 
 static a9og_ap_state_t g_a9og_ap;
 
-static void og_ap_zero(void *dst, size_t n) {
+static void og_zero(void *dst, size_t n) {
     uint8_t *p = (uint8_t *)dst;
     while (n--) *p++ = 0u;
 }
 
-static void og_ap_copy(void *dst, const void *src, size_t n) {
+#ifndef A9OG_HOST_TEST
+static void og_copy(void *dst, const void *src, size_t n) {
     uint8_t *d = (uint8_t *)dst;
     const uint8_t *s = (const uint8_t *)src;
     while (n--) *d++ = *s++;
 }
+#endif
 
 static uint32_t og_next_seq(void) {
     uint32_t s = __atomic_add_fetch(&g_a9og_ap.seq, 1u, __ATOMIC_ACQ_REL);
     return s ? s : __atomic_add_fetch(&g_a9og_ap.seq, 1u, __ATOMIC_ACQ_REL);
 }
 
-void a9og_ap_init(void) {
-    og_ap_zero(&g_a9og_ap, sizeof(g_a9og_ap));
-    g_a9og_ap.cp_boot_epoch = 1u;
-    g_a9og_ap.selected_mode = A9OG_MODE_OFF;
-    g_a9og_ap.latched_mode  = A9OG_MODE_OFF;
-    g_a9og_ap.session_state = A9OG_SES_OFF;
-    g_a9og_ap.ss_profile    = A9OG_SS_CODE_6F_24P;
+static uint32_t og_next_session(void) {
+    uint32_t s = __atomic_add_fetch(&g_a9og_ap.session_id, 1u, __ATOMIC_ACQ_REL);
+    return s ? s : __atomic_add_fetch(&g_a9og_ap.session_id, 1u, __ATOMIC_ACQ_REL);
+}
+
+/* Populate the 23 0xB0-byte T2 option records from Sony's already-relocated
+ * stock option records before Sony's T2 map insertion runs at boot. */
+__attribute__((retain))
+void a9og_ap_prepare_t2_records(void) {
+#ifndef A9OG_HOST_TEST
+    uintptr_t base = a9clut_get_aslr_base();
+    for (uint32_t i = 0u; i < A9OG_ALIAS_COUNT; ++i) {
+        const uint8_t *src = (const uint8_t *)(base + (uintptr_t)a9og_aliases[i].stock_opt_va);
+        og_copy(&a9og_rec_options[i], src, sizeof(a9og_option_rec_t));
+        a9og_rec_options[i].option_id = a9og_aliases[i].og_id;
+        a9og_rec_options[i].label_id  = a9og_aliases[i].label_res_id;
+    }
+#else
+    for (uint32_t i = 0u; i < A9OG_ALIAS_COUNT; ++i) {
+        og_zero(&a9og_rec_options[i], sizeof(a9og_option_rec_t));
+        a9og_rec_options[i].option_id = a9og_aliases[i].og_id;
+        a9og_rec_options[i].label_id  = a9og_aliases[i].label_res_id;
+    }
+#endif
 }
 
 a9og_ap_state_t *a9og_ap_get_state(void) {
     return &g_a9og_ap;
 }
 
-uint32_t a9og_menu_avail_cb(void) {
-    return 1u;
-}
-
-/* Native enable_cb: 0 = selectable, 1 = grayed out (locked during REC/DRAIN) */
-uint32_t a9og_menu_enable_cb(void) {
-    uint8_t st = __atomic_load_n(&g_a9og_ap.session_state, __ATOMIC_ACQUIRE);
-    return (st == A9OG_SES_PREPARING || st == A9OG_SES_READY ||
-            st == A9OG_SES_ACTIVE || st == A9OG_SES_DRAINING ||
-            st == A9OG_SES_RESTORING) ? 1u : 0u;
-}
-
-static uint32_t a9og_opt_always_avail(void) { return 1u; }
-static uint32_t a9og_opt_not_blocked(void)  { return a9og_menu_enable_cb(); }
-
-uint32_t a9og_menu_getter(void) {
-    uint8_t m = __atomic_load_n(&g_a9og_ap.selected_mode, __ATOMIC_ACQUIRE);
-    return m <= A9OG_MODE_57K32 ? (uint32_t)m : (uint32_t)A9OG_MODE_OFF;
-}
-
-void a9og_menu_setter(uint32_t raw_val) {
-    if (a9og_menu_enable_cb() != 0u) return; /* Deny changes while recording/draining */
-    uint8_t next = (raw_val <= A9OG_MODE_57K32) ? (uint8_t)raw_val : (uint8_t)A9OG_MODE_OFF;
-    __atomic_store_n(&g_a9og_ap.selected_mode, next, __ATOMIC_RELEASE);
-    __atomic_store_n(&g_a9og_ap.session_state,
-                     next == A9OG_MODE_OFF ? A9OG_SES_OFF : A9OG_SES_ARMED,
-                     __ATOMIC_RELEASE);
-}
-
-#define OG_OPT_ENTRY(opt_id, lbl_id, raw) \
-    { \
-        .option_id   = (opt_id), \
-        .label_id    = (lbl_id), \
-        .pad08       = 0xffffffffu, \
-        .desc_id     = A9OG_TXT_DESC, \
-        .pad10       = 0xffffffffu, \
-        .invalid_scn = 0x48bu, \
-        .flags18     = { 0x0001000100010101ULL, 0x0001000100010001ULL, \
-                         0x0001000100010001ULL, 0x0001000100010001ULL, \
-                         0x0001000100010001ULL }, \
-        .pad40       = 0xffffffffffffffffULL, \
-        .pad48       = 0xffffffffffffffffULL, \
-        .avail_cb    = (uintptr_t)a9og_opt_always_avail, \
-        .raw_val     = (raw), \
-        .kind_word   = 0x801u, \
-        .flags60     = 0x4103ULL, \
-        .enable_cb   = (uintptr_t)a9og_opt_not_blocked, \
-        .flagsa0     = 0x20000001ULL, \
-    }
-
-A9OG_RW_SEC
-a9og_option_rec_t a9og_menu_options[A9OG_OPT_COUNT] = {
-    OG_OPT_ENTRY(A9OG_OPT_OFF,   A9OG_TXT_OPT_OFF,   A9OG_MODE_OFF),
-    OG_OPT_ENTRY(A9OG_OPT_4K32,  A9OG_TXT_OPT_4K32,  A9OG_MODE_4K32),
-    OG_OPT_ENTRY(A9OG_OPT_57K32, A9OG_TXT_OPT_57K32, A9OG_MODE_57K32),
-};
-#undef OG_OPT_ENTRY
-
-A9OG_RW_SEC
-a9og_leaf_rec_t a9og_movie_spec_leaf = {
-    .title_id       = A9OG_TXT_TITLE,
-    .pad04          = 0xffffffffu,
-    .pad08          = 0xffffffffu,
-    .desc_id        = A9OG_TXT_DESC,
-    .pad10          = 0xffffffffu,
-    .invalid_parent = 0x973u,
-    .alias18        = 0x2000000120000001ULL,
-    .scene1         = A9OG_SCENE_SETTING_LIST,
-    .scene2         = A9OG_SCENE_INVALID,
-    .flags28        = { 0x0001000100010101ULL, 0x0001000100010001ULL,
-                        0x0001000100010001ULL, 0x0001000100010001ULL,
-                        0x0001000100010001ULL },
-    .opt_count      = A9OG_OPT_COUNT,
-    .opt_array      = (uintptr_t)a9og_menu_options,
-    .pad60          = 0xffffffffu,
-    .kind_word      = 0x801u,
-    .flags68        = 0x4103ULL,
-    .avail_cb       = (uintptr_t)a9og_menu_avail_cb,
-    .getter_cb      = (uintptr_t)a9og_menu_getter,
-    .setter_cb      = (uintptr_t)a9og_menu_setter,
-    .cb88           = 0u,
-    .has_opts90     = 1u,
-    .enable_cb      = (uintptr_t)a9og_menu_enable_cb,
-    .tag_b8         = 0x4103u,
-    .parent_bc      = 0x973u,
-};
-
-A9OG_RW_SEC
-a9og_profile_rec_t a9og_movie_spec_profile = {
-    .id       = A9OG_MENU_MOVIE_SPEC,
-    .title_id = 0x0200a003u,
-    .flags08  = { 0x000100010200a003ULL, 0x0000000000000001ULL,
-                  0x0001000100010001ULL, 0x0000000000010000ULL },
-    .pad28    = 1ULL,
-    .neg30    = 0xffffffffffffffffULL,
-    .neg38    = 0xffffffffffffffffULL,
-    .avail_cb = (uintptr_t)a9og_menu_avail_cb,
-    .flags58  = 0x0000001900004103ULL,
-    .flags60  = 0x0000333700000858ULL,
-};
-
-A9OG_RW_SEC
-a9og_screen_1b_cloned_t a9og_screen_1b_cloned;
-
-/* Clone stock Screen 0x1B (header 0x10 B + 6 slots of 0x18 B) into a 7-slot
- * private list, inserting A9OG_MENU_MOVIE_SPEC at index 5 (between 0x204 and
- * 0x210) while keeping all 6 stock triples intact. Returns 1 on success. */
-int a9og_ap_clone_screen_1b(const void *stock_screen_1b, a9og_screen_1b_cloned_t *out) {
-    if (!stock_screen_1b || !out) return 0;
-    const uint32_t *hdr = (const uint32_t *)stock_screen_1b;
-    if (hdr[0] != A9OG_AP_SCREEN_1B_ID ||
-        hdr[1] != A9OG_AP_SCREEN_1B_TITLE ||
-        hdr[2] != A9OG_AP_STOCK_SLOTS) {
-        return 0;
-    }
-    const a9og_screen_slot_t *src_slots =
-        (const a9og_screen_slot_t *)((const uint8_t *)stock_screen_1b + 0x10u);
-
-    og_ap_zero(out, sizeof(*out));
-    out->screen_id  = hdr[0];
-    out->title_id   = hdr[1];
-    out->slot_count = A9OG_AP_CLONED_SLOTS;
-    out->flags      = hdr[3];
-
-    /* Slots 0..4 unchanged (0x200..0x204) */
-    for (uint32_t i = 0; i < A9OG_AP_SLOT_INSERT_IDX; ++i) {
-        og_ap_copy(&out->slots[i], &src_slots[i], sizeof(a9og_screen_slot_t));
-    }
-    /* Slot 5: volatile Open Gate 3-state leaf (0x203 pointer convention) */
-    out->slots[A9OG_AP_SLOT_INSERT_IDX].slot_id  = A9OG_MENU_MOVIE_SPEC;
-    out->slots[A9OG_AP_SLOT_INSERT_IDX].leaf_ptr = (uint64_t)(uintptr_t)&a9og_movie_spec_leaf;
-    out->slots[A9OG_AP_SLOT_INSERT_IDX].aux_ptr  = 0u;
-
-    /* Slot 6: displaced stock slot 5 (0x210) */
-    og_ap_copy(&out->slots[A9OG_AP_SLOT_INSERT_IDX + 1u],
-               &src_slots[A9OG_AP_SLOT_INSERT_IDX],
-               sizeof(a9og_screen_slot_t));
+/* Cross-checked runtime libmpr.so load-bias resolver (zero fixed addresses). */
+#ifndef A9OG_HOST_TEST
+static int og_resolve_mpr_base(void) {
+    if (g_a9og_ap.mpr_bound && g_a9og_ap.mpr_base != 0u) return 1;
+    void *p_set = clut_dlsym((void *)0, "_ZN3mpr16SetMovieRecParamERKNS_13movieRecParamE");
+    void *p_vpc = clut_dlsym((void *)0, "_ZN3mpr16g_videoParamCombE");
+    if (!p_set || !p_vpc) return 0;
+    uintptr_t b1 = (uintptr_t)p_set - (uintptr_t)A9OG_MPR_SET_OFF;
+    uintptr_t b2 = (uintptr_t)p_vpc - (uintptr_t)A9OG_MPR_VPC_OFF;
+    if (b1 == 0u || b1 != b2 || (b1 & 0xFFFu) != 0u) return 0;
+    const uint8_t *elf = (const uint8_t *)b1;
+    if (elf[0] != 0x7Fu || elf[1] != 'E' || elf[2] != 'L' || elf[3] != 'F') return 0;
+    /* Verify our patched libmpr.so hook0 branch before writing BSS seqlock! */
+    uint32_t h0 = *(const volatile uint32_t *)(b1 + (uintptr_t)A9OG_MPR_HOOK0_OFF);
+    if (h0 != A9OG_MPR_HOOK0_PATCH) return 0;
+    g_a9og_ap.mpr_base  = b1;
+    g_a9og_ap.mpr_bound = 1u;
     return 1;
 }
+#endif
 
-/* Check camera preconditions for desired Open Gate mode and resolve Start-Set
- * profile (0x6F for 23.98p, or opt-in 0x70 for 50p/59.94p once qualified). */
-int a9og_ap_check_eligibility(uint8_t desired_mode, const a9og_ap_env_t *env,
-                              uint8_t *out_ss_profile) {
-    if (!env || !out_ss_profile) return 0;
-    if (desired_mode == A9OG_MODE_OFF) {
-        *out_ss_profile = A9OG_SS_CODE_6F_24P;
+__attribute__((weak))
+int a9og_ap_mpr_write_ctrl(const a9og_tuple_entry_t *t, uint32_t enable, uint32_t session_id) {
+#ifdef A9OG_HOST_TEST
+    (void)t; (void)enable; (void)session_id;
+    return 1;
+#else
+    if (!og_resolve_mpr_base()) return 0;
+    volatile a9og_mpr_ctrl_t *ctrl =
+        (volatile a9og_mpr_ctrl_t *)(g_a9og_ap.mpr_base + (uintptr_t)A9OG_MPR_CTRL_OFF);
+    if (!enable || !t) {
+        __atomic_store_n(&ctrl->seq, 0u, __ATOMIC_RELEASE);
         return 1;
     }
-    if (!env->in_movie_mode || env->apsc_s35_on ||
-        env->steadyshot_active || env->proxy_on) {
-        return 0;
+    uint32_t next_even = g_a9og_ap.mpr_seq + 2u;
+    if (next_even == 0u) next_even = 2u;
+    g_a9og_ap.mpr_seq = next_even;
+    /* Odd seq = writer in progress (seqlock fence) */
+    __atomic_store_n(&ctrl->seq, next_even - 1u, __ATOMIC_RELEASE);
+    __asm__ volatile("dmb ishst" ::: "memory");
+    ctrl->magic      = A9OG_RPC_MAGIC;
+    ctrl->vpc        = t->mpr_vpc;
+    ctrl->quality    = t->mpr_quality;
+    ctrl->frame      = t->mpr_frame;
+    ctrl->og_height  = 2560u;
+    ctrl->og_width   = 3840u;
+    ctrl->session_id = session_id;
+    __asm__ volatile("dmb ishst" ::: "memory");
+    /* Even nonzero seq = atomically published */
+    __atomic_store_n(&ctrl->seq, next_even, __ATOMIC_RELEASE);
+    return 1;
+#endif
+}
+
+__attribute__((weak))
+void a9og_ap_sample_env(a9og_live_env_t *out) {
+    if (!out) return;
+    og_zero(out, sizeof(*out));
+#ifndef A9OG_HOST_TEST
+    typedef uint32_t (*r32_fn)(void);
+    uintptr_t base = a9clut_get_aslr_base();
+    out->file_fmt     = ((r32_fn)(base + 0x0277691Cu))();
+    out->frame_rate   = ((r32_fn)(base + 0x028179C4u))();
+    out->ntsc_pal     = ((r32_fn)(base + 0x0278D1B0u))();
+    out->apsc_setting = ((r32_fn)(base + 0x02778524u))();
+    out->imager_size  = ((r32_fn)(base + 0x0276B8E4u))();
+    out->movie_is     = ((r32_fn)(base + 0x02779D18u))();
+    out->proxy_rec    = ((r32_fn)(base + 0x02778470u))();
+#endif
+}
+
+void a9og_ap_init(void) {
+    uint32_t keep_seq = g_a9og_ap.seq;
+    uintptr_t keep_mpr = g_a9og_ap.mpr_base;
+    uint8_t keep_bound = g_a9og_ap.mpr_bound;
+    uint32_t keep_mseq = g_a9og_ap.mpr_seq;
+    og_zero(&g_a9og_ap, sizeof(g_a9og_ap));
+    g_a9og_ap.initialized    = 1u;
+    g_a9og_ap.seq            = keep_seq;
+    g_a9og_ap.cp_boot_epoch  = 1u;
+    g_a9og_ap.cp_slot70_ready = 1u;
+    g_a9og_ap.mpr_base       = keep_mpr;
+    g_a9og_ap.mpr_bound      = keep_bound;
+    g_a9og_ap.mpr_seq        = keep_mseq;
+    if (keep_bound && keep_mpr != 0u) {
+        (void)a9og_ap_mpr_write_ctrl(NULL, 0u, 0u);
     }
-    if (desired_mode == A9OG_MODE_4K32) {
-        if (env->codec_kind > 2u) return 0; /* HS (0), S (1), S-I (2) */
-        if (env->is_ntsc && env->fps_code == 24u) {
-            *out_ss_profile = A9OG_SS_CODE_6F_24P;
-            return 1;
+}
+
+/* Called on power-off / standby quiesce: reset RAM + libmpr without blocking IPC. */
+void a9og_ap_quiesce(void) {
+    if (g_a9og_ap.mpr_bound && g_a9og_ap.mpr_base != 0u) {
+        (void)a9og_ap_mpr_write_ctrl(NULL, 0u, 0u);
+    }
+    g_a9og_ap.og_enabled      = 0u;
+    g_a9og_ap.active_leaf     = 0u;
+    g_a9og_ap.active_stock_id = 0u;
+    g_a9og_ap.active_og_id    = 0u;
+    g_a9og_ap.active_drive    = 0u;
+    g_a9og_ap.in_og_tx        = 0u;
+}
+
+int a9og_is_target_leaf(uint32_t key) {
+    return key == 0x2Du || key == 0x2Eu ||
+           key == 0x30u || key == 0x31u || key == 0x32u ||
+           (key >= 0x38u && key <= 0x3Cu);
+}
+
+const a9og_alias_entry_t *a9og_find_alias_by_og(uint32_t og_id) {
+    if (og_id < A9OG_OPT_FIRST || og_id > A9OG_OPT_LAST) return NULL;
+    for (uint32_t i = 0u; i < A9OG_ALIAS_COUNT; ++i) {
+        if (a9og_aliases[i].og_id == og_id) return &a9og_aliases[i];
+    }
+    return NULL;
+}
+
+const a9og_alias_entry_t *a9og_find_alias_by_source(uint32_t leaf_key, uint32_t src_id) {
+    for (uint32_t i = 0u; i < A9OG_ALIAS_COUNT; ++i) {
+        if (a9og_aliases[i].leaf_key == leaf_key && a9og_aliases[i].source_id == src_id) {
+            return &a9og_aliases[i];
         }
-        /* Reserved 0x70 slot (50p PAL / 59.94p NTSC): requires explicit opt-in
-         * AND CP slot70_ready, excluding S-I 500M/600M until qualified. */
-        if (env->allow_70_slot && g_a9og_ap.cp_slot70_ready && env->codec_kind <= 1u &&
-            ((!env->is_ntsc && env->fps_code == 50u) ||
-             (env->is_ntsc && env->fps_code == 60u))) {
-            *out_ss_profile = A9OG_SS_CODE_70_50_60P;
-            return 1;
+    }
+    return NULL;
+}
+
+static const a9og_alias_entry_t *og_find_alias_by_stock_opt(uint32_t src_id) {
+    for (uint32_t i = 0u; i < A9OG_ALIAS_COUNT; ++i) {
+        if (a9og_aliases[i].source_id == src_id) return &a9og_aliases[i];
+    }
+    return NULL;
+}
+
+/* Camera eligibility check for 4K 3:2 Open Gate:
+ *   - File Format in {6 (HS 4K), 7 (S 4K), 9 (S-I 4K)}
+ *   - Frame Rate matches NTSC (0/2/4) or PAL (1/3)
+ *   - Full Frame (imager_size == 0 && apsc_setting != 0 [On])
+ *   - Movie SteadyShot Standard (3) or Off (4) (excludes Active=2 / DynActive=1)
+ *   - Proxy Recording Off (proxy_rec != 0 [On]) */
+int a9og_env_eligible(const a9og_live_env_t *env) {
+    if (!env) return 0;
+    if (env->file_fmt != 6u && env->file_fmt != 7u && env->file_fmt != 9u) return 0;
+    if (env->ntsc_pal > 1u) return 0;
+    if (env->ntsc_pal == 0u) {
+        if (env->frame_rate != 0u && env->frame_rate != 2u && env->frame_rate != 4u) return 0;
+    } else {
+        if (env->frame_rate != 1u && env->frame_rate != 3u) return 0;
+    }
+    if (env->apsc_setting == 0u || env->imager_size != 0u) return 0;
+    if (env->movie_is != 3u && env->movie_is != 4u) return 0;
+    if (env->proxy_rec == 0u) return 0;
+    return 1;
+}
+
+int a9og_find_tuple(const a9og_live_env_t *env, uint32_t og_id) {
+    if (!a9og_env_eligible(env)) return -1;
+    for (uint32_t i = 0u; i < A9OG_TUPLE_COUNT; ++i) {
+        const a9og_tuple_entry_t *t = &a9og_tuples[i];
+        if (t->og_id == og_id &&
+            t->file_fmt == env->file_fmt &&
+            t->raw_frame == env->frame_rate &&
+            t->pal == env->ntsc_pal) {
+            return (int)i;
         }
-        return 0;
     }
-    if (desired_mode == A9OG_MODE_57K32) {
-        /* Kit 0.14 5.7K preconditions: NTSC 23.98p, HS/S only (no S-I), no HDMI */
-        if (!env->is_ntsc || env->fps_code != 24u ||
-            env->codec_kind > 1u || env->hdmi_connected) {
-            return 0;
+    return -1;
+}
+
+static int og_send_cp_config(uint8_t mode, uint16_t drive, uint8_t ss_prof, uint32_t session_id) {
+    a9og_rpc_req req;
+    a9og_rpc_reply rep;
+    og_zero(&req, sizeof(req));
+    og_zero(&rep, sizeof(rep));
+    req.msg_type     = 5u;
+    req.op           = A9OG_OP_SET_CONFIG;
+    req.api_id       = A9OG_IPC_API_ID;
+    req.magic        = A9OG_RPC_MAGIC;
+    req.seq          = og_next_seq();
+    req.boot_epoch   = 0u; /* accept current CP epoch seamlessly across standby */
+    req.flags        = mode ? drive : 0u;
+    req.expected_gen = 0u;
+    req.session_id   = mode ? session_id : 0u;
+    req.width        = 3840u;
+    req.height       = mode ? 2560u : 2160u;
+    req.mode         = mode;
+    req.ss_profile   = ss_prof;
+    req.proto_ver    = A9OG_RPC_PROTO_VER_V2;
+    if (a9og_ap_rpc_send_sync(&req, &rep) != A9OG_ST_OK) return 0;
+    g_a9og_ap.cp_boot_epoch   = rep.boot_epoch;
+    g_a9og_ap.cp_generation   = rep.generation;
+    g_a9og_ap.cp_slot70_ready = rep.slot70_ready;
+    return 1;
+}
+
+static void og_disarm_all(void) {
+    (void)a9og_ap_mpr_write_ctrl(NULL, 0u, 0u);
+    (void)og_send_cp_config(A9OG_MODE_OFF, 0u, A9OG_SS_CODE_6F_24P, 0u);
+    g_a9og_ap.og_enabled      = 0u;
+    g_a9og_ap.active_leaf     = 0u;
+    g_a9og_ap.active_stock_id = 0u;
+    g_a9og_ap.active_og_id    = 0u;
+    g_a9og_ap.active_drive    = 0u;
+}
+
+void a9og_ap_revalidate_or_disarm(void) {
+    if (!g_a9og_ap.og_enabled) return;
+    a9og_live_env_t env;
+    a9og_ap_sample_env(&env);
+    int tidx = a9og_find_tuple(&env, g_a9og_ap.active_og_id);
+    if (tidx < 0 || (uint32_t)tidx != g_a9og_ap.active_tuple_idx) {
+        og_disarm_all();
+    }
+}
+
+/* ---------- Hook 1: list(util, key, ids, capacity) @ 0x01C9274C ---------- */
+__attribute__((retain))
+uint32_t a9og_hook_list(void *util, uint32_t key, uint32_t *ids, int32_t capacity) {
+    uint32_t n = a9og_orig_list(util, key, ids, capacity);
+    if (!ids || capacity <= 0 || n == 0u || !a9og_is_target_leaf(key)) return n;
+
+    a9og_live_env_t env;
+    a9og_ap_sample_env(&env);
+    if (!a9og_env_eligible(&env)) return n;
+
+    /* Count eligible OG aliases for returned stock entries */
+    uint32_t extra = 0u;
+    for (uint32_t i = 0u; i < n; ++i) {
+        const a9og_alias_entry_t *al = a9og_find_alias_by_source(key, ids[i]);
+        if (al && a9og_find_tuple(&env, al->og_id) >= 0) {
+            extra++;
         }
-        *out_ss_profile = A9OG_SS_CODE_6F_24P;
-        return 1;
     }
-    return 0;
-}
+    if (extra == 0u || n + extra > (uint32_t)capacity) return n;
 
-int a9og_ap_on_prepare_rec(const a9og_ap_env_t *env) {
-    uint8_t st = __atomic_load_n(&g_a9og_ap.session_state, __ATOMIC_ACQUIRE);
-    uint8_t desired = __atomic_load_n(&g_a9og_ap.selected_mode, __ATOMIC_ACQUIRE);
-    if (desired == A9OG_MODE_OFF) return 0;
-    if (st != A9OG_SES_ARMED) return 0;
-
-    uint8_t prof = A9OG_SS_CODE_6F_24P;
-    if (!a9og_ap_check_eligibility(desired, env, &prof)) return 0;
-
-    g_a9og_ap.latched_mode = desired;
-    g_a9og_ap.ss_profile   = prof;
-    g_a9og_ap.flags        = (prof == A9OG_SS_CODE_70_50_60P) ? A9OG_FLAG_ENABLE_70_SLOT : 0u;
-    g_a9og_ap.session_id   = g_a9og_ap.session_id + 1u;
-    if (g_a9og_ap.session_id == 0u) g_a9og_ap.session_id = 1u;
-    __atomic_store_n(&g_a9og_ap.session_state, A9OG_SES_PREPARING, __ATOMIC_RELEASE);
-    return 1;
-}
-
-int a9og_ap_on_cp_committed(void) {
-    if (__atomic_load_n(&g_a9og_ap.session_state, __ATOMIC_ACQUIRE) != A9OG_SES_PREPARING) {
-        return 0;
+    /* Interleave backwards in-place: [stock_i, og_i] preserving stock order */
+    uint32_t dst = n + extra;
+    for (uint32_t i = n; i > 0u; --i) {
+        uint32_t sid = ids[i - 1u];
+        const a9og_alias_entry_t *al = a9og_find_alias_by_source(key, sid);
+        if (al && a9og_find_tuple(&env, al->og_id) >= 0) {
+            ids[--dst] = al->og_id;
+        }
+        ids[--dst] = sid;
     }
-    __atomic_store_n(&g_a9og_ap.session_state, A9OG_SES_READY, __ATOMIC_RELEASE);
-    return 1;
+    return n + extra;
 }
 
-int a9og_ap_on_rec_start(void) {
-    uint8_t st = __atomic_load_n(&g_a9og_ap.session_state, __ATOMIC_ACQUIRE);
-    if (st != A9OG_SES_READY && st != A9OG_SES_ACTIVE) return 0; /* file split stays ACTIVE */
-    __atomic_store_n(&g_a9og_ap.session_state, A9OG_SES_ACTIVE, __ATOMIC_RELEASE);
-    return 1;
-}
-
-/* RecStop (0x3370DE8) enters DRAINING only; MUST NOT restore CP/AV until flush ends. */
-int a9og_ap_on_rec_stop(void) {
-    if (__atomic_load_n(&g_a9og_ap.session_state, __ATOMIC_ACQUIRE) != A9OG_SES_ACTIVE) {
-        return 0;
+/* ---------- Hook 2: select_by_id(util, option_id) @ 0x01C9C47C ---------- */
+__attribute__((retain))
+void a9og_hook_select_by_id(void *util, uint32_t option_id) {
+    const a9og_alias_entry_t *og_al = a9og_find_alias_by_og(option_id);
+    if (og_al) {
+        a9og_live_env_t env;
+        a9og_ap_sample_env(&env);
+        int tidx = a9og_find_tuple(&env, og_al->og_id);
+        if (tidx >= 0) {
+            const a9og_tuple_entry_t *t = &a9og_tuples[tidx];
+            uint32_t ses = og_next_session();
+            if (a9og_ap_mpr_write_ctrl(t, 1u, ses) &&
+                og_send_cp_config(A9OG_MODE_4K32, t->cp_drive, t->ss_profile, ses)) {
+                g_a9og_ap.og_enabled       = 1u;
+                g_a9og_ap.active_leaf      = t->leaf_key;
+                g_a9og_ap.active_stock_id  = t->source_id;
+                g_a9og_ap.active_og_id     = t->og_id;
+                g_a9og_ap.active_drive     = t->cp_drive;
+                g_a9og_ap.active_tuple_idx = (uint8_t)tidx;
+            } else {
+                og_disarm_all();
+            }
+        } else {
+            og_disarm_all();
+        }
+        g_a9og_ap.in_og_tx = 1u;
+        a9og_orig_select_by_id(util, og_al->source_id);
+        g_a9og_ap.in_og_tx = 0u;
+        return;
     }
-    __atomic_store_n(&g_a9og_ap.session_state, A9OG_SES_DRAINING, __ATOMIC_RELEASE);
-    return 1;
-}
 
-/* EnqueueExecEventAllMovieWriteFinished (0xDA690 / 0xCC3C8) allows restore. */
-int a9og_ap_on_all_movie_write_finished(void) {
-    uint8_t st = __atomic_load_n(&g_a9og_ap.session_state, __ATOMIC_ACQUIRE);
-    if (st != A9OG_SES_DRAINING && st != A9OG_SES_READY && st != A9OG_SES_PREPARING) {
-        return 0;
+    /* Stock option on any of our 10 4K Record Setting leaves -> disarm OG first */
+    if (og_find_alias_by_stock_opt(option_id) != NULL) {
+        if (g_a9og_ap.og_enabled) {
+            og_disarm_all();
+        }
+        g_a9og_ap.in_og_tx = 1u;
+        a9og_orig_select_by_id(util, option_id);
+        g_a9og_ap.in_og_tx = 0u;
+        return;
     }
-    __atomic_store_n(&g_a9og_ap.session_state, A9OG_SES_RESTORING, __ATOMIC_RELEASE);
-    return 1;
-}
 
-int a9og_ap_on_cp_restored(void) {
-    if (__atomic_load_n(&g_a9og_ap.session_state, __ATOMIC_ACQUIRE) != A9OG_SES_RESTORING) {
-        return 0;
+    /* Any other menu option (File Format, Frame Rate, APS-C, IS, Proxy, NTSC/PAL):
+     * execute stock first, then disarm OG if camera config left the active tuple. */
+    a9og_orig_select_by_id(util, option_id);
+    if (g_a9og_ap.og_enabled) {
+        a9og_ap_revalidate_or_disarm();
     }
-    g_a9og_ap.latched_mode = A9OG_MODE_OFF;
-    uint8_t sel = __atomic_load_n(&g_a9og_ap.selected_mode, __ATOMIC_ACQUIRE);
-    __atomic_store_n(&g_a9og_ap.session_state,
-                     sel == A9OG_MODE_OFF ? A9OG_SES_OFF : A9OG_SES_ARMED,
-                     __ATOMIC_RELEASE);
-    return 1;
 }
 
-static void og_fill_base(a9og_rpc_req *out, uint8_t op) {
-    og_ap_zero(out, sizeof(*out));
-    out->msg_type   = 5u;
-    out->op         = op;
-    out->api_id     = A9OG_IPC_API_ID;
-    out->magic      = A9OG_RPC_MAGIC;
-    out->seq        = og_next_seq();
-    out->boot_epoch = g_a9og_ap.cp_boot_epoch;
-    out->proto_ver  = A9OG_RPC_PROTO_VER;
-}
-
-int a9og_ap_build_status(a9og_rpc_req *out) {
-    if (!out) return 0;
-    og_fill_base(out, A9OG_OP_STATUS);
-    return 1;
-}
-
-int a9og_ap_build_prepare(a9og_rpc_req *out) {
-    if (!out) return 0;
-    if (__atomic_load_n(&g_a9og_ap.session_state, __ATOMIC_ACQUIRE) != A9OG_SES_PREPARING) {
-        return 0;
+/* ---------- Hook 3: selected_option(util, key) @ 0x01C895C4 ---------- */
+__attribute__((retain))
+uint32_t a9og_hook_selected_option(void *util, uint32_t key) {
+    uint32_t stock_id = a9og_orig_selected_option(util, key);
+    if (!g_a9og_ap.og_enabled || key != g_a9og_ap.active_leaf ||
+        stock_id != g_a9og_ap.active_stock_id) {
+        return stock_id;
     }
-    og_fill_base(out, A9OG_OP_PREPARE);
-    out->flags        = g_a9og_ap.flags;
-    out->expected_gen = g_a9og_ap.cp_generation;
-    out->session_id   = g_a9og_ap.session_id;
-    out->mode         = g_a9og_ap.latched_mode;
-    out->ss_profile   = g_a9og_ap.ss_profile;
-    out->width        = (g_a9og_ap.latched_mode == A9OG_MODE_57K32) ? 5760u : 3840u;
-    out->height       = (g_a9og_ap.latched_mode == A9OG_MODE_57K32) ? 3840u : 2560u;
-    return 1;
-}
-
-int a9og_ap_build_commit(a9og_rpc_req *out) {
-    if (!out) return 0;
-    if (__atomic_load_n(&g_a9og_ap.session_state, __ATOMIC_ACQUIRE) != A9OG_SES_PREPARING) {
-        return 0;
+    a9og_live_env_t env;
+    a9og_ap_sample_env(&env);
+    int tidx = a9og_find_tuple(&env, g_a9og_ap.active_og_id);
+    if (tidx < 0 || (uint32_t)tidx != g_a9og_ap.active_tuple_idx) {
+        return stock_id;
     }
-    og_fill_base(out, A9OG_OP_COMMIT);
-    out->flags        = g_a9og_ap.flags;
-    out->expected_gen = g_a9og_ap.cp_generation;
-    out->session_id   = g_a9og_ap.session_id;
-    out->mode         = g_a9og_ap.latched_mode;
-    out->ss_profile   = g_a9og_ap.ss_profile;
-    out->width        = (g_a9og_ap.latched_mode == A9OG_MODE_57K32) ? 5760u : 3840u;
-    out->height       = (g_a9og_ap.latched_mode == A9OG_MODE_57K32) ? 3840u : 2560u;
-    return 1;
+    return g_a9og_ap.active_og_id;
 }
 
-int a9og_ap_build_restore(a9og_rpc_req *out) {
-    if (!out) return 0;
-    og_fill_base(out, A9OG_OP_RESTORE);
-    out->mode       = A9OG_MODE_OFF;
-    out->ss_profile = A9OG_SS_CODE_6F_24P;
-    return 1;
-}
-
-int a9og_ap_ingest_reply(const a9og_rpc_reply *rep) {
-    if (!rep || rep->msg_type != 1u || rep->api_id != A9OG_IPC_API_ID ||
-        rep->magic != A9OG_RPC_MAGIC) {
-        return 0;
+/* ---------- Hook 4: raw_only(util, key, raw_val) @ 0x01C928AC ---------- */
+__attribute__((retain))
+void a9og_hook_raw_only(void *util, uint32_t key, uint32_t raw_val) {
+    if (!g_a9og_ap.in_og_tx && g_a9og_ap.og_enabled && key == g_a9og_ap.active_leaf) {
+        og_disarm_all();
     }
-    g_a9og_ap.cp_boot_epoch   = rep->boot_epoch;
-    g_a9og_ap.cp_generation   = rep->generation;
-    g_a9og_ap.cp_slot70_ready = rep->slot70_ready;
-    return rep->status == A9OG_ST_OK ? 1 : 0;
+    a9og_orig_raw_only(util, key, raw_val);
+}
+
+/* ---------- Hook 5: RecordSetting_cb88(option_id) @ 0x01D4F634 ---------- */
+__attribute__((retain))
+void a9og_hook_cb88(uint32_t option_id) {
+    const a9og_alias_entry_t *og_al = a9og_find_alias_by_og(option_id);
+    a9og_orig_cb88(og_al ? og_al->source_id : option_id);
 }

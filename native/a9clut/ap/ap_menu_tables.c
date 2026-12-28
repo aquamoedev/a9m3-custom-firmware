@@ -361,25 +361,16 @@ a9clut_profile_rec_t a9clut_profiles[4] = {
 
 /* Startup std::map insertion ranges consumed by a9clut_tramp_t1..t7_insert */
 __attribute__((section(".clut_rw"), used))
-a9clut_map_ptr_entry_t a9clut_t1_entries[
-#ifdef A9OG_MOVIE_FRAMEWORK
-    4
-#else
-    3
-#endif
-] = {
+a9clut_map_ptr_entry_t a9clut_t1_entries[3] = {
     { A9CLUT_MENU_SELECT_LOOK, (uintptr_t)&a9clut_select_look_leaf },
     { A9CLUT_MENU_IMPORT_EDIT, (uintptr_t)&a9clut_import_edit_leaf },
     { A9CLUT_MENU_DELETE_ALL,  (uintptr_t)&a9clut_delete_all_leaf },
-#ifdef A9OG_MOVIE_FRAMEWORK
-    { A9OG_MENU_MOVIE_SPEC,    (uintptr_t)&a9og_movie_spec_leaf },
-#endif
 };
 
 __attribute__((section(".clut_rw"), used))
 a9clut_map_ptr_entry_t a9clut_t2_entries[
 #ifdef A9OG_MOVIE_FRAMEWORK
-    A9CLUT_OPT_COUNT + A9OG_OPT_COUNT
+    A9CLUT_OPT_COUNT + A9OG_ALIAS_COUNT
 #else
     A9CLUT_OPT_COUNT
 #endif
@@ -402,27 +393,38 @@ a9clut_map_ptr_entry_t a9clut_t2_entries[
     { A9CLUT_OPT_SLOT_BASE + 14u, (uintptr_t)&a9clut_select_options[15] },
     { A9CLUT_OPT_SLOT_BASE + 15u, (uintptr_t)&a9clut_select_options[16] },
 #ifdef A9OG_MOVIE_FRAMEWORK
-    { A9OG_OPT_OFF,               (uintptr_t)&a9og_menu_options[0]      },
-    { A9OG_OPT_4K32,              (uintptr_t)&a9og_menu_options[1]      },
-    { A9OG_OPT_57K32,             (uintptr_t)&a9og_menu_options[2]      },
+    { 0x1439u, (uintptr_t)&a9og_rec_options[0]  },
+    { 0x143Au, (uintptr_t)&a9og_rec_options[1]  },
+    { 0x143Bu, (uintptr_t)&a9og_rec_options[2]  },
+    { 0x143Cu, (uintptr_t)&a9og_rec_options[3]  },
+    { 0x143Du, (uintptr_t)&a9og_rec_options[4]  },
+    { 0x143Eu, (uintptr_t)&a9og_rec_options[5]  },
+    { 0x143Fu, (uintptr_t)&a9og_rec_options[6]  },
+    { 0x1440u, (uintptr_t)&a9og_rec_options[7]  },
+    { 0x1441u, (uintptr_t)&a9og_rec_options[8]  },
+    { 0x1442u, (uintptr_t)&a9og_rec_options[9]  },
+    { 0x1443u, (uintptr_t)&a9og_rec_options[10] },
+    { 0x1444u, (uintptr_t)&a9og_rec_options[11] },
+    { 0x1445u, (uintptr_t)&a9og_rec_options[12] },
+    { 0x1446u, (uintptr_t)&a9og_rec_options[13] },
+    { 0x1447u, (uintptr_t)&a9og_rec_options[14] },
+    { 0x1448u, (uintptr_t)&a9og_rec_options[15] },
+    { 0x1449u, (uintptr_t)&a9og_rec_options[16] },
+    { 0x144Au, (uintptr_t)&a9og_rec_options[17] },
+    { 0x144Bu, (uintptr_t)&a9og_rec_options[18] },
+    { 0x144Cu, (uintptr_t)&a9og_rec_options[19] },
+    { 0x144Du, (uintptr_t)&a9og_rec_options[20] },
+    { 0x144Eu, (uintptr_t)&a9og_rec_options[21] },
+    { 0x144Fu, (uintptr_t)&a9og_rec_options[22] },
 #endif
 };
 
 __attribute__((section(".clut_rw"), used))
-a9clut_map_ptr_entry_t a9clut_t3_entries[
-#ifdef A9OG_MOVIE_FRAMEWORK
-    5
-#else
-    4
-#endif
-] = {
+a9clut_map_ptr_entry_t a9clut_t3_entries[4] = {
     { A9CLUT_MENU_SUBPAGE,     (uintptr_t)&a9clut_profiles[0] },
     { A9CLUT_MENU_SELECT_LOOK, (uintptr_t)&a9clut_profiles[1] },
     { A9CLUT_MENU_IMPORT_EDIT, (uintptr_t)&a9clut_profiles[2] },
     { A9CLUT_MENU_DELETE_ALL,  (uintptr_t)&a9clut_profiles[3] },
-#ifdef A9OG_MOVIE_FRAMEWORK
-    { A9OG_MENU_MOVIE_SPEC,    (uintptr_t)&a9og_movie_spec_profile },
-#endif
 };
 
 __attribute__((section(".clut_rw"), used))
@@ -431,26 +433,17 @@ a9clut_map_ptr_entry_t a9clut_t4_entries[1] = {
 };
 
 __attribute__((section(".clut_rw"), used))
-a9clut_map_u32_entry_t a9clut_t5_entries[
-#ifdef A9OG_MOVIE_FRAMEWORK
-    5
-#else
-    4
-#endif
-] = {
+a9clut_map_u32_entry_t a9clut_t5_entries[4] = {
     { A9CLUT_MENU_SUBPAGE,     A9CLUT_COLOR_T5_GROUP },
     { A9CLUT_MENU_SELECT_LOOK, A9CLUT_COLOR_T5_GROUP },
     { A9CLUT_MENU_IMPORT_EDIT, A9CLUT_COLOR_T5_GROUP },
     { A9CLUT_MENU_DELETE_ALL,  A9CLUT_COLOR_T5_GROUP },
-#ifdef A9OG_MOVIE_FRAMEWORK
-    { A9OG_MENU_MOVIE_SPEC,    A9OG_AP_SCREEN_1B_T5_GRP },
-#endif
 };
 
 __attribute__((section(".clut_rw"), used))
 a9clut_map_u32_entry_t a9clut_t6_entries[
 #ifdef A9OG_MOVIE_FRAMEWORK
-    A9CLUT_OPT_COUNT + A9OG_OPT_COUNT
+    A9CLUT_OPT_COUNT + A9OG_ALIAS_COUNT
 #else
     A9CLUT_OPT_COUNT
 #endif
@@ -473,25 +466,23 @@ a9clut_map_u32_entry_t a9clut_t6_entries[
     { A9CLUT_OPT_SLOT_BASE + 14u, A9CLUT_MENU_SELECT_LOOK },
     { A9CLUT_OPT_SLOT_BASE + 15u, A9CLUT_MENU_SELECT_LOOK },
 #ifdef A9OG_MOVIE_FRAMEWORK
-    { A9OG_OPT_OFF,               A9OG_MENU_MOVIE_SPEC    },
-    { A9OG_OPT_4K32,              A9OG_MENU_MOVIE_SPEC    },
-    { A9OG_OPT_57K32,             A9OG_MENU_MOVIE_SPEC    },
+    { 0x1439u, 0x2Du }, { 0x143Au, 0x2Du }, { 0x143Bu, 0x2Du }, { 0x143Cu, 0x2Du }, { 0x143Du, 0x2Du },
+    { 0x143Eu, 0x2Eu }, { 0x143Fu, 0x2Eu }, { 0x1440u, 0x2Eu }, { 0x1441u, 0x2Eu }, { 0x1442u, 0x2Eu },
+    { 0x1443u, 0x30u }, { 0x1444u, 0x30u },
+    { 0x1445u, 0x31u }, { 0x1446u, 0x31u }, { 0x1447u, 0x31u },
+    { 0x1448u, 0x32u }, { 0x1449u, 0x32u }, { 0x144Au, 0x32u },
+    { 0x144Bu, 0x38u },
+    { 0x144Cu, 0x39u },
+    { 0x144Du, 0x3Au },
+    { 0x144Eu, 0x3Bu },
+    { 0x144Fu, 0x3Cu },
 #endif
 };
 
 __attribute__((section(".clut_rw"), used))
-a9clut_map_u32_entry_t a9clut_t7_entries[
-#ifdef A9OG_MOVIE_FRAMEWORK
-    5
-#else
-    4
-#endif
-] = {
+a9clut_map_u32_entry_t a9clut_t7_entries[4] = {
     { A9CLUT_MENU_SUBPAGE,     A9CLUT_COLOR_T7_SCREEN },
     { A9CLUT_MENU_SELECT_LOOK, A9CLUT_COLOR_T7_SCREEN },
     { A9CLUT_MENU_IMPORT_EDIT, A9CLUT_COLOR_T7_SCREEN },
     { A9CLUT_MENU_DELETE_ALL,  A9CLUT_COLOR_T7_SCREEN },
-#ifdef A9OG_MOVIE_FRAMEWORK
-    { A9OG_MENU_MOVIE_SPEC,    A9OG_AP_SCREEN_1B_ID   },
-#endif
 };

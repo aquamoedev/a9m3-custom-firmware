@@ -313,8 +313,8 @@ void a9clut_hook_power_off(void) {
 
 void a9clut_hook_power_quiesce(void) {
 #ifdef A9OG_MOVIE_FRAMEWORK
-    extern void a9og_ap_init(void);
-    a9og_ap_init(); /* volatile RAM-only reset; zero I/O or IPC */
+    extern void a9og_ap_quiesce(void);
+    a9og_ap_quiesce(); /* volatile RAM + libmpr seqlock reset; zero I/O or IPC */
 #endif
 #ifdef A9PHOTO_INLINE_RESEARCH
     extern void a9photo_send_owned_retire(void);

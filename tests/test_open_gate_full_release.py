@@ -1,0 +1,685 @@
+# SPDX-License-Identifier: GPL-3.0-only
+# Copyright (C) 2026 Arcane Lantern / A9M3 Custom Firmware Contributors
+"""End-to-end offline verification suite for the full combined ILCE-9M3 4.00
+custom firmware (build_a9m3_combined.py --full-custom):
+  - Custom Photo LUTs (a9clut) + Custom Shutter Sounds (a9csnd) + PilotApi
+  - Dual-Pipeline 4K 3:2 Open Gate (Record Setting OG menu + libmpr + av-cam + CP 6F/70 + OB tracker + native same-raw reconfig)
+  - Re-integrated C30 Third-Party Lens Burst Unlock (Route 2..M4-34-FB2+C30)
+
+Zero device I/O; runs 100% offline using Zig + ARMv7-A/AArch64 Unicorn.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+from elftools.elf.elffile import ELFFile
+import unicorn as uc
+from unicorn import arm_const as A
+from unicorn import arm64_const as A64
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path[:0] = [
+    str(ROOT),
+    str(ROOT / "tools"),
+    str(ROOT / "tests"),
+]
+
+import build_a9m3_combined as comb  # noqa: E402
+import og_av_payload  # noqa: E402
+import og_cp_payload  # noqa: E402
+import og_mpr_payload  # noqa: E402
+import test_lens_afc_route2_c30 as c30_tests  # noqa: E402
+import lens_route2_replay as r2_replay  # noqa: E402
+
+CP_LOAD_BASE = comb.CP_LOAD_BASE
+A9OG_API_ID = 0x41F1
+A9OG_MAGIC = 0x31474F41
+SRC_AP = 0x80020002
+
+# Host C driver testing all 33 tuples, 23 OG aliases, list/select_by_id/selected_option/raw_only/cb88
+AP_OG_HOST_DRIVER_C = r"""
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "ap_og_menu.h"
+
+#define CHECK(c) do { if (!(c)) { fprintf(stderr, "FAIL line %d: %s\n", __LINE__, #c); return 1; } } while (0)
+
+static a9og_live_env_t g_env;
+static uint32_t g_last_orig_select = 0;
+static uint32_t g_orig_select_calls = 0;
+static uint32_t g_stock_selected_id = 0;
+static uint32_t g_last_cb88_arg = 0;
+static uint32_t g_raw_only_calls = 0;
+static uint32_t g_mpr_enabled = 0;
+static uint32_t g_mpr_vpc = 0, g_mpr_q = 0, g_mpr_fr = 0;
+static uint32_t g_cp_mode = 0, g_cp_drive = 0, g_cp_ss = 0, g_cp_calls = 0;
+static int32_t  g_cp_force_err = 0;
+
+void a9og_ap_sample_env(a9og_live_env_t *out) { *out = g_env; }
+
+int a9og_ap_mpr_write_ctrl(const a9og_tuple_entry_t *t, uint32_t enable, uint32_t session_id) {
+    (void)session_id;
+    g_mpr_enabled = enable;
+    if (enable && t) {
+        g_mpr_vpc = t->mpr_vpc;
+        g_mpr_q   = t->mpr_quality;
+        g_mpr_fr  = t->mpr_frame;
+    } else {
+        g_mpr_vpc = g_mpr_q = g_mpr_fr = 0;
+    }
+    return 1;
+}
+
+int32_t a9og_ap_rpc_send_sync(const a9og_rpc_req *req, a9og_rpc_reply *rep) {
+    g_cp_calls++;
+    memset(rep, 0, sizeof(*rep));
+    rep->msg_type = 1u;
+    rep->op = req->op;
+    rep->api_id = A9OG_IPC_API_ID;
+    rep->magic = A9OG_RPC_MAGIC;
+    rep->seq = req->seq;
+    rep->boot_epoch = 1u;
+    rep->generation = g_cp_calls;
+    rep->slot70_ready = 1u;
+    if (g_cp_force_err) {
+        rep->status = g_cp_force_err;
+        return g_cp_force_err;
+    }
+    g_cp_mode  = req->mode;
+    g_cp_drive = req->flags;
+    g_cp_ss    = req->ss_profile;
+    rep->status = A9OG_ST_OK;
+    return A9OG_ST_OK;
+}
+
+static uint32_t g_mock_list_ids[16];
+static uint32_t g_mock_list_cnt = 0;
+
+uint32_t a9og_orig_list(void *util, uint32_t key, uint32_t *ids, int32_t capacity) {
+    (void)util; (void)key;
+    uint32_t n = g_mock_list_cnt;
+    if ((int32_t)n > capacity) n = (uint32_t)capacity;
+    for (uint32_t i = 0; i < n; ++i) ids[i] = g_mock_list_ids[i];
+    return n;
+}
+
+void a9og_orig_select_by_id(void *util, uint32_t option_id) {
+    (void)util;
+    g_last_orig_select = option_id;
+    g_orig_select_calls++;
+    g_stock_selected_id = option_id;
+}
+
+uint32_t a9og_orig_selected_option(void *util, uint32_t key) {
+    (void)util; (void)key;
+    return g_stock_selected_id;
+}
+
+void a9og_orig_raw_only(void *util, uint32_t key, uint32_t raw_val) {
+    (void)util; (void)key; (void)raw_val;
+    g_raw_only_calls++;
+}
+
+void a9og_orig_cb88(uint32_t option_id) {
+    g_last_cb88_arg = option_id;
+}
+
+int main(void) {
+    a9og_ap_init();
+    a9og_ap_prepare_t2_records();
+
+    /* 1. Verify all 23 T2 option IDs & labels */
+    for (uint32_t i = 0; i < A9OG_ALIAS_COUNT; ++i) {
+        CHECK(a9og_rec_options[i].option_id == a9og_aliases[i].og_id);
+        CHECK(a9og_rec_options[i].label_id  == a9og_aliases[i].label_res_id);
+        CHECK(a9og_is_target_leaf(a9og_aliases[i].leaf_key) == 1);
+    }
+    CHECK(a9og_is_target_leaf(0x2Fu) == 0); /* 120p HS excluded */
+    CHECK(a9og_is_target_leaf(0x33u) == 0); /* HD excluded */
+
+    /* 2. Sweep ALL 33 valid Format x Rate x Bitrate tuples! */
+    for (uint32_t i = 0; i < A9OG_TUPLE_COUNT; ++i) {
+        const a9og_tuple_entry_t *t = &a9og_tuples[i];
+        a9og_ap_init();
+        g_env.file_fmt     = t->file_fmt;
+        g_env.frame_rate   = t->raw_frame;
+        g_env.ntsc_pal     = t->pal;
+        g_env.apsc_setting = 2u; /* Off */
+        g_env.imager_size  = 0u; /* Full Frame */
+        g_env.movie_is     = 4u; /* Off */
+        g_env.proxy_rec    = 1u; /* Off */
+
+        /* List interleaving */
+        g_mock_list_cnt = 1u;
+        g_mock_list_ids[0] = t->source_id;
+        uint32_t buf[8] = {0};
+        uint32_t cnt = a9og_hook_list(NULL, t->leaf_key, buf, 8);
+        CHECK(cnt == 2u);
+        CHECK(buf[0] == t->source_id);
+        CHECK(buf[1] == t->og_id);
+
+        /* Capacity shortage keeps original list untouched */
+        uint32_t tiny[1] = {0};
+        CHECK(a9og_hook_list(NULL, t->leaf_key, tiny, 1) == 1u);
+        CHECK(tiny[0] == t->source_id);
+
+        /* Select OG option -> arms MPR + CP, passes stock source_id to Sony */
+        a9og_hook_select_by_id(NULL, t->og_id);
+        CHECK(g_last_orig_select == t->source_id);
+        CHECK(g_mpr_enabled == 1u && g_mpr_vpc == t->mpr_vpc && g_mpr_q == t->mpr_quality && g_mpr_fr == t->mpr_frame);
+        CHECK(g_cp_mode == A9OG_MODE_4K32 && g_cp_drive == t->cp_drive && g_cp_ss == t->ss_profile);
+
+        /* Duplicate-raw highlight & Record Setting summary projection */
+        CHECK(a9og_hook_selected_option(NULL, t->leaf_key) == t->og_id);
+
+        /* cb88 alias normalization */
+        a9og_hook_cb88(t->og_id);
+        CHECK(g_last_cb88_arg == t->source_id);
+
+        /* Selecting stock option disarms OG & passes stock option unchanged */
+        a9og_hook_select_by_id(NULL, t->source_id);
+        CHECK(g_mpr_enabled == 0u && g_cp_mode == A9OG_MODE_OFF);
+        CHECK(a9og_hook_selected_option(NULL, t->leaf_key) == t->source_id);
+    }
+
+    /* 3. Verify incompatibility auto-disarm & list hiding (APS-C, Active IS, DynActive, Proxy, 120p) */
+    const a9og_tuple_entry_t *t0 = &a9og_tuples[0]; /* HS 4K 59.94p 200M 4:2:2 OG */
+    g_env = (a9og_live_env_t){ t0->file_fmt, t0->raw_frame, t0->pal, 2u, 0u, 3u /* Standard IS OK */, 1u };
+    a9og_hook_select_by_id(NULL, t0->og_id);
+    CHECK(a9og_ap_get_state()->og_enabled == 1u);
+    CHECK(g_cp_drive == A9OG_DRIVE_4K_60P_OG && g_cp_ss == A9OG_SS_CODE_70_50_60P);
+
+    /* Flip Movie IS -> Active (2): any unrelated select_by_id auto-disarms OG! */
+    g_env.movie_is = 2u;
+    a9og_hook_select_by_id(NULL, 0x0500u);
+    CHECK(a9og_ap_get_state()->og_enabled == 0u && g_mpr_enabled == 0u && g_cp_mode == A9OG_MODE_OFF);
+    g_mock_list_cnt = 1u; g_mock_list_ids[0] = t0->source_id;
+    uint32_t out_ids[4] = {0};
+    CHECK(a9og_hook_list(NULL, t0->leaf_key, out_ids, 4) == 1u); /* OG hidden under Active IS */
+
+    /* Restore Standard IS, enable OG, then flip APS-C On -> auto-disarms */
+    g_env.movie_is = 3u;
+    a9og_hook_select_by_id(NULL, t0->og_id);
+    CHECK(a9og_ap_get_state()->og_enabled == 1u);
+    g_env.imager_size = 1u;
+    a9og_hook_select_by_id(NULL, 0x024Du);
+    CHECK(a9og_ap_get_state()->og_enabled == 0u);
+
+    /* External raw_only outside OG transaction disarms cleanly */
+    g_env.imager_size = 0u;
+    a9og_hook_select_by_id(NULL, t0->og_id);
+    CHECK(a9og_ap_get_state()->og_enabled == 1u);
+    a9og_hook_raw_only(NULL, t0->leaf_key, t0->stock_raw);
+    CHECK(a9og_ap_get_state()->og_enabled == 0u && g_raw_only_calls == 1u);
+
+    /* Proxy On hides OG */
+    g_env.proxy_rec = 0u;
+    CHECK(a9og_env_eligible(&g_env) == 0);
+
+    printf("ALL 33 TUPLES + 23 ALIASES + GUARDS PASSED\n");
+    return 0;
+}
+"""
+
+
+class FullCustomReleaseTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls._tmp = tempfile.TemporaryDirectory(prefix="a9m3-full-release-")
+        cls.out_dir = Path(cls._tmp.name) / "release"
+        cls.manifest = comb.build_all(
+            cls.out_dir,
+            experimental_open_gate=True,
+            with_lens_unlock=True,
+        )
+        cls.cp_bytes = (cls.out_dir / "cp" / "cpapp-b.bin").read_bytes()
+        cls.ap_bytes = (cls.out_dir / "lib" / "appFw.so").read_bytes()
+        cls.mpr_bytes = (cls.out_dir / "lib" / "libmpr.so").read_bytes()
+        cls.av_bytes = (cls.out_dir / "av" / "av-cam.bin").read_bytes()
+        cls.cp_elf = cls.out_dir / "replay-symbols" / "a9clut_cp.elf"
+        cls.cp_syms = comb.read_elf_syms(cls.cp_elf, mask_thumb=True)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._tmp.cleanup()
+
+    def test_01_layout_invariants_and_screen1b_untouched(self):
+        # 1. Screen 0x1B (Playback Target) MUST be 100% stock (slot_count == 6)
+        s1b_off = comb.va_to_file_off(0x049B8678)
+        stock_ap = comb.STOCK_APPFW.read_bytes()
+        self.assertEqual(
+            self.ap_bytes[s1b_off : s1b_off + 160],
+            stock_ap[s1b_off : s1b_off + 160],
+            "Screen 0x1B (Playback Target) must stay 100% stock!",
+        )
+
+        # 2. Verify CP split memory map: CLUT_RX_LO < 0x119000, LENS_RX = C30, OG_RW pinned
+        self.assertEqual(self.cp_syms["g_a9og_cp"], 0x00111E88)
+        self.assertEqual(self.cp_syms["g_a9og_ob"], 0x00111EC8)
+        with self.cp_elf.open("rb") as fp:
+            elf = ELFFile(fp)
+            text_sec = elf.get_section_by_name(".text")
+            self.assertLessEqual(text_sec["sh_addr"] + text_sec["sh_size"], 0x00119000)
+            og_sec = elf.get_section_by_name(".og_ctl_rx")
+            self.assertGreaterEqual(og_sec["sh_addr"], 0x00126F00)
+            self.assertLessEqual(og_sec["sh_addr"] + og_sec["sh_size"], 0x00128000)
+
+        # 3. Verify all 68 UXC banks contain 0x1E00AB88..0x1E00AB99 and valid headers
+        uxc_dir = self.out_dir / "share" / "app"
+        banks = sorted(uxc_dir.glob("string_*_*.uxc"))
+        self.assertEqual(len(banks), 68)
+        for bank in banks:
+            raw = bank.read_bytes()
+            cnt = struct.unpack_from("<I", raw, 12)[0] // 0x1001
+            self.assertEqual(cnt % 2, 0)
+            offs = struct.unpack_from(f"<{cnt}H", raw, 16)
+            base = 16 + 2 * cnt
+            for sid in range(0x1E00AB88, 0x1E00AB9A):
+                idx = sid - 0x1E00A000
+                w = offs[idx]
+                self.assertNotEqual(w, 0xFFFF, f"{bank.name} missing {sid:#x}")
+                pos = base + 4 * w
+                self.assertEqual(struct.unpack_from("<I", raw, pos)[0], sid)
+                nul = raw.index(0, pos + 4)
+                txt = raw[pos + 4 : nul].decode("utf-8")
+                self.assertTrue(txt.endswith("OG"), f"{bank.name} {sid:#x} bad label: {txt!r}")
+
+    def test_02_ap_menu_host_33_tuples_and_guards(self):
+        td = Path(self._tmp.name) / "ap_host"
+        td.mkdir(exist_ok=True)
+        drv = td / "driver.c"
+        exe = td / ("driver.exe" if os.name == "nt" else "driver")
+        drv.write_text(AP_OG_HOST_DRIVER_C, encoding="utf-8")
+        res = subprocess.run([
+            sys.executable, "-m", "ziglang", "cc",
+            "-std=c11", "-Wall", "-Wextra", "-Werror", "-DA9OG_HOST_TEST=1",
+            f"-I{ROOT / 'native' / 'a9clut' / 'common'}",
+            f"-I{ROOT / 'native' / 'a9clut' / 'ap'}",
+            str(ROOT / "native" / "a9clut" / "ap" / "ap_og_menu.c"),
+            str(drv), "-o", str(exe),
+        ], capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, f"Host AP compile failed:\n{res.stderr}")
+        run = subprocess.run([str(exe)], capture_output=True, text=True)
+        self.assertEqual(run.returncode, 0, f"Host AP test failed:\n{run.stderr}\n{run.stdout}")
+        self.assertIn("ALL 33 TUPLES + 23 ALIASES + GUARDS PASSED", run.stdout)
+
+    def test_03_libmpr_unicorn_3_hooks_all_33_tuples(self):
+        # Load the actual built libmpr.so into AArch64 Unicorn!
+        BASE = 0x10000000
+        SP = 0x20008000
+        mu = uc.Uc(uc.UC_ARCH_ARM64, uc.UC_MODE_ARM)
+        mu.mem_map(BASE, 0x500000)
+        mu.mem_write(BASE, self.mpr_bytes[:0x2E5200])
+        mu.mem_map(0x20000000, 0x20000)  # stack + mock structs
+        # Mock structs: x20 (in_enc) @ 0x20010000, x27 (dim) @ 0x20011000, x1 (in_wr) @ 0x20012000, x0 (out_wr) @ 0x20013000
+        IN_ENC, DIM, IN_WR, OUT_WR = 0x20010000, 0x20011000, 0x20012000, 0x20013000
+        CTRL = BASE + og_mpr_payload.MPR_CTRL_VA
+
+        def write_ctrl(seq, magic, vpc, q, fr, h=2560):
+            mu.mem_write(CTRL, struct.pack("<8I", seq, magic, vpc, q, fr, h, 3840, 1))
+
+        def run_enc_hook(site, vpc, q, fr, w=3840, h=2160):
+            mu.mem_write(IN_ENC + 1896, struct.pack("<3I", vpc, q, fr))
+            mu.mem_write(DIM + 4, struct.pack("<HH", w, h))
+            mu.reg_write(A64.UC_ARM64_REG_SP, SP)
+            mu.reg_write(A64.UC_ARM64_REG_X20, IN_ENC)
+            mu.reg_write(A64.UC_ARM64_REG_X27, DIM)
+            mu.reg_write(A64.UC_ARM64_REG_X9, 0x1111111122222222)
+            mu.reg_write(A64.UC_ARM64_REG_X10, 0x3333333344444444)
+            mu.reg_write(A64.UC_ARM64_REG_NZCV, 0x60000000)
+            mu.emu_start(BASE + site, BASE + site + 4)
+            self.assertEqual(mu.reg_read(A64.UC_ARM64_REG_X9), 0x1111111122222222)
+            self.assertEqual(mu.reg_read(A64.UC_ARM64_REG_X10), 0x3333333344444444)
+            self.assertEqual(mu.reg_read(A64.UC_ARM64_REG_NZCV) & 0xF0000000, 0x60000000)
+            self.assertEqual(mu.reg_read(A64.UC_ARM64_REG_SP), SP)
+            return mu.reg_read(A64.UC_ARM64_REG_W0)
+
+        def run_wr_hook(vpc, q, fr, w=3840, h=2160):
+            mu.mem_write(IN_WR + 12, struct.pack("<I", vpc))
+            mu.mem_write(IN_WR + 20, struct.pack("<2I", q, fr))
+            mu.mem_write(OUT_WR + 64, struct.pack("<H", 0))
+            mu.reg_write(A64.UC_ARM64_REG_SP, SP)
+            mu.reg_write(A64.UC_ARM64_REG_X0, OUT_WR)
+            mu.reg_write(A64.UC_ARM64_REG_X1, IN_WR)
+            mu.reg_write(A64.UC_ARM64_REG_W5, h)
+            mu.reg_write(A64.UC_ARM64_REG_W6, w)
+            mu.reg_write(A64.UC_ARM64_REG_NZCV, 0xA0000000)
+            mu.emu_start(BASE + 0x21FD80, BASE + 0x21FD84)
+            self.assertEqual(mu.reg_read(A64.UC_ARM64_REG_NZCV) & 0xF0000000, 0xA0000000)
+            return struct.unpack("<H", mu.mem_read(OUT_WR + 64, 2))[0]
+
+        # Inactive (seq=0) -> stock 2160
+        write_ctrl(0, A9OG_MAGIC, 7, 22, 7)
+        self.assertEqual(run_enc_hook(0x0D2390, 7, 22, 7), 2160)
+        self.assertEqual(run_enc_hook(0x0D2600, 7, 22, 7), 2160)
+        self.assertEqual(run_wr_hook(7, 22, 7), 2160)
+
+        # Updating (odd seq=3) -> stock 2160
+        write_ctrl(3, A9OG_MAGIC, 7, 22, 7)
+        self.assertEqual(run_enc_hook(0x0D2390, 7, 22, 7), 2160)
+        self.assertEqual(run_wr_hook(7, 22, 7), 2160)
+
+        # Active matching (even seq=2) across all 5 VPCs & 5 frame rates -> 2560!
+        for vpc in (0, 2, 5, 7, 9):
+            for fr in (0, 2, 3, 5, 7):
+                write_ctrl(2, A9OG_MAGIC, vpc, 22, fr)
+                self.assertEqual(run_enc_hook(0x0D2390, vpc, 22, fr), 2560)
+                self.assertEqual(run_enc_hook(0x0D2600, vpc, 22, fr), 2560)
+                self.assertEqual(run_wr_hook(vpc, 22, fr), 2560)
+                # Mismatched quality or HD proxy stays stock!
+                self.assertEqual(run_enc_hook(0x0D2390, vpc, 99, fr), 2160)
+                self.assertEqual(run_enc_hook(0x0D2390, vpc, 22, fr, 1920, 1080), 1080)
+                self.assertEqual(run_wr_hook(vpc, 22, fr, 1920, 1080), 1080)
+
+    def test_04_avcam_unicorn_copier_idempotency_and_dispatch(self):
+        # Load the actual built av-cam.bin at REAL EL1 memrsv VA 0xFFFFFFC001000000!
+        # (Use a lower 4 KiB-aligned VA 0x40000000 in Unicorn if upper canonical bit fails,
+        #  since ALL instructions in AV copier + 10 hooks are 100% PC-relative!)
+        BASE = 0x40000000
+        SP = 0x50008000
+        mu = uc.Uc(uc.UC_ARCH_ARM64, uc.UC_MODE_ARM)
+        mu.mem_map(BASE, 0x01000000)  # 16 MiB memrsv
+        mu.mem_map(0x50000000, 0x20000)
+        mu.mem_write(BASE, self.av_bytes)
+
+        # Verify av-cam.bin exact size, header limit lowered to 0xFFFFFFC001FEFFF8, and A9OG trailer
+        self.assertEqual(len(self.av_bytes), 13_358_856)
+        self.assertEqual(
+            struct.unpack_from("<Q", self.av_bytes, 0x1DC)[0],
+            og_av_payload.AV_HEADER_LIMIT_NEW,
+        )
+
+        # 1. Execute entry_pre call @ 0x00000084 -> copier @ 0x00000890 -> stops at 0x0002D71C!
+        mu.reg_write(A64.UC_ARM64_REG_SP, SP)
+        mu.emu_start(BASE + 0x00000084, BASE + 0x0002D71C)
+        expected_blob = self.av_bytes[0x00CB9708 : 0x00CBD708]
+        self.assertEqual(bytes(mu.mem_read(BASE + 0x00FF0000, 0x4000)), expected_blob)
+        self.assertEqual(bytes(mu.mem_read(BASE + 0x00FF3FF0, 4)), b"A9OG")
+
+        # 2. Simulate Escape RW clobbering 0x00CB9800..0x00CBD708 and re-run copier (suspend/resume!)
+        mu.mem_write(BASE + 0x00CB9800, b"\xAA" * 0x4000)
+        mu.reg_write(A64.UC_ARM64_REG_SP, SP)
+        mu.emu_start(BASE + 0x00000084, BASE + 0x0002D71C)
+        self.assertEqual(
+            bytes(mu.mem_read(BASE + 0x00FF0000, 0x4000)),
+            expected_blob,
+            "AV-CAM copier must be idempotent across resume after Escape RW overwrites 0xCB9800!",
+        )
+
+        # 3. Execute hooked A3 class lookup @ 0x001973A0 for BOTH stock 2160 & OG 2560!
+        OBJ = 0x50010000
+        RET_SENTINEL = 0x50018000
+        mu.mem_write(RET_SENTINEL, b"\x1f\x20\x03\xd5")  # nop
+        # OG 3840x2560 (tag=1) -> fast-returns class 23!
+        mu.mem_write(OBJ, bytes(0x100))
+        mu.mem_write(OBJ + 0xA0, struct.pack("<HH", 3840, 2560))
+        mu.mem_write(OBJ + 0xB9, b"\x01")
+        mu.reg_write(A64.UC_ARM64_REG_SP, SP)
+        mu.reg_write(A64.UC_ARM64_REG_X0, OBJ)
+        mu.reg_write(A64.UC_ARM64_REG_X30, RET_SENTINEL)
+        mu.emu_start(BASE + 0x001973A0, RET_SENTINEL)
+        self.assertEqual(mu.reg_read(A64.UC_ARM64_REG_W0), 23)
+
+        # Stock 3840x2160 (tag=1) -> runs full stock 0x1973A4 loop -> returns class 23!
+        mu.mem_write(OBJ + 0xA0, struct.pack("<HH", 3840, 2160))
+        mu.reg_write(A64.UC_ARM64_REG_SP, SP)
+        mu.reg_write(A64.UC_ARM64_REG_X0, OBJ)
+        mu.reg_write(A64.UC_ARM64_REG_X30, RET_SENTINEL)
+        mu.emu_start(BASE + 0x001973A0, RET_SENTINEL)
+        self.assertEqual(mu.reg_read(A64.UC_ARM64_REG_W0), 23)
+
+        # Stock 1920x1080 (tag=1) -> returns class 26!
+        mu.mem_write(OBJ + 0xA0, struct.pack("<HH", 1920, 1080))
+        mu.reg_write(A64.UC_ARM64_REG_SP, SP)
+        mu.reg_write(A64.UC_ARM64_REG_X0, OBJ)
+        mu.reg_write(A64.UC_ARM64_REG_X30, RET_SENTINEL)
+        mu.emu_start(BASE + 0x001973A0, RET_SENTINEL)
+        self.assertEqual(mu.reg_read(A64.UC_ARM64_REG_W0), 26)
+
+    def test_05_cp_unicorn_og_rpc_upper_ram_and_native_same_raw_reconfig(self):
+        # Load the ACTUAL built combined cpapp-b.bin into ARMv7-A Unicorn!
+        mu = uc.Uc(uc.UC_ARCH_ARM, uc.UC_MODE_ARM)
+        # Map CP image [0x00108000, 0x01500000) + Upper RAM [0x026F0000, 0x02700000) + scratch/stack
+        mu.mem_map(0x00108000, 0x01400000)
+        mu.mem_write(0x00108000, self.cp_bytes)
+        mu.mem_map(0x018F0000, 0x00020000)
+        mu.mem_map(0x026F0000, 0x00010000)  # Upper RAM 3x31 deltas!
+        mu.mem_map(0x03000000, 0x00020000)  # stack + RPC scratch
+
+        # Seed Upper RAM with exact stock preimages from og_cp_payload!
+        for _va, _sz, _sha, hx in og_cp_payload.SYNTHETIC_TABLE_SPECS:
+            if _sz == 248:  # 31 x 8 B Upper RAM delta table
+                raw = bytes.fromhex(hx)
+                for i in range(31):
+                    addr, stock_b, _og_b, _pad = struct.unpack_from("<IBBH", raw, i * 8)
+                    mu.mem_write(addr, bytes([stock_b]))
+
+        # Stub CP OSAL msg helpers (so og_try_reply doesn't jump to real OSAL):
+        # Check exact addresses of a9clut_cp_msg_alloc/set_source/send/release/size -> stub with bx lr (r0=-1 so no alloc)
+        # Even cleaner: call a9og_cp_boot_init + a9og_cp_rpc_handle directly, and intercept 0x0038E2AC OSAL calls?
+        # Look up exact OSAL stub addresses from cp_gates.S / cp_syms!
+        RET_ARM = 0x03018000
+        mu.mem_write(RET_ARM, struct.pack("<I", 0xE1A00000))  # ARM nop
+        SP = 0x0300F000
+
+        # Stub a9clut_cp_msg_alloc to return -1 (skip reply alloc cleanly) so we test state directly
+        for nm in ("a9clut_cp_msg_alloc",):
+            if nm in self.cp_syms:
+                # Thumb: movs r0, #1; bx lr
+                mu.mem_write(self.cp_syms[nm], bytes.fromhex("01207047"))
+
+        def call_thumb(va, r0=0, r1=0, r2=0, r3=0, r4=0):
+            mu.reg_write(A.UC_ARM_REG_SP, SP)
+            mu.reg_write(A.UC_ARM_REG_LR, RET_ARM)
+            mu.reg_write(A.UC_ARM_REG_R0, r0)
+            mu.reg_write(A.UC_ARM_REG_R1, r1)
+            mu.reg_write(A.UC_ARM_REG_R2, r2)
+            mu.reg_write(A.UC_ARM_REG_R3, r3)
+            mu.reg_write(A.UC_ARM_REG_R4, r4)
+            mu.emu_start(va | 1, RET_ARM)
+            return mu.reg_read(A.UC_ARM_REG_R0)
+
+        # 1. Boot init
+        call_thumb(self.cp_syms["a9og_cp_boot_init"])
+        st = mu.mem_read(0x00111E88, 64)
+        self.assertEqual(struct.unpack_from("<I", st, 0)[0], 1)  # initialized
+        self.assertEqual(st[40], 0)  # og_active == 0
+
+        # 2. Simulate active Movie Standby (MOVIE_OBJ_6F + 8 == 1) and send SET_CONFIG(NTSC 60p OG: 0x7e2 / 0x70)
+        mu.mem_write(0x013A6694 + 8, b"\x01")
+        REQ_BUF = 0x03010000
+        req = struct.pack(
+            "<BBHIIHHIIHHBBBB",
+            5, 0x74, A9OG_API_ID, A9OG_MAGIC,
+            1, 0, 0x07E2, 0, 0x101, 3840, 2560, 1, 0x70, 2, 0,
+        )
+        self.assertEqual(len(req), 32)
+        mu.mem_write(REQ_BUF, req)
+        consumed = call_thumb(self.cp_syms["a9og_cp_rpc_handle"], REQ_BUF, 32, SRC_AP)
+        self.assertEqual(consumed, 1)
+
+        st = mu.mem_read(0x00111E88, 64)
+        self.assertEqual(st[40], 1, "og_active should be 1")
+        self.assertEqual(st[41], 1, "reconfig_pending should be 1 while Movie Standby active")
+        self.assertEqual(struct.unpack_from("<H", st, 42)[0], 0x07E2)
+        self.assertEqual(struct.unpack_from("<H", st, 56)[0], 0x07E2)  # upper_ram_drive applied!
+        # Verify OB tracker initialized to 0x1E00!
+        ob_state = mu.mem_read(0x00111EC8, 96)
+        self.assertEqual(struct.unpack_from("<I", ob_state, 28)[0], 0x1E00)
+
+        # 2b. Verify 12 B NTSC 59.94p route @ 0x00512A74 -> 0x0011A200 (0x820 -> 0x7E2)
+        # Stub 0x00BC3716 to return 0x820 (stock 59.94p drive code): movw r0, #0x820; bx lr
+        saved_bc3716 = bytes(mu.mem_read(0x00BC3716, 8))
+        mu.mem_write(0x00BC3716, bytes.fromhex("40f620007047"))  # movw r0,#0x820; bx lr
+        #Wait: 0x00512A74 expects r0 = movie_cfg_obj (r5), r4 = 0, [r5+0x548]==3, [r5+0x538]==0, [r5+0x53c]==0
+        MCFG = 0x03016000
+        mu.mem_write(MCFG, bytes(0x600))
+        mu.mem_write(MCFG + 0x548, struct.pack("<I", 3))
+        mu.reg_write(A.UC_ARM_REG_SP, SP)
+        mu.reg_write(A.UC_ARM_REG_R0, MCFG)
+        mu.reg_write(A.UC_ARM_REG_R4, 0)
+        mu.reg_write(A.UC_ARM_REG_R6, 0)
+        mu.emu_start(0x00512A74 | 1, 0x00512AF2)
+        self.assertEqual(mu.reg_read(A.UC_ARM_REG_R0), 0x07E2, "0x512A74 must route 0x820->0x7E2 for NTSC 60p OG!")
+
+        # 3. Verify 0x0052DC76 (a9og_gate_drive_cmp) returns 0 ("drive changed!") while reconfig_pending==1!
+        self.assertEqual(call_thumb(self.cp_syms["a9og_gate_drive_cmp"], 0x03011000, 0x03011000), 0)
+
+        # 4. Verify 0x00385360 (a9og_gate_fmt_complete) holds completion (returns 0!) while reconfig_pending==1!
+        self.assertEqual(call_thumb(0x00385360, 0x03012000, 0x03012100), 0)
+
+        # 5. Execute real hooked 0x003237FE..0x00323816 for MOVIE_OBJ_70 (0x013A6700, mode=0x70, drive=0x7E2)!
+        mu.mem_write(0x013A6700 + 4, struct.pack("<I", 0x70))
+        mu.mem_write(0x013A6700 + 8, b"\x01")
+        mu.mem_write(0x013A6700 + 16, struct.pack("<I", 0x07E2))
+        mu.reg_write(A.UC_ARM_REG_SP, SP)
+        mu.reg_write(A.UC_ARM_REG_R4, 0x013A6700)
+        mu.emu_start(0x003237FE | 1, 0x00323816)
+        # Verify MOVIE_OBJ_70 +0x34..+0x40 received 0x0011C5F0's 4-word 70 OG Start-Set bundle!
+        got_descs = struct.unpack("<4I", mu.mem_read(0x013A6700 + 0x34, 16))
+        self.assertEqual(got_descs, (0x00FCCDB4, 0x00FCCDC0, 0x0011C600, 0x0011C610))
+        st = mu.mem_read(0x00111E88, 64)
+        self.assertEqual(st[41], 0, "reconfig_pending must clear after 0x323800 acquires!")
+        self.assertEqual(struct.unpack_from("<I", st, 52)[0], struct.unpack_from("<I", st, 4)[0])
+
+        # 6. Now 0x00385360 falls through to stock and returns 0xC (done!) when ctx matches!
+        CTX, R2OBJ, REP = 0x03012000, 0x03013000, 0x03014000
+        R0OBJ = 0x03015000
+        mu.mem_write(CTX + 4, struct.pack("<I", R0OBJ))
+        mu.mem_write(CTX + 12, struct.pack("<I", R2OBJ))
+        mu.mem_write(R2OBJ + 0xDC4, b"\x01")
+        mu.mem_write(R2OBJ + 0x53C, struct.pack("<I", 5))
+        mu.mem_write(R0OBJ + 0x14, struct.pack("<I", 5))
+        mu.mem_write(R2OBJ + 0x538, b"\x02")
+        mu.mem_write(R0OBJ + 0x11, b"\x02")
+        mu.mem_write(R2OBJ + 0x554, struct.pack("<I", 9))
+        mu.mem_write(R2OBJ + 0xC8, struct.pack("<I", 9))
+        # Ensure debug print flag at 0x01B03048+0x32 is 0
+        mu.mem_map(0x01B03000, 0x1000)
+        self.assertEqual(call_thumb(0x00385360, CTX, REP), 0x0C)
+        self.assertEqual(struct.unpack("<I", mu.mem_read(REP + 8, 4))[0], 0xF000)
+
+        # 6b. Switch to 0x8C0 (23.98p OG on MOVIE_OBJ_6F 0x013A6694) -> undoes 0x7E2 & applies 0x8C0 Upper RAM!
+        mu.mem_write(0x013A6694 + 8, b"\x00")  # only MOVIE_OBJ_70 (0x013A6700+8) active!
+        req_24 = struct.pack(
+            "<BBHIIHHIIHHBBBB",
+            5, 0x74, A9OG_API_ID, A9OG_MAGIC,
+            2, 0, 0x08C0, 0, 0x102, 3840, 2560, 1, 0x6F, 2, 0,
+        )
+        mu.mem_write(REQ_BUF, req_24)
+        self.assertEqual(call_thumb(self.cp_syms["a9og_cp_rpc_handle"], REQ_BUF, 32, SRC_AP), 1)
+        st = mu.mem_read(0x00111E88, 64)
+        self.assertEqual(st[41], 1, "MOVIE_OBJ_70 active must also trigger reconfig_pending!")
+        self.assertEqual(struct.unpack_from("<H", st, 56)[0], 0x08C0)
+        # 0x512A74 MUST NOT redirect 0x820->0x7E2 when drive is 0x8C0!
+        mu.reg_write(A.UC_ARM_REG_SP, SP)
+        mu.reg_write(A.UC_ARM_REG_R0, MCFG)
+        mu.reg_write(A.UC_ARM_REG_R4, 0)
+        mu.emu_start(0x00512A74 | 1, 0x00512AF2)
+        self.assertEqual(mu.reg_read(A.UC_ARM_REG_R0), 0x0820)
+        # MOVIE_OBJ_6F Start-Set -> 0x0011BFF0 bundle!
+        mu.mem_write(0x013A6694 + 4, struct.pack("<I", 0x6F))
+        mu.mem_write(0x013A6694 + 16, struct.pack("<I", 0x08C0))
+        mu.reg_write(A.UC_ARM_REG_SP, SP)
+        mu.reg_write(A.UC_ARM_REG_R4, 0x013A6694)
+        mu.emu_start(0x003237FE | 1, 0x00323816)
+        self.assertEqual(
+            struct.unpack("<4I", mu.mem_read(0x013A6694 + 0x34, 16)),
+            (0x00FCC764, 0x00FCC770, 0x0011C000, 0x0011C010),
+        )
+
+        # 6c. Verify 120-tick watchdog on 0x00385360 recovers cleanly if 0x323800 never runs!
+        req_off = struct.pack(
+            "<BBHIIHHIIHHBBBB",
+            5, 0x74, A9OG_API_ID, A9OG_MAGIC,
+            3, 0, 0, 0, 0, 3840, 2160, 0, 0x6F, 2, 0,
+        )
+        mu.mem_write(REQ_BUF, req_off)
+        self.assertEqual(call_thumb(self.cp_syms["a9og_cp_rpc_handle"], REQ_BUF, 32, SRC_AP), 1)
+        st = mu.mem_read(0x00111E88, 64)
+        self.assertEqual(st[40], 0)
+        self.assertEqual(st[41], 1)
+        for _ in range(120):
+            self.assertEqual(call_thumb(0x00385360, CTX, REP), 0)
+        self.assertEqual(call_thumb(0x00385360, CTX, REP), 0x0C, "Watchdog must release after 120 ticks!")
+        self.assertEqual(mu.mem_read(0x00111E88, 64)[41], 0)
+
+        # 6d. Stock (og_active==0): 0x512A74 returns 0x820, 0x323800 returns stock 0xFCC0C0, 0x97B444 falls through to 0x97B448!
+        mu.reg_write(A.UC_ARM_REG_SP, SP)
+        mu.reg_write(A.UC_ARM_REG_R0, MCFG)
+        mu.reg_write(A.UC_ARM_REG_R4, 0)
+        mu.emu_start(0x00512A74 | 1, 0x00512AF2)
+        self.assertEqual(mu.reg_read(A.UC_ARM_REG_R0), 0x0820)
+        mu.mem_write(0x00BC3716, saved_bc3716)
+
+        mu.reg_write(A.UC_ARM_REG_SP, SP)
+        mu.reg_write(A.UC_ARM_REG_R4, 0x013A6694)
+        mu.emu_start(0x003237FE | 1, 0x00323816)
+        self.assertEqual(
+            struct.unpack("<4I", mu.mem_read(0x013A6694 + 0x34, 16)),
+            (0x00FCC764, 0x00FCC770, 0x00FCC77C, 0x00FCC788),
+        )
+
+        # Scalar OB hook @ 0x0097B444 falls through cleanly to 0x0097B448 with r0/r1 intact when og_active==0!
+        mu.reg_write(A.UC_ARM_REG_SP, SP)
+        mu.reg_write(A.UC_ARM_REG_R0, 0x11223344)
+        mu.reg_write(A.UC_ARM_REG_R1, 0x55667788)
+        mu.reg_write(A.UC_ARM_REG_LR, 0x0097B75B)  # real target caller LR
+        mu.emu_start(0x0097B444 | 1, 0x0097B448)
+        self.assertEqual(mu.reg_read(A.UC_ARM_REG_R0), 0x11223344)
+        self.assertEqual(mu.reg_read(A.UC_ARM_REG_R1), 0x55667788)
+
+        # 7. Verify ALL 3x31 Upper RAM bytes are restored 100% back to stock!
+        self.assertEqual(struct.unpack_from("<H", mu.mem_read(0x00111E88, 64), 56)[0], 0)
+        for va, sz, _sha, hx in og_cp_payload.SYNTHETIC_TABLE_SPECS:
+            if sz == 248:
+                raw = bytes.fromhex(hx)
+                for i in range(31):
+                    addr, stock_b, _og_b, _pad = struct.unpack_from("<IBBH", raw, i * 8)
+                    self.assertEqual(mu.mem_read(addr, 1)[0], stock_b)
+
+    def test_06_c30_lens_unlock_zero_regression_on_final_combined_cp(self):
+        # Run REAL C30 Lens Unlock Unicorn tests directly on our FINAL combined cpapp-b.bin!
+        # 1. Third-party Samyang 0xC932 at Hi 30 fps (real silicon Tick [11] state): clamps 25->12 ms, +0.00 ms VD push!
+        sb = 2871207329
+        fp = 33366
+        h1c = 2871267262
+        now = sb + 6000
+        vm, st = c30_tests._setup_c30_vm(
+            self.cp_bytes, lens_id=0xC932, bl_3e=0, grid_q8=4286, phase_q8=2048,
+            h1c_slot=h1c, vd_sb=sb, vd_fp=fp, now_ticks=now, h30=25, h34=25, h4d=1,
+        )
+        r = c30_tests._run_b1987a(vm)
+        self.assertEqual(r["h30"], 12)
+        self.assertEqual(r["h34"], 12)
+        self.assertEqual(r["active_slot"], h1c, "C30 must eliminate +1 VD push (+0.00 ms) on third-party 30 fps!")
+        self.assertEqual(r["h24"], h1c - 16000)
+        self.assertEqual(st["orig_b2f8b4_calls"], 0)
+
+        # 2. C30_SEND at 0x00AF714E dispatches cmd 0x34 with tight 1.0 ms reservation (11 ms budget)
+        st["now"] = now + 2000
+        rc_s = c30_tests._run_af70e4(vm, h3c=r["h3c"], h4f=r["h4f"])
+        self.assertEqual(rc_s, 1)
+        self.assertEqual(st["dispatched_34"], [11])
+        self.assertEqual(st["alarm11"], [(24000, 12)])
+        self.assertEqual(st["orig_af4e92_calls"], 0)
+
+        # 3. Genuine Sony GM 0x807D at 30 fps: falls straight through to native 0x00B2F8B4 untouched!
+        vm_gm, st_gm = c30_tests._setup_c30_vm(
+            self.cp_bytes, lens_id=r2_replay.GM, sync_ms=33, h30=25, h34=25, gm_caps=True,
+        )
+        c30_tests._run_b1987a(vm_gm)
+        self.assertEqual(st_gm["orig_b2f8b4_calls"], 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
