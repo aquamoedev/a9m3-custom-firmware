@@ -18,6 +18,44 @@ extern uintptr_t a9clut_get_aslr_base(void);
 extern void     *clut_dlsym(void *handle, const char *symbol);
 extern void     *clut_dlopen(const char *filename, int flags);
 extern int       clut_dlclose(void *handle);
+extern int       clut_usleep(uint32_t usec);
+
+#define OG_SYS_mkdirat  34L
+#define OG_SYS_openat   56L
+#define OG_SYS_close    57L
+#define OG_SYS_read     63L
+#define OG_SYS_write    64L
+#define OG_SYS_fsync    82L
+#define OG_AT_FDCWD    (-100L)
+#define OG_O_RDONLY     0L
+#define OG_O_WRONLY     1L
+#define OG_O_CREAT      0100L
+#define OG_O_TRUNC      01000L
+#define OG_O_DIRECTORY  040000L
+
+static inline long og_sc1(long n, long a0) {
+    register long x8 __asm__("x8") = n;
+    register long x0 __asm__("x0") = a0;
+    __asm__ volatile("svc #0" : "+r"(x0) : "r"(x8) : "memory");
+    return x0;
+}
+static inline long og_sc3(long n, long a0, long a1, long a2) {
+    register long x8 __asm__("x8") = n;
+    register long x0 __asm__("x0") = a0;
+    register long x1 __asm__("x1") = a1;
+    register long x2 __asm__("x2") = a2;
+    __asm__ volatile("svc #0" : "+r"(x0) : "r"(x8), "r"(x1), "r"(x2) : "memory");
+    return x0;
+}
+static inline long og_sc4(long n, long a0, long a1, long a2, long a3) {
+    register long x8 __asm__("x8") = n;
+    register long x0 __asm__("x0") = a0;
+    register long x1 __asm__("x1") = a1;
+    register long x2 __asm__("x2") = a2;
+    register long x3 __asm__("x3") = a3;
+    __asm__ volatile("svc #0" : "+r"(x0) : "r"(x8), "r"(x1), "r"(x2), "r"(x3) : "memory");
+    return x0;
+}
 #endif
 
 A9OG_RW_SEC
@@ -137,15 +175,107 @@ int a9og_ap_mpr_write_ctrl(const a9og_tuple_entry_t *t, uint32_t enable, uint32_
 #endif
 }
 
+static uint32_t og_persist_checksum(const a9og_persist_t *rec) {
+    const uint8_t *p = (const uint8_t *)rec;
+    uint32_t h = 2166136261u;
+    for (size_t i = 0u; i < offsetof(a9og_persist_t, checksum); ++i) {
+        h ^= (uint32_t)p[i];
+        h *= 16777619u;
+    }
+    return h;
+}
+
+__attribute__((weak))
+int a9og_ap_persist_save(const a9og_persist_t *rec) {
+#ifdef A9OG_HOST_TEST
+    (void)rec;
+    return 1;
+#else
+    if (!rec) return 0;
+    long mrc = og_sc3(OG_SYS_mkdirat, OG_AT_FDCWD, (long)A9OG_PERSIST_DIR, 0755L);
+    if (mrc < 0 && mrc != -17L) return 0;
+    long fd = og_sc4(OG_SYS_openat, OG_AT_FDCWD, (long)A9OG_PERSIST_PATH,
+                     OG_O_WRONLY | OG_O_CREAT | OG_O_TRUNC, 0644L);
+    if (fd < 0) return 0;
+    long wr = og_sc3(OG_SYS_write, fd, (long)rec, (long)sizeof(*rec));
+    long sy = og_sc1(OG_SYS_fsync, fd);
+    (void)og_sc1(OG_SYS_close, fd);
+    long dfd = og_sc4(OG_SYS_openat, OG_AT_FDCWD, (long)A9OG_PERSIST_DIR,
+                      OG_O_RDONLY | OG_O_DIRECTORY, 0L);
+    if (dfd >= 0) {
+        (void)og_sc1(OG_SYS_fsync, dfd);
+        (void)og_sc1(OG_SYS_close, dfd);
+    }
+    return (wr == (long)sizeof(*rec) && sy == 0L) ? 1 : 0;
+#endif
+}
+
+__attribute__((weak))
+int a9og_ap_persist_load(a9og_persist_t *out) {
+#ifdef A9OG_HOST_TEST
+    (void)out;
+    return 0;
+#else
+    if (!out) return 0;
+    long fd = og_sc4(OG_SYS_openat, OG_AT_FDCWD, (long)A9OG_PERSIST_PATH, OG_O_RDONLY, 0L);
+    if (fd < 0) return 0;
+    long rd = og_sc3(OG_SYS_read, fd, (long)out, (long)sizeof(*out));
+    (void)og_sc1(OG_SYS_close, fd);
+    return (rd == (long)sizeof(*out)) ? 1 : 0;
+#endif
+}
+
+static void og_persist_write_state(const a9og_tuple_entry_t *t, uint32_t tidx, uint32_t enable) {
+    a9og_persist_t rec;
+    og_zero(&rec, sizeof(rec));
+    rec.magic      = A9OG_PERSIST_MAGIC;
+    rec.version    = A9OG_PERSIST_VERSION;
+    rec.og_enabled = enable ? 1u : 0u;
+    if (enable && t) {
+        rec.leaf_key   = t->leaf_key;
+        rec.og_id      = t->og_id;
+        rec.stock_id   = t->source_id;
+        rec.cp_drive   = t->cp_drive;
+        rec.file_fmt   = t->file_fmt;
+        rec.raw_frame  = t->raw_frame;
+        rec.pal        = t->pal;
+        rec.ss_profile = t->ss_profile;
+        rec.tuple_idx  = tidx;
+    }
+    rec.checksum = og_persist_checksum(&rec);
+    (void)a9og_ap_persist_save(&rec);
+}
+
 __attribute__((weak))
 void a9og_ap_sample_env(a9og_live_env_t *out) {
     if (!out) return;
     og_zero(out, sizeof(*out));
 #ifndef A9OG_HOST_TEST
     typedef uint32_t (*r32_fn)(void);
+    typedef const volatile uint32_t *(*p32_fn)(void);
     uintptr_t base = a9clut_get_aslr_base();
-    out->file_fmt     = ((r32_fn)(base + 0x0277691Cu))();
-    out->frame_rate   = ((r32_fn)(base + 0x028179C4u))();
+
+    /* File Format via Sony's exact model pointer + 0xC sentinel fallback (same as 0x01C9B540) */
+    uint32_t fmt = *((p32_fn)(base + 0x0284FEF4u))();
+    if (fmt == 0xCu) fmt = *((p32_fn)(base + 0x0284FF08u))();
+    out->file_fmt = fmt;
+
+    /* Per-format Frame Rate via Sony's exact model pointers + sentinel 8 fallback
+     * (HS 4K: 0x0284FF6C/80, S 4K: 0x0284FF94/A8, S-I 4K: 0x0284FFE4/F8). */
+    uint32_t fr = 0xFFu;
+    if (fmt == 6u) {
+        fr = *((p32_fn)(base + 0x0284FF6Cu))();
+        if (fr == 8u) fr = *((p32_fn)(base + 0x0284FF80u))();
+    } else if (fmt == 7u) {
+        fr = *((p32_fn)(base + 0x0284FF94u))();
+        if (fr == 8u) fr = *((p32_fn)(base + 0x0284FFA8u))();
+    } else if (fmt == 9u) {
+        fr = *((p32_fn)(base + 0x0284FFE4u))();
+        if (fr == 8u) fr = *((p32_fn)(base + 0x0284FFF8u))();
+    }
+    if (fr == 8u) fr = 0u; /* Sony leaf 0x38 treats sentinel 8 as 59.94p */
+    out->frame_rate = fr;
+
     out->ntsc_pal     = ((r32_fn)(base + 0x0278D1B0u))();
     out->apsc_setting = ((r32_fn)(base + 0x02778524u))();
     out->imager_size  = ((r32_fn)(base + 0x0276B8E4u))();
@@ -160,19 +290,21 @@ void a9og_ap_init(void) {
     uint8_t keep_bound = g_a9og_ap.mpr_bound;
     uint32_t keep_mseq = g_a9og_ap.mpr_seq;
     og_zero(&g_a9og_ap, sizeof(g_a9og_ap));
-    g_a9og_ap.initialized    = 1u;
-    g_a9og_ap.seq            = keep_seq;
-    g_a9og_ap.cp_boot_epoch  = 1u;
+    g_a9og_ap.initialized     = 1u;
+    g_a9og_ap.seq             = keep_seq;
+    g_a9og_ap.cp_boot_epoch   = 1u;
     g_a9og_ap.cp_slot70_ready = 1u;
-    g_a9og_ap.mpr_base       = keep_mpr;
-    g_a9og_ap.mpr_bound      = keep_bound;
-    g_a9og_ap.mpr_seq        = keep_mseq;
+    g_a9og_ap.mpr_base        = keep_mpr;
+    g_a9og_ap.mpr_bound       = keep_bound;
+    g_a9og_ap.mpr_seq         = keep_mseq;
+    g_a9og_ap.restore_pending = 1u; /* deferred restore on worker / first UI query */
     if (keep_bound && keep_mpr != 0u) {
         (void)a9og_ap_mpr_write_ctrl(NULL, 0u, 0u);
     }
 }
 
-/* Called on power-off / standby quiesce: reset RAM + libmpr without blocking IPC. */
+/* Called on power-off / standby quiesce: reset volatile RAM + libmpr without
+ * touching /setting/clut/og_state.bin so the OG selection survives power cycles. */
 void a9og_ap_quiesce(void) {
     if (g_a9og_ap.mpr_bound && g_a9og_ap.mpr_base != 0u) {
         (void)a9og_ap_mpr_write_ctrl(NULL, 0u, 0u);
@@ -183,6 +315,7 @@ void a9og_ap_quiesce(void) {
     g_a9og_ap.active_og_id    = 0u;
     g_a9og_ap.active_drive    = 0u;
     g_a9og_ap.in_og_tx        = 0u;
+    g_a9og_ap.restore_pending = 1u;
 }
 
 int a9og_is_target_leaf(uint32_t key) {
@@ -276,7 +409,7 @@ static int og_send_cp_config(uint8_t mode, uint16_t drive, uint8_t ss_prof, uint
     return 1;
 }
 
-static void og_disarm_all(void) {
+static void og_disarm_all(int save_persist) {
     (void)a9og_ap_mpr_write_ctrl(NULL, 0u, 0u);
     (void)og_send_cp_config(A9OG_MODE_OFF, 0u, A9OG_SS_CODE_6F_24P, 0u);
     g_a9og_ap.og_enabled      = 0u;
@@ -284,6 +417,10 @@ static void og_disarm_all(void) {
     g_a9og_ap.active_stock_id = 0u;
     g_a9og_ap.active_og_id    = 0u;
     g_a9og_ap.active_drive    = 0u;
+    g_a9og_ap.restore_pending = 0u;
+    if (save_persist) {
+        og_persist_write_state(NULL, 0u, 0u);
+    }
 }
 
 void a9og_ap_revalidate_or_disarm(void) {
@@ -292,13 +429,102 @@ void a9og_ap_revalidate_or_disarm(void) {
     a9og_ap_sample_env(&env);
     int tidx = a9og_find_tuple(&env, g_a9og_ap.active_og_id);
     if (tidx < 0 || (uint32_t)tidx != g_a9og_ap.active_tuple_idx) {
-        og_disarm_all();
+        og_disarm_all(1);
+    }
+}
+
+/* Restores durable /setting/clut/og_state.bin after cold boot or power-on resume.
+ * When trigger_reconfig != 0 (worker thread), also invokes Sony's RecordSetting_cb88
+ * inside in_og_tx so direct-to-Movie boot/resume snaps cleanly into 3:2 Open Gate. */
+__attribute__((retain))
+void a9og_ap_restore_saved(int trigger_reconfig) {
+    if (!__atomic_load_n(&g_a9og_ap.restore_pending, __ATOMIC_ACQUIRE)) return;
+    if (__atomic_load_n(&g_a9og_ap.og_enabled, __ATOMIC_ACQUIRE)) {
+        __atomic_store_n(&g_a9og_ap.restore_pending, 0u, __ATOMIC_RELEASE);
+        return;
+    }
+    uint8_t exp = 0u;
+    if (!__atomic_compare_exchange_n(&g_a9og_ap.restoring, &exp, 1u, 0,
+                                     __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
+        return;
+    }
+
+    a9og_persist_t rec;
+    og_zero(&rec, sizeof(rec));
+    if (!a9og_ap_persist_load(&rec) ||
+        rec.magic != A9OG_PERSIST_MAGIC ||
+        rec.version != A9OG_PERSIST_VERSION ||
+        rec.checksum != og_persist_checksum(&rec) ||
+        rec.og_enabled == 0u ||
+        rec.tuple_idx >= A9OG_TUPLE_COUNT) {
+        __atomic_store_n(&g_a9og_ap.restore_pending, 0u, __ATOMIC_RELEASE);
+        __atomic_store_n(&g_a9og_ap.restoring, 0u, __ATOMIC_RELEASE);
+        return;
+    }
+
+    a9og_live_env_t env;
+    a9og_ap_sample_env(&env);
+    int tidx = a9og_find_tuple(&env, rec.og_id);
+    if (tidx < 0 ||
+        a9og_tuples[tidx].leaf_key != rec.leaf_key ||
+        a9og_tuples[tidx].source_id != rec.stock_id) {
+        og_persist_write_state(NULL, 0u, 0u);
+        __atomic_store_n(&g_a9og_ap.restore_pending, 0u, __ATOMIC_RELEASE);
+        __atomic_store_n(&g_a9og_ap.restoring, 0u, __ATOMIC_RELEASE);
+        return;
+    }
+
+    const a9og_tuple_entry_t *t = &a9og_tuples[tidx];
+    uint32_t ses = og_next_session();
+    if (!a9og_ap_mpr_write_ctrl(t, 1u, ses)) {
+        g_a9og_ap.last_err = 2u;
+        __atomic_store_n(&g_a9og_ap.restoring, 0u, __ATOMIC_RELEASE);
+        return; /* keep restore_pending = 1 for next retry */
+    }
+
+    int cp_ok = 0;
+    unsigned max_tries = trigger_reconfig ? 4u : 1u;
+    for (unsigned attempt = 0u; attempt < max_tries; ++attempt) {
+        if (og_send_cp_config(A9OG_MODE_4K32, t->cp_drive, t->ss_profile, ses)) {
+            cp_ok = 1;
+            break;
+        }
+#ifndef A9OG_HOST_TEST
+        if (attempt + 1u < max_tries) {
+            (void)clut_usleep(150000u);
+        }
+#endif
+    }
+    if (!cp_ok) {
+        (void)a9og_ap_mpr_write_ctrl(NULL, 0u, 0u);
+        g_a9og_ap.last_err = 3u;
+        __atomic_store_n(&g_a9og_ap.restoring, 0u, __ATOMIC_RELEASE);
+        return; /* keep restore_pending = 1 so menu/next wake retries cleanly */
+    }
+
+    g_a9og_ap.og_enabled       = 1u;
+    g_a9og_ap.active_leaf      = t->leaf_key;
+    g_a9og_ap.active_stock_id  = t->source_id;
+    g_a9og_ap.active_og_id     = t->og_id;
+    g_a9og_ap.active_drive     = t->cp_drive;
+    g_a9og_ap.active_tuple_idx = (uint8_t)tidx;
+    g_a9og_ap.last_err         = 0u;
+    __atomic_store_n(&g_a9og_ap.restore_pending, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_a9og_ap.restoring, 0u, __ATOMIC_RELEASE);
+
+    if (trigger_reconfig) {
+        g_a9og_ap.in_og_tx = 1u;
+        a9og_orig_cb88(t->source_id);
+        g_a9og_ap.in_og_tx = 0u;
     }
 }
 
 /* ---------- Hook 1: list(util, key, ids, capacity) @ 0x01C9274C ---------- */
 __attribute__((retain))
 uint32_t a9og_hook_list(void *util, uint32_t key, uint32_t *ids, int32_t capacity) {
+    if (a9og_is_target_leaf(key) && g_a9og_ap.restore_pending) {
+        a9og_ap_restore_saved(0);
+    }
     uint32_t n = a9og_orig_list(util, key, ids, capacity);
     if (!ids || capacity <= 0 || n == 0u || !a9og_is_target_leaf(key)) return n;
 
@@ -335,7 +561,7 @@ static void og_arm_alias(const a9og_alias_entry_t *og_al) {
     int tidx = a9og_find_tuple(&env, og_al->og_id);
     if (tidx < 0) {
         g_a9og_ap.last_err = 1u;
-        og_disarm_all();
+        og_disarm_all(1);
         return;
     }
     /* Idempotent when a screen invokes both select_by_id and commit_by_id for the same OG click */
@@ -348,12 +574,12 @@ static void og_arm_alias(const a9og_alias_entry_t *og_al) {
     uint32_t ses = og_next_session();
     if (!a9og_ap_mpr_write_ctrl(t, 1u, ses)) {
         g_a9og_ap.last_err = 2u;
-        og_disarm_all();
+        og_disarm_all(0);
         return;
     }
     if (!og_send_cp_config(A9OG_MODE_4K32, t->cp_drive, t->ss_profile, ses)) {
         g_a9og_ap.last_err = 3u;
-        og_disarm_all();
+        og_disarm_all(0);
         return;
     }
     g_a9og_ap.og_enabled       = 1u;
@@ -363,6 +589,8 @@ static void og_arm_alias(const a9og_alias_entry_t *og_al) {
     g_a9og_ap.active_drive     = t->cp_drive;
     g_a9og_ap.active_tuple_idx = (uint8_t)tidx;
     g_a9og_ap.last_err         = 0u;
+    g_a9og_ap.restore_pending  = 0u;
+    og_persist_write_state(t, (uint32_t)tidx, 1u);
 }
 
 /* ---------- Hook 2a: select_by_id(util, option_id) @ 0x01C9C47C (vt+0x38) ---------- */
@@ -382,8 +610,8 @@ void a9og_hook_select_by_id(void *util, uint32_t option_id) {
         return;
     }
     if (og_find_alias_by_stock_opt(option_id) != NULL) {
-        if (g_a9og_ap.og_enabled) {
-            og_disarm_all();
+        if (g_a9og_ap.og_enabled || g_a9og_ap.restore_pending) {
+            og_disarm_all(1);
         }
         g_a9og_ap.in_og_tx = 1u;
         a9og_orig_select_by_id(util, option_id);
@@ -415,8 +643,8 @@ void a9og_hook_commit_by_id(void *util, uint32_t option_id) {
         return;
     }
     if (og_find_alias_by_stock_opt(option_id) != NULL) {
-        if (g_a9og_ap.og_enabled) {
-            og_disarm_all();
+        if (g_a9og_ap.og_enabled || g_a9og_ap.restore_pending) {
+            og_disarm_all(1);
         }
         g_a9og_ap.in_og_tx = 1u;
         a9og_orig_commit_by_id(util, option_id);
@@ -439,6 +667,9 @@ uint32_t a9og_hook_opt2raw(void *util, uint32_t option_id) {
 /* ---------- Hook 3: selected_option(util, key) @ 0x01C895C4 ---------- */
 __attribute__((retain))
 uint32_t a9og_hook_selected_option(void *util, uint32_t key) {
+    if (a9og_is_target_leaf(key) && g_a9og_ap.restore_pending) {
+        a9og_ap_restore_saved(0);
+    }
     uint32_t stock_id = a9og_orig_selected_option(util, key);
     if (!g_a9og_ap.og_enabled || key != g_a9og_ap.active_leaf ||
         stock_id != g_a9og_ap.active_stock_id) {
@@ -457,7 +688,7 @@ uint32_t a9og_hook_selected_option(void *util, uint32_t key) {
 __attribute__((retain))
 void a9og_hook_raw_only(void *util, uint32_t key, uint32_t raw_val) {
     if (!g_a9og_ap.in_og_tx && g_a9og_ap.og_enabled && key == g_a9og_ap.active_leaf) {
-        og_disarm_all();
+        og_disarm_all(1);
     }
     a9og_orig_raw_only(util, key, raw_val);
 }
@@ -476,8 +707,8 @@ void a9og_hook_cb88(uint32_t option_id) {
             g_a9og_ap.in_og_tx = 0u;
             return;
         }
-        if (g_a9og_ap.og_enabled) {
-            og_disarm_all();
+        if (g_a9og_ap.og_enabled || g_a9og_ap.restore_pending) {
+            og_disarm_all(1);
         }
     }
     a9og_orig_cb88(og_al ? og_al->source_id : option_id);

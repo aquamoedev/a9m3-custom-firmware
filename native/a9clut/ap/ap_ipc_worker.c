@@ -1508,6 +1508,12 @@ int32_t a9clut_library_poll(uint32_t ticket, int32_t *result) {
     ap_unlock(); return 0;
 }
 static int32_t run_request(a9clut_worker_req req) {
+#ifdef A9OG_MOVIE_FRAMEWORK
+    if (req.kind == A9CLUT_REQ_BOOT_RESTORE && req.session == power_session()) {
+        extern void a9og_ap_restore_saved(int trigger_reconfig);
+        a9og_ap_restore_saved(1);
+    }
+#endif
     int metadata_only = req.kind == A9CLUT_REQ_METADATA;
     enum recovery_mode recovery = metadata_only || req.kind == A9CLUT_REQ_PREVIEW ? REC_METADATA :
         (req.kind == A9CLUT_REQ_COMMIT || req.kind == A9CLUT_REQ_OFF ||

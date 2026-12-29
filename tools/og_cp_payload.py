@@ -1295,15 +1295,15 @@ THUMB2_STUB_SPECS = [(1155072,
   'r1,[r2,#39];cmp r3,r1;bne deny;ldrb r1,[r2,#40];cmp r1,#1;bne deny;movs r0,#1;bx lr;deny:movs r0,#0;bx '
   'lr'),
  (1155328,
-  126,
-  '150f34aa4b20dc2eb1975feb0cacddef4d98905a32b37e67cb7d609049e087b5',
-  'push {r1-r7,lr};mov r6,r0;bl 0x8ea250;mov r7,r0;cmp r6,#0x6f;beq six;cmp r6,#0x70;bne fallback;movw '
-  'r2,#26368;movt r2,#314;cmp r4,r2;bne fallback;ldr r0,[r4,#16];movw r1,#0x7e2;cmp r0,r1;bne fallback;movw '
-  'r5,#50672;movt r5,#17;b test;six:movw r2,#26260;movt r2,#314;cmp r4,r2;bne fallback;ldr r0,[r4,#16];cmp.w '
-  'r0,#0x820;beq sixok;cmp.w r0,#0x8c0;bne fallback;sixok:movw r5,#49136;movt r5,#17;test:bl 1155072;cbz '
-  'r0,fallback;mov r7,r5;ldr r1,[r4,#16];strh r1,[r2,#26];strh r6,[r2,#28];ldr r1,[r4];str r1,[r2,#48];ldr '
-  'r1,[r2,#4];str r1,[r2,#52];ldr r1,[r2,#12];adds r1,#1;str r1,[r2,#12];dmb ish;movs r1,#1;strb '
-  'r1,[r2,#37];fallback:mov r0,r7;pop {r1-r7,pc}'),
+  132,
+  'edf255553b057b2361eca29b154f8d83519453f88cef4a08035041e3175157ef',
+  'push {r1-r7,lr};mov r6,r0;bl 0x8ea250;mov r7,r0;movw r3,#7816;movt r3,#17;ldrh r0,[r3,#42];cmp '
+  'r6,#0x6f;beq six;cmp r6,#0x70;bne fallback;movw r2,#26368;movt r2,#314;cmp r4,r2;bne fallback;movw '
+  'r1,#0x7e2;cmp r0,r1;bne fallback;movw r5,#50672;movt r5,#17;b test;six:movw r2,#26260;movt '
+  'r2,#314;cmp r4,r2;bne fallback;cmp.w r0,#0x820;beq sixok;cmp.w r0,#0x8c0;bne fallback;sixok:movw '
+  'r5,#49136;movt r5,#17;test:bl 1155072;cbz r0,fallback;mov r7,r5;ldrh r1,[r2,#42];strh r1,[r2,#26];strh '
+  'r6,[r2,#28];ldr r1,[r4];str r1,[r2,#48];ldr r1,[r2,#4];str r1,[r2,#52];ldr r1,[r2,#12];adds '
+  'r1,#1;str r1,[r2,#12];dmb ish;movs r1,#1;strb r1,[r2,#37];fallback:mov r0,r7;pop {r1-r7,pc}'),
  (1155584,
   76,
   '7b683c3e96d4fc691fe405720761000c81d3f924b14855f0c2bbdb0a6744bb9c',

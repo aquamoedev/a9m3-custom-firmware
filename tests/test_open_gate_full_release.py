@@ -61,6 +61,7 @@ static uint32_t g_orig_commit_calls = 0;
 static uint32_t g_last_orig_opt2raw = 0;
 static uint32_t g_stock_selected_id = 0;
 static uint32_t g_last_cb88_arg = 0;
+static uint32_t g_orig_cb88_calls = 0;
 static uint32_t g_raw_only_calls = 0;
 static uint32_t g_mpr_enabled = 0;
 static uint32_t g_mpr_vpc = 0, g_mpr_q = 0, g_mpr_fr = 0;
@@ -71,6 +72,8 @@ void a9og_ap_sample_env(a9og_live_env_t *out) { *out = g_env; }
 
 int a9og_ap_mpr_write_ctrl(const a9og_tuple_entry_t *t, uint32_t enable, uint32_t session_id) {
     (void)session_id;
+    a9og_ap_get_state()->mpr_bound = 1u;
+    a9og_ap_get_state()->mpr_base  = 0x10000u;
     g_mpr_enabled = enable;
     if (enable && t) {
         g_mpr_vpc = t->mpr_vpc;
@@ -155,11 +158,29 @@ void a9og_orig_raw_only(void *util, uint32_t key, uint32_t raw_val) {
 
 void a9og_orig_cb88(uint32_t option_id) {
     g_last_cb88_arg = option_id;
+    g_orig_cb88_calls++;
     (void)a9og_hook_opt2raw(NULL, option_id);
 }
 
 static uint32_t g_last_orig_opt_prohib = 0;
 static uint32_t g_force_opt_prohib = 0;
+static a9og_persist_t g_mock_persist;
+static uint32_t g_mock_persist_valid = 0;
+static uint32_t g_mock_persist_saves = 0;
+
+int a9og_ap_persist_save(const a9og_persist_t *rec) {
+    if (!rec) return 0;
+    g_mock_persist = *rec;
+    g_mock_persist_valid = 1u;
+    g_mock_persist_saves++;
+    return 1;
+}
+
+int a9og_ap_persist_load(a9og_persist_t *out) {
+    if (!out || !g_mock_persist_valid) return 0;
+    *out = g_mock_persist;
+    return 1;
+}
 
 uint32_t a9og_orig_is_leaf_prohibited(void *util, uint32_t key) {
     (void)util;
@@ -344,7 +365,57 @@ int main(void) {
     CHECK(g_last_orig_opt_prohib == 0xC6u);
     g_force_opt_prohib = 0u;
 
-    printf("ALL 16 4:2:2 TUPLES (INC NTSC 24P) + 12 ALIASES + COMMIT_BY_ID + SI4K UNGRAY + GUARDS PASSED\n");
+    /* 5. Verify durable OG persistence across suspend/resume & cold reboot */
+    g_mock_persist_valid = 0u;
+    g_mock_persist_saves = 0u;
+    a9og_ap_init();
+    g_env = (a9og_live_env_t){ 9u, 2u, 0u, 2u, 0u, 4u, 1u }; /* XAVC S-I 4K 30p NTSC (leaf 0x3A, 0xF5 -> 0x1442) */
+    g_stock_selected_id = 0xF5u;
+    a9og_hook_commit_by_id(NULL, 0x1442u);
+    CHECK(a9og_ap_get_state()->og_enabled == 1u);
+    CHECK(g_mock_persist_valid == 1u && g_mock_persist.og_enabled == 1u && g_mock_persist.og_id == 0x1442u);
+    uint32_t saves_after_arm = g_mock_persist_saves;
+
+    /* Power-off quiesce MUST clear RAM + libmpr without overwriting saved file! */
+    a9og_ap_quiesce();
+    CHECK(a9og_ap_get_state()->og_enabled == 0u && g_mpr_enabled == 0u);
+    CHECK(a9og_ap_get_state()->restore_pending == 1u);
+    CHECK(g_mock_persist_saves == saves_after_arm && g_mock_persist.og_enabled == 1u);
+
+    /* Cold boot + worker boot-restore (trigger_reconfig=1): restores MPR + CP + triggers cb88(0xF5) */
+    a9og_ap_init();
+    uint32_t cb88_before = g_orig_cb88_calls;
+    uint32_t cp_before_r = g_cp_calls;
+    a9og_ap_restore_saved(1);
+    CHECK(a9og_ap_get_state()->og_enabled == 1u && a9og_ap_get_state()->restore_pending == 0u);
+    CHECK(g_mpr_enabled == 1u && g_mpr_vpc == 9u && g_mpr_fr == 3u);
+    CHECK(g_cp_calls == cp_before_r + 1u && g_cp_mode == A9OG_MODE_4K32 && g_cp_drive == 0x0820u);
+    CHECK(g_orig_cb88_calls == cb88_before + 1u && g_last_cb88_arg == 0xF5u);
+    CHECK(a9og_hook_selected_option(NULL, 0x3Au) == 0x1442u);
+
+    /* Suspend -> lazy menu restore on selected_option (no cb88 re-entry!) */
+    a9og_ap_quiesce();
+    cb88_before = g_orig_cb88_calls;
+    CHECK(a9og_hook_selected_option(NULL, 0x3Au) == 0x1442u);
+    CHECK(a9og_ap_get_state()->og_enabled == 1u && g_orig_cb88_calls == cb88_before);
+
+    /* Suspend -> incompatible env (Active IS On) -> restore clears saved state cleanly */
+    a9og_ap_quiesce();
+    g_env.movie_is = 2u;
+    a9og_ap_restore_saved(1);
+    CHECK(a9og_ap_get_state()->og_enabled == 0u && g_mock_persist.og_enabled == 0u);
+
+    /* Re-arm, then explicit stock click clears persisted state so next boot stays stock */
+    g_env.movie_is = 4u;
+    a9og_hook_commit_by_id(NULL, 0x1442u);
+    CHECK(g_mock_persist.og_enabled == 1u);
+    a9og_hook_commit_by_id(NULL, 0xF5u);
+    CHECK(a9og_ap_get_state()->og_enabled == 0u && g_mock_persist.og_enabled == 0u);
+    a9og_ap_init();
+    a9og_ap_restore_saved(1);
+    CHECK(a9og_ap_get_state()->og_enabled == 0u);
+
+    printf("ALL 16 4:2:2 TUPLES (INC NTSC 24P) + 12 ALIASES + COMMIT_BY_ID + SI4K UNGRAY + PERSIST + GUARDS PASSED\n");
     return 0;
 }
 """
@@ -432,7 +503,7 @@ class FullCustomReleaseTests(unittest.TestCase):
         self.assertEqual(res.returncode, 0, f"Host AP compile failed:\n{res.stderr}")
         run = subprocess.run([str(exe)], capture_output=True, text=True)
         self.assertEqual(run.returncode, 0, f"Host AP test failed:\n{run.stderr}\n{run.stdout}")
-        self.assertIn("ALL 16 4:2:2 TUPLES (INC NTSC 24P) + 12 ALIASES + COMMIT_BY_ID + SI4K UNGRAY + GUARDS PASSED", run.stdout)
+        self.assertIn("ALL 16 4:2:2 TUPLES (INC NTSC 24P) + 12 ALIASES + COMMIT_BY_ID + SI4K UNGRAY + PERSIST + GUARDS PASSED", run.stdout)
 
     def test_03_libmpr_unicorn_3_hooks_all_33_tuples(self):
         # Load the actual built libmpr.so into AArch64 Unicorn!
@@ -758,10 +829,11 @@ class FullCustomReleaseTests(unittest.TestCase):
         # 4. Verify 0x00385360 (a9og_gate_fmt_complete) holds completion (returns 0!) while reconfig_pending==1!
         self.assertEqual(call_thumb(0x00385360, 0x03012000, 0x03012100), 0)
 
-        # 5. Execute real hooked 0x003237FE..0x00323816 for MOVIE_OBJ_70 (0x013A6700, mode=0x70, drive=0x7E2)!
+        # 5. Execute real hooked 0x003237FE..0x00323816 for MOVIE_OBJ_70 (0x013A6700, mode=0x70)
+        #    with COLD-BOOT [r4+0x10] (prev_drv) == 0! Must STILL hit OG 0x0011C5F0 via g_a9og_cp.selected_drive!
         mu.mem_write(0x013A6700 + 4, struct.pack("<I", 0x70))
-        mu.mem_write(0x013A6700 + 8, b"\x01")
-        mu.mem_write(0x013A6700 + 16, struct.pack("<I", 0x07E2))
+        mu.mem_write(0x013A6700 + 8, b"\x00")
+        mu.mem_write(0x013A6700 + 16, struct.pack("<I", 0x0000))  # cold-boot prev_drv == 0!
         mu.reg_write(A.UC_ARM_REG_SP, SP)
         mu.reg_write(A.UC_ARM_REG_R4, 0x013A6700)
         mu.emu_start(0x003237FE | 1, 0x00323816)
@@ -769,8 +841,22 @@ class FullCustomReleaseTests(unittest.TestCase):
         got_descs = struct.unpack("<4I", mu.mem_read(0x013A6700 + 0x34, 16))
         self.assertEqual(got_descs, (0x00FCCDB4, 0x00FCCDC0, 0x0011C600, 0x0011C610))
         st = mu.mem_read(0x00111E88, 64)
+        self.assertEqual(struct.unpack_from("<I", st, 12)[0], 1, "redirect_hits must increment on first cold-boot entry!")
+        self.assertEqual(struct.unpack_from("<H", st, 26)[0], 0x07E2, "last_drive must record selected_drive 0x07E2!")
+        self.assertEqual(st[37], 1, "effective_mode must be 1 on first cold-boot entry!")
         self.assertEqual(st[41], 0, "reconfig_pending must clear after 0x323800 acquires!")
         self.assertEqual(struct.unpack_from("<I", st, 52)[0], struct.unpack_from("<I", st, 4)[0])
+
+        # 5a. While armed for 0x70 (0x7E2), acquiring MOVIE_OBJ_6F (0x6F) MUST stay stock!
+        mu.mem_write(0x013A6694 + 4, struct.pack("<I", 0x6F))
+        mu.mem_write(0x013A6694 + 16, struct.pack("<I", 0x0820))
+        mu.reg_write(A.UC_ARM_REG_SP, SP)
+        mu.reg_write(A.UC_ARM_REG_R4, 0x013A6694)
+        mu.emu_start(0x003237FE | 1, 0x00323816)
+        self.assertEqual(
+            struct.unpack("<4I", mu.mem_read(0x013A6694 + 0x34, 16)),
+            (0x00FCC764, 0x00FCC770, 0x00FCC77C, 0x00FCC788),
+        )
 
         # 5b. With reconfig_pending==0, a9og_gate_hot_switch_cmp cleanly tail-branches to stock 0x00BC488E!
         saved_bc488e = bytes(mu.mem_read(0x00BC488E, 4))
@@ -897,9 +983,9 @@ class FullCustomReleaseTests(unittest.TestCase):
         mu.reg_write(A.UC_ARM_REG_R4, 0)
         mu.emu_start(0x00512A74 | 1, 0x00512AF2)
         self.assertEqual(mu.reg_read(A.UC_ARM_REG_R0), 0x0820)
-        # MOVIE_OBJ_6F Start-Set -> 0x0011BFF0 bundle!
+        # MOVIE_OBJ_6F Start-Set -> 0x0011BFF0 bundle even with cold-boot prev_drv == 0!
         mu.mem_write(0x013A6694 + 4, struct.pack("<I", 0x6F))
-        mu.mem_write(0x013A6694 + 16, struct.pack("<I", 0x08C0))
+        mu.mem_write(0x013A6694 + 16, struct.pack("<I", 0x0000))  # cold-boot prev_drv == 0!
         mu.reg_write(A.UC_ARM_REG_SP, SP)
         mu.reg_write(A.UC_ARM_REG_R4, 0x013A6694)
         mu.emu_start(0x003237FE | 1, 0x00323816)
