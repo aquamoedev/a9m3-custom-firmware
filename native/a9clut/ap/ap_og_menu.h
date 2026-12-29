@@ -11,8 +11,8 @@
  *
  * Real Sony Movie Settings path (Screen 0x00, Key 0x23 -> Record Setting):
  *   - 10 target 4K leaves: 0x2D, 0x2E, 0x30, 0x31, 0x32, 0x38..0x3C
- *   - 23 OG-suffixed options: 0x1439..0x144F (18 UXC labels 0x0200AB88..0x0200AB99)
- *   - 33 valid Format x Rate x Bitrate tuples (HS/S/S-I 4K x 23.98/25/29.97/50/59.94p)
+ *   - 12 4:2:2-only OG options: 0x1439..0x1444 (9 UXC labels 0x0200AB88..0x0200AB90)
+ *   - 16 valid 4:2:2 10bit Format x Rate x Bitrate tuples (HS/S/S-I 4K x 24/25/30/50/60p)
  *   - Stock 16:9 options remain 100% untouched; OG selections write stock raw_val
  *     to Sony's model, arm CP (0x41F1) + libmpr.so (seqlock @ 0x00459980), and
  *     project selected_option() back to the OG option ID for list + summary UI.
@@ -54,7 +54,7 @@ typedef struct {
     uint8_t  in_og_tx;
     uint8_t  mpr_bound;
     uint8_t  cp_slot70_ready;
-    uint8_t  reserved;
+    uint8_t  last_err; /* 0=ok, 1=tuple_miss, 2=mpr_fail, 3=cp_rpc_fail */
     uintptr_t mpr_base;
     uint32_t mpr_seq;
 } a9og_ap_state_t;
@@ -75,9 +75,11 @@ int                       a9og_env_eligible(const a9og_live_env_t *env);
 int                       a9og_find_tuple(const a9og_live_env_t *env, uint32_t og_id);
 void                      a9og_ap_revalidate_or_disarm(void);
 
-/* 5 Sony AP UI dispatcher hooks (called from ap_control_hooks.S / appFw.so) */
+/* 7 Sony AP UI dispatcher hooks (called from ap_control_hooks.S / appFw.so) */
 uint32_t a9og_hook_list(void *util, uint32_t key, uint32_t *ids, int32_t capacity);
 void     a9og_hook_select_by_id(void *util, uint32_t option_id);
+void     a9og_hook_commit_by_id(void *util, uint32_t option_id);
+uint32_t a9og_hook_opt2raw(void *util, uint32_t option_id);
 uint32_t a9og_hook_selected_option(void *util, uint32_t key);
 void     a9og_hook_raw_only(void *util, uint32_t key, uint32_t raw_val);
 void     a9og_hook_cb88(uint32_t option_id);
@@ -88,6 +90,8 @@ extern void     a9og_ap_sample_env(a9og_live_env_t *out);
 extern int      a9og_ap_mpr_write_ctrl(const a9og_tuple_entry_t *t, uint32_t enable, uint32_t session_id);
 extern uint32_t a9og_orig_list(void *util, uint32_t key, uint32_t *ids, int32_t capacity);
 extern void     a9og_orig_select_by_id(void *util, uint32_t option_id);
+extern void     a9og_orig_commit_by_id(void *util, uint32_t option_id);
+extern uint32_t a9og_orig_opt2raw(void *util, uint32_t option_id);
 extern uint32_t a9og_orig_selected_option(void *util, uint32_t key);
 extern void     a9og_orig_raw_only(void *util, uint32_t key, uint32_t raw_val);
 extern void     a9og_orig_cb88(uint32_t option_id);

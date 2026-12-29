@@ -3,10 +3,11 @@
 /* ============================================================================
  * Sony ILCE-9M3 (4.00) AP Movie Settings -> Record Setting OG Controller
  *
- * Adds 23 OG-suffixed options (0x1439..0x144F) directly under Sony's native
- * Movie Settings -> Record Setting (Screen 0x00, Key 0x23, 10 4K leaves
- * 0x2D..0x3C) covering all 33 verified Format x Rate x Bitrate tuples without
- * mutating any stock 16:9 option, Backup ID, or NVRAM entry.
+ * Adds 12 4:2:2-only OG-suffixed options (0x1439..0x1444) directly under Sony's
+ * native Movie Settings -> Record Setting (Screen 0x00, Key 0x23, 10 4K leaves
+ * 0x2D..0x3C) covering all 16 verified 4:2:2 10bit Format x Rate x Bitrate
+ * tuples (including NTSC 24p) without mutating any stock 16:9 option, Backup ID,
+ * or NVRAM entry.
  * ============================================================================ */
 
 #ifdef A9OG_HOST_TEST
@@ -15,6 +16,8 @@
 #define A9OG_RW_SEC __attribute__((section(".clut_rw"), used))
 extern uintptr_t a9clut_get_aslr_base(void);
 extern void     *clut_dlsym(void *handle, const char *symbol);
+extern void     *clut_dlopen(const char *filename, int flags);
+extern int       clut_dlclose(void *handle);
 #endif
 
 A9OG_RW_SEC
@@ -45,7 +48,7 @@ static uint32_t og_next_session(void) {
     return s ? s : __atomic_add_fetch(&g_a9og_ap.session_id, 1u, __ATOMIC_ACQ_REL);
 }
 
-/* Populate the 23 0xB0-byte T2 option records from Sony's already-relocated
+/* Populate the 12 0xB0-byte T2 option records from Sony's already-relocated
  * stock option records before Sony's T2 map insertion runs at boot. */
 __attribute__((retain))
 void a9og_ap_prepare_t2_records(void) {
@@ -76,6 +79,16 @@ static int og_resolve_mpr_base(void) {
     if (g_a9og_ap.mpr_bound && g_a9og_ap.mpr_base != 0u) return 1;
     void *p_set = clut_dlsym((void *)0, "_ZN3mpr16SetMovieRecParamERKNS_13movieRecParamE");
     void *p_vpc = clut_dlsym((void *)0, "_ZN3mpr16g_videoParamCombE");
+    if (!p_set || !p_vpc) {
+        /* Fallback when libmpr.so is loaded RTLD_LOCAL: RTLD_LAZY(1) | RTLD_NOLOAD(4) */
+        void *h = clut_dlopen("libmpr.so", 5);
+        if (!h) h = clut_dlopen("/usr/lib/libmpr.so", 5);
+        if (h) {
+            if (!p_set) p_set = clut_dlsym(h, "_ZN3mpr16SetMovieRecParamERKNS_13movieRecParamE");
+            if (!p_vpc) p_vpc = clut_dlsym(h, "_ZN3mpr16g_videoParamCombE");
+            (void)clut_dlclose(h);
+        }
+    }
     if (!p_set || !p_vpc) return 0;
     uintptr_t b1 = (uintptr_t)p_set - (uintptr_t)A9OG_MPR_SET_OFF;
     uintptr_t b2 = (uintptr_t)p_vpc - (uintptr_t)A9OG_MPR_VPC_OFF;
@@ -316,38 +329,58 @@ uint32_t a9og_hook_list(void *util, uint32_t key, uint32_t *ids, int32_t capacit
     return n + extra;
 }
 
-/* ---------- Hook 2: select_by_id(util, option_id) @ 0x01C9C47C ---------- */
+static void og_arm_alias(const a9og_alias_entry_t *og_al) {
+    a9og_live_env_t env;
+    a9og_ap_sample_env(&env);
+    int tidx = a9og_find_tuple(&env, og_al->og_id);
+    if (tidx < 0) {
+        g_a9og_ap.last_err = 1u;
+        og_disarm_all();
+        return;
+    }
+    /* Idempotent when a screen invokes both select_by_id and commit_by_id for the same OG click */
+    if (g_a9og_ap.og_enabled && g_a9og_ap.active_og_id == og_al->og_id &&
+        g_a9og_ap.active_tuple_idx == (uint8_t)tidx) {
+        g_a9og_ap.last_err = 0u;
+        return;
+    }
+    const a9og_tuple_entry_t *t = &a9og_tuples[tidx];
+    uint32_t ses = og_next_session();
+    if (!a9og_ap_mpr_write_ctrl(t, 1u, ses)) {
+        g_a9og_ap.last_err = 2u;
+        og_disarm_all();
+        return;
+    }
+    if (!og_send_cp_config(A9OG_MODE_4K32, t->cp_drive, t->ss_profile, ses)) {
+        g_a9og_ap.last_err = 3u;
+        og_disarm_all();
+        return;
+    }
+    g_a9og_ap.og_enabled       = 1u;
+    g_a9og_ap.active_leaf      = t->leaf_key;
+    g_a9og_ap.active_stock_id  = t->source_id;
+    g_a9og_ap.active_og_id     = t->og_id;
+    g_a9og_ap.active_drive     = t->cp_drive;
+    g_a9og_ap.active_tuple_idx = (uint8_t)tidx;
+    g_a9og_ap.last_err         = 0u;
+}
+
+/* ---------- Hook 2a: select_by_id(util, option_id) @ 0x01C9C47C (vt+0x38) ---------- */
 __attribute__((retain))
 void a9og_hook_select_by_id(void *util, uint32_t option_id) {
+    if (g_a9og_ap.in_og_tx) {
+        const a9og_alias_entry_t *og_al = a9og_find_alias_by_og(option_id);
+        a9og_orig_select_by_id(util, og_al ? og_al->source_id : option_id);
+        return;
+    }
     const a9og_alias_entry_t *og_al = a9og_find_alias_by_og(option_id);
     if (og_al) {
-        a9og_live_env_t env;
-        a9og_ap_sample_env(&env);
-        int tidx = a9og_find_tuple(&env, og_al->og_id);
-        if (tidx >= 0) {
-            const a9og_tuple_entry_t *t = &a9og_tuples[tidx];
-            uint32_t ses = og_next_session();
-            if (a9og_ap_mpr_write_ctrl(t, 1u, ses) &&
-                og_send_cp_config(A9OG_MODE_4K32, t->cp_drive, t->ss_profile, ses)) {
-                g_a9og_ap.og_enabled       = 1u;
-                g_a9og_ap.active_leaf      = t->leaf_key;
-                g_a9og_ap.active_stock_id  = t->source_id;
-                g_a9og_ap.active_og_id     = t->og_id;
-                g_a9og_ap.active_drive     = t->cp_drive;
-                g_a9og_ap.active_tuple_idx = (uint8_t)tidx;
-            } else {
-                og_disarm_all();
-            }
-        } else {
-            og_disarm_all();
-        }
+        og_arm_alias(og_al);
         g_a9og_ap.in_og_tx = 1u;
         a9og_orig_select_by_id(util, og_al->source_id);
         g_a9og_ap.in_og_tx = 0u;
         return;
     }
-
-    /* Stock option on any of our 10 4K Record Setting leaves -> disarm OG first */
     if (og_find_alias_by_stock_opt(option_id) != NULL) {
         if (g_a9og_ap.og_enabled) {
             og_disarm_all();
@@ -357,13 +390,50 @@ void a9og_hook_select_by_id(void *util, uint32_t option_id) {
         g_a9og_ap.in_og_tx = 0u;
         return;
     }
-
-    /* Any other menu option (File Format, Frame Rate, APS-C, IS, Proxy, NTSC/PAL):
-     * execute stock first, then disarm OG if camera config left the active tuple. */
     a9og_orig_select_by_id(util, option_id);
     if (g_a9og_ap.og_enabled) {
         a9og_ap_revalidate_or_disarm();
     }
+}
+
+/* ---------- Hook 2b: commit_by_id(util, option_id) @ 0x01C9C578 (vt+0x58) ----------
+ * Primary Sony UI click dispatcher (130 callers). All Record Setting leaves have
+ * has90 == 0, so this dispatches directly to cb88 (0x01D4F634) bypassing 0x01C9C47C! */
+__attribute__((retain))
+void a9og_hook_commit_by_id(void *util, uint32_t option_id) {
+    if (g_a9og_ap.in_og_tx) {
+        const a9og_alias_entry_t *og_al = a9og_find_alias_by_og(option_id);
+        a9og_orig_commit_by_id(util, og_al ? og_al->source_id : option_id);
+        return;
+    }
+    const a9og_alias_entry_t *og_al = a9og_find_alias_by_og(option_id);
+    if (og_al) {
+        og_arm_alias(og_al);
+        g_a9og_ap.in_og_tx = 1u;
+        a9og_orig_commit_by_id(util, og_al->source_id);
+        g_a9og_ap.in_og_tx = 0u;
+        return;
+    }
+    if (og_find_alias_by_stock_opt(option_id) != NULL) {
+        if (g_a9og_ap.og_enabled) {
+            og_disarm_all();
+        }
+        g_a9og_ap.in_og_tx = 1u;
+        a9og_orig_commit_by_id(util, option_id);
+        g_a9og_ap.in_og_tx = 0u;
+        return;
+    }
+    a9og_orig_commit_by_id(util, option_id);
+    if (g_a9og_ap.og_enabled) {
+        a9og_ap_revalidate_or_disarm();
+    }
+}
+
+/* ---------- Hook 2c: opt2raw(util, option_id) @ 0x01C9C3B0 (vt+0x20) ---------- */
+__attribute__((retain))
+uint32_t a9og_hook_opt2raw(void *util, uint32_t option_id) {
+    const a9og_alias_entry_t *og_al = a9og_find_alias_by_og(option_id);
+    return a9og_orig_opt2raw(util, og_al ? og_al->source_id : option_id);
 }
 
 /* ---------- Hook 3: selected_option(util, key) @ 0x01C895C4 ---------- */
@@ -392,9 +462,23 @@ void a9og_hook_raw_only(void *util, uint32_t key, uint32_t raw_val) {
     a9og_orig_raw_only(util, key, raw_val);
 }
 
-/* ---------- Hook 5: RecordSetting_cb88(option_id) @ 0x01D4F634 ---------- */
+/* ---------- Hook 5: RecordSetting_cb88(option_id) @ 0x01D4F634 ----------
+ * Fires ONLY for Record Setting leaves (0x2B..0x47). Outside in_og_tx, any stock
+ * option (including 4:2:0 or HD/120p options!) disarms OG cleanly before stock runs. */
 __attribute__((retain))
 void a9og_hook_cb88(uint32_t option_id) {
     const a9og_alias_entry_t *og_al = a9og_find_alias_by_og(option_id);
+    if (!g_a9og_ap.in_og_tx) {
+        if (og_al) {
+            og_arm_alias(og_al);
+            g_a9og_ap.in_og_tx = 1u;
+            a9og_orig_cb88(og_al->source_id);
+            g_a9og_ap.in_og_tx = 0u;
+            return;
+        }
+        if (g_a9og_ap.og_enabled) {
+            og_disarm_all();
+        }
+    }
     a9og_orig_cb88(og_al ? og_al->source_id : option_id);
 }

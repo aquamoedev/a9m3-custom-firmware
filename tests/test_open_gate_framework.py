@@ -513,7 +513,7 @@ class OpenGateFrameworkTest(unittest.TestCase):
         s1b_off = comb.va_to_file_off(0x049B8678)
         self.assertEqual(ap_raw[s1b_off : s1b_off + 160], stock_ap[s1b_off : s1b_off + 160])
 
-        # 5b) Audit linked replay-symbols/a9clut_ap.elf T1..T7 tables (T2/T6 = 40 entries: 17 LUT + 23 OG)
+        # 5b) Audit linked replay-symbols/a9clut_ap.elf T1..T7 tables (T2/T6 = 29 entries: 17 LUT + 12 4:2:2 OG)
         ap_elf = out_og / "replay-symbols" / "a9clut_ap.elf"
         ap_syms = comb.read_elf_syms(ap_elf)
         with ap_elf.open("rb") as fp:
@@ -521,10 +521,10 @@ class OpenGateFrameworkTest(unittest.TestCase):
             symtab = ef.get_section_by_name(".symtab")
             for sym_name, expected_bytes in [
                 ("a9clut_t1_entries", 3 * 16),
-                ("a9clut_t2_entries", 40 * 16),
+                ("a9clut_t2_entries", 29 * 16),
                 ("a9clut_t3_entries", 4 * 16),
                 ("a9clut_t5_entries", 4 * 8),
-                ("a9clut_t6_entries", 40 * 8),
+                ("a9clut_t6_entries", 29 * 8),
                 ("a9clut_t7_entries", 4 * 8),
             ]:
                 (s,) = symtab.get_symbol_by_name(sym_name)

@@ -186,30 +186,21 @@ UXC_STRINGS_CLUT = [
 UXC_STRINGS_ALL = UXC_STRINGS_CSND + UXC_STRINGS_CLUT
 assert len(UXC_STRINGS_ALL) % 2 == 0
 
-# Movie Settings -> Record Setting (0x2D..0x3C) OG-suffix UXC labels
-# (0x1E00AB82..87 left absent 0xFFFF in index; 0x1E00AB88..99 = 18 OG labels; EVEN!)
+# Movie Settings -> Record Setting (0x2D..0x3C) 4:2:2-only OG-suffix UXC labels
+# (0x1E00AB82..87 left absent 0xFFFF in index; 0x1E00AB88..90 = 9 4:2:2 OG labels;
+#  patch_uxc_bank pads table count to even automatically so 0x1E00AB91 stays 0xFFFF.)
 UXC_STRINGS_OG = [
     (0x1E00AB88, "200M 4:2:2 10bit OG", "200M 4:2:2 10bit OG"),
-    (0x1E00AB89, "150M 4:2:0 10bit OG", "150M 4:2:0 10bit OG"),
-    (0x1E00AB8A, "100M 4:2:2 10bit OG", "100M 4:2:2 10bit OG"),
-    (0x1E00AB8B, "75M 4:2:0 10bit OG",  "75M 4:2:0 10bit OG"),
-    (0x1E00AB8C, "45M 4:2:0 10bit OG",  "45M 4:2:0 10bit OG"),
-    (0x1E00AB8D, "100M 4:2:0 10bit OG", "100M 4:2:0 10bit OG"),
-    (0x1E00AB8E, "50M 4:2:2 10bit OG",  "50M 4:2:2 10bit OG"),
-    (0x1E00AB8F, "50M 4:2:0 10bit OG",  "50M 4:2:0 10bit OG"),
-    (0x1E00AB90, "30M 4:2:0 10bit OG",  "30M 4:2:0 10bit OG"),
-    (0x1E00AB91, "150M 4:2:0 8bit OG",  "150M 4:2:0 8bit OG"),
-    (0x1E00AB92, "140M 4:2:2 10bit OG", "140M 4:2:2 10bit OG"),
-    (0x1E00AB93, "100M 4:2:0 8bit OG",  "100M 4:2:0 8bit OG"),
-    (0x1E00AB94, "60M 4:2:0 8bit OG",   "60M 4:2:0 8bit OG"),
-    (0x1E00AB95, "600M 4:2:2 10bit OG", "600M 4:2:2 10bit OG"),
-    (0x1E00AB96, "500M 4:2:2 10bit OG", "500M 4:2:2 10bit OG"),
-    (0x1E00AB97, "300M 4:2:2 10bit OG", "300M 4:2:2 10bit OG"),
-    (0x1E00AB98, "250M 4:2:2 10bit OG", "250M 4:2:2 10bit OG"),
-    (0x1E00AB99, "240M 4:2:2 10bit OG", "240M 4:2:2 10bit OG"),
+    (0x1E00AB89, "100M 4:2:2 10bit OG", "100M 4:2:2 10bit OG"),
+    (0x1E00AB8A, "50M 4:2:2 10bit OG",  "50M 4:2:2 10bit OG"),
+    (0x1E00AB8B, "140M 4:2:2 10bit OG", "140M 4:2:2 10bit OG"),
+    (0x1E00AB8C, "600M 4:2:2 10bit OG", "600M 4:2:2 10bit OG"),
+    (0x1E00AB8D, "500M 4:2:2 10bit OG", "500M 4:2:2 10bit OG"),
+    (0x1E00AB8E, "300M 4:2:2 10bit OG", "300M 4:2:2 10bit OG"),
+    (0x1E00AB8F, "250M 4:2:2 10bit OG", "250M 4:2:2 10bit OG"),
+    (0x1E00AB90, "240M 4:2:2 10bit OG", "240M 4:2:2 10bit OG"),
 ]
 UXC_STRINGS_WITH_OG = UXC_STRINGS_ALL + UXC_STRINGS_OG
-assert len(UXC_STRINGS_WITH_OG) % 2 == 0
 
 
 def run_zig(cmd: list[str], label: str) -> None:
@@ -769,10 +760,14 @@ def patch_appfw_combined(
             text_hooks.append((0x33276D8,clut_syms["a9clut_still_batch_send"],True))
     if experimental_open_gate:
         # Movie Settings -> Record Setting (Screen 0x00, Key 0x23, leaves 0x2D..0x3C)
-        # 5 entry-prologue hooks (every site displaces one `stp x29, x30, [sp, #-N]!`).
+        # 7 entry-prologue hooks (every site displaces one `stp x29, x30, [sp, #-N]!`).
+        # Crucially includes commit_by_id (0x01C9C578, primary Sony UI click dispatcher
+        # for has90==0 Record Setting leaves) and opt2raw (0x01C9C3B0).
         for site, expected, sym in (
             (0x01C9274C, "fd7bbba9", "a9og_hook_list"),
             (0x01C9C47C, "fd7bbca9", "a9og_hook_select_by_id"),
+            (0x01C9C578, "fd7bbca9", "a9og_hook_commit_by_id"),
+            (0x01C9C3B0, "fd7bbca9", "a9og_hook_opt2raw"),
             (0x01C895C4, "fd7bbca9", "a9og_hook_selected_option"),
             (0x01C928AC, "fd7bbda9", "a9og_hook_raw_only"),
             (0x01D4F634, "fd7bbda9", "a9og_hook_cb88"),
@@ -991,6 +986,8 @@ def patch_appfw_combined(
             "clut_snd_init":       hex(clut_syms["a9clut_tramp_snd_init"]),
             **({"og_hook_list":            hex(clut_syms["a9og_hook_list"]),
                 "og_hook_select_by_id":    hex(clut_syms["a9og_hook_select_by_id"]),
+                "og_hook_commit_by_id":    hex(clut_syms["a9og_hook_commit_by_id"]),
+                "og_hook_opt2raw":         hex(clut_syms["a9og_hook_opt2raw"]),
                 "og_hook_selected_option": hex(clut_syms["a9og_hook_selected_option"]),
                 "og_hook_raw_only":        hex(clut_syms["a9og_hook_raw_only"]),
                 "og_hook_cb88":            hex(clut_syms["a9og_hook_cb88"]),
@@ -1367,12 +1364,9 @@ UXC_SHORT_EN = {
     0xAB66: "Strength", 0xAB67: "Del all?", 0xAB68: "Import?", 0xAB69: "Delete?",
     0xAB6A: "LUT", 0xAB6B: "File", 0xAB6C: "(Empty)", 0xAB6D: "Bad JSON.",
     0xAB6E: "Busy.", 0xAB6F: "I/O err.", 0xAB80: "Unknown.", 0xAB81: "Canceled.",
-    0xAB88: "200M 422 OG", 0xAB89: "150M 420 OG", 0xAB8A: "100M 422 OG",
-    0xAB8B: "75M 420 OG",  0xAB8C: "45M 420 OG",  0xAB8D: "100M 420 OG",
-    0xAB8E: "50M 422 OG",  0xAB8F: "50M 420 OG",  0xAB90: "30M 420 OG",
-    0xAB91: "150M 8b OG",  0xAB92: "140M 422 OG", 0xAB93: "100M 8b OG",
-    0xAB94: "60M 8b OG",   0xAB95: "600M 422 OG", 0xAB96: "500M 422 OG",
-    0xAB97: "300M 422 OG", 0xAB98: "250M 422 OG", 0xAB99: "240M 422 OG",
+    0xAB88: "200M 422 OG", 0xAB89: "100M 422 OG", 0xAB8A: "50M 422 OG",
+    0xAB8B: "140M 422 OG", 0xAB8C: "600M 422 OG", 0xAB8D: "500M 422 OG",
+    0xAB8E: "300M 422 OG", 0xAB8F: "250M 422 OG", 0xAB90: "240M 422 OG",
 }
 
 SCALAR_LABELS = {

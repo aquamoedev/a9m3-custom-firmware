@@ -44,7 +44,7 @@ A9OG_API_ID = 0x41F1
 A9OG_MAGIC = 0x31474F41
 SRC_AP = 0x80020002
 
-# Host C driver testing all 33 tuples, 23 OG aliases, list/select_by_id/selected_option/raw_only/cb88
+# Host C driver testing all 16 4:2:2-only tuples, 12 OG aliases, list/select_by_id/commit_by_id/opt2raw/selected_option/raw_only/cb88
 AP_OG_HOST_DRIVER_C = r"""
 #include <stdio.h>
 #include <stdlib.h>
@@ -56,6 +56,9 @@ AP_OG_HOST_DRIVER_C = r"""
 static a9og_live_env_t g_env;
 static uint32_t g_last_orig_select = 0;
 static uint32_t g_orig_select_calls = 0;
+static uint32_t g_last_orig_commit = 0;
+static uint32_t g_orig_commit_calls = 0;
+static uint32_t g_last_orig_opt2raw = 0;
 static uint32_t g_stock_selected_id = 0;
 static uint32_t g_last_cb88_arg = 0;
 static uint32_t g_raw_only_calls = 0;
@@ -119,6 +122,27 @@ void a9og_orig_select_by_id(void *util, uint32_t option_id) {
     g_stock_selected_id = option_id;
 }
 
+/* Real Sony behavior on Record Setting leaves (has90 == 0): commit_by_id
+ * tail-branches directly to cb88 (0x01D4F634), bypassing select_by_id! */
+void a9og_orig_commit_by_id(void *util, uint32_t option_id) {
+    (void)util;
+    g_last_orig_commit = option_id;
+    g_orig_commit_calls++;
+    if (option_id >= 0xC6u && option_id <= 0xFAu) {
+        a9og_hook_cb88(option_id);
+        g_stock_selected_id = option_id;
+    }
+}
+
+uint32_t a9og_orig_opt2raw(void *util, uint32_t option_id) {
+    (void)util;
+    g_last_orig_opt2raw = option_id;
+    for (uint32_t i = 0; i < A9OG_ALIAS_COUNT; ++i) {
+        if (a9og_aliases[i].source_id == option_id) return a9og_aliases[i].stock_raw;
+    }
+    return 0xFFFFFFFFu;
+}
+
 uint32_t a9og_orig_selected_option(void *util, uint32_t key) {
     (void)util; (void)key;
     return g_stock_selected_id;
@@ -131,13 +155,16 @@ void a9og_orig_raw_only(void *util, uint32_t key, uint32_t raw_val) {
 
 void a9og_orig_cb88(uint32_t option_id) {
     g_last_cb88_arg = option_id;
+    (void)a9og_hook_opt2raw(NULL, option_id);
 }
 
 int main(void) {
     a9og_ap_init();
     a9og_ap_prepare_t2_records();
 
-    /* 1. Verify all 23 T2 option IDs & labels */
+    /* 1. Verify all 12 4:2:2-only T2 option IDs & labels */
+    CHECK(A9OG_ALIAS_COUNT == 12u);
+    CHECK(A9OG_TUPLE_COUNT == 16u);
     for (uint32_t i = 0; i < A9OG_ALIAS_COUNT; ++i) {
         CHECK(a9og_rec_options[i].option_id == a9og_aliases[i].og_id);
         CHECK(a9og_rec_options[i].label_id  == a9og_aliases[i].label_res_id);
@@ -146,9 +173,12 @@ int main(void) {
     CHECK(a9og_is_target_leaf(0x2Fu) == 0); /* 120p HS excluded */
     CHECK(a9og_is_target_leaf(0x33u) == 0); /* HD excluded */
 
-    /* 2. Sweep ALL 33 valid Format x Rate x Bitrate tuples! */
+    /* 2. Sweep ALL 16 valid 4:2:2 Format x Rate x Bitrate tuples via BOTH real Sony commit_by_id AND select_by_id! */
+    uint32_t ntsc_24p_count = 0;
     for (uint32_t i = 0; i < A9OG_TUPLE_COUNT; ++i) {
         const a9og_tuple_entry_t *t = &a9og_tuples[i];
+        CHECK(t->mpr_vpc == 2u || t->mpr_vpc == 7u || t->mpr_vpc == 9u); /* strictly 4:2:2 10bit! */
+        if (t->pal == 0u && t->raw_frame == 4u) ntsc_24p_count++;
         a9og_ap_init();
         g_env.file_fmt     = t->file_fmt;
         g_env.frame_rate   = t->raw_frame;
@@ -158,49 +188,67 @@ int main(void) {
         g_env.movie_is     = 4u; /* Off */
         g_env.proxy_rec    = 1u; /* Off */
 
-        /* List interleaving */
-        g_mock_list_cnt = 1u;
+        /* List interleaving: 4:2:2 gets OG sibling, 4:2:0 (e.g. 0xC7) does NOT! */
+        g_mock_list_cnt = 2u;
         g_mock_list_ids[0] = t->source_id;
+        g_mock_list_ids[1] = 0xC7u; /* 150M 4:2:0 10bit stock option */
         uint32_t buf[8] = {0};
         uint32_t cnt = a9og_hook_list(NULL, t->leaf_key, buf, 8);
-        CHECK(cnt == 2u);
+        CHECK(cnt == 3u);
         CHECK(buf[0] == t->source_id);
         CHECK(buf[1] == t->og_id);
+        CHECK(buf[2] == 0xC7u);
 
         /* Capacity shortage keeps original list untouched */
-        uint32_t tiny[1] = {0};
-        CHECK(a9og_hook_list(NULL, t->leaf_key, tiny, 1) == 1u);
-        CHECK(tiny[0] == t->source_id);
+        uint32_t tiny[2] = {0};
+        CHECK(a9og_hook_list(NULL, t->leaf_key, tiny, 2) == 2u);
+        CHECK(tiny[0] == t->source_id && tiny[1] == 0xC7u);
 
-        /* Select OG option -> arms MPR + CP, passes stock source_id to Sony */
-        a9og_hook_select_by_id(NULL, t->og_id);
-        CHECK(g_last_orig_select == t->source_id);
+        /* Real Sony UI click path: commit_by_id -> arms MPR+CP -> calls orig_commit_by_id(src) -> cb88(src) -> opt2raw(src)! */
+        uint32_t cp_before = g_cp_calls;
+        a9og_hook_commit_by_id(NULL, t->og_id);
+        CHECK(g_last_orig_commit == t->source_id);
+        CHECK(g_last_cb88_arg == t->source_id);
+        CHECK(g_last_orig_opt2raw == t->source_id);
+        CHECK(g_cp_calls == cp_before + 1u);
+        CHECK(a9og_ap_get_state()->og_enabled == 1u && a9og_ap_get_state()->last_err == 0u);
         CHECK(g_mpr_enabled == 1u && g_mpr_vpc == t->mpr_vpc && g_mpr_q == t->mpr_quality && g_mpr_fr == t->mpr_frame);
         CHECK(g_cp_mode == A9OG_MODE_4K32 && g_cp_drive == t->cp_drive && g_cp_ss == t->ss_profile);
-
-        /* Duplicate-raw highlight & Record Setting summary projection */
         CHECK(a9og_hook_selected_option(NULL, t->leaf_key) == t->og_id);
 
-        /* cb88 alias normalization */
-        a9og_hook_cb88(t->og_id);
-        CHECK(g_last_cb88_arg == t->source_id);
+        /* opt2raw normalizes OG IDs directly */
+        CHECK(a9og_hook_opt2raw(NULL, t->og_id) == t->stock_raw);
+        CHECK(g_last_orig_opt2raw == t->source_id);
 
-        /* Selecting stock option disarms OG & passes stock option unchanged */
-        a9og_hook_select_by_id(NULL, t->source_id);
+        /* Back-to-back select_by_id after commit_by_id on same OG option is idempotent (0 extra CP RPC) */
+        a9og_hook_select_by_id(NULL, t->og_id);
+        CHECK(g_cp_calls == cp_before + 1u);
+        CHECK(a9og_hook_selected_option(NULL, t->leaf_key) == t->og_id);
+
+        /* Selecting stock 4:2:2 option via commit_by_id disarms OG cleanly */
+        a9og_hook_commit_by_id(NULL, t->source_id);
         CHECK(g_mpr_enabled == 0u && g_cp_mode == A9OG_MODE_OFF);
         CHECK(a9og_hook_selected_option(NULL, t->leaf_key) == t->source_id);
+
+        /* Re-arm via select_by_id, then click a stock 4:2:0 option (0xC7) via commit_by_id -> cb88 disarms OG! */
+        a9og_hook_select_by_id(NULL, t->og_id);
+        CHECK(a9og_ap_get_state()->og_enabled == 1u);
+        a9og_hook_commit_by_id(NULL, 0xC7u);
+        CHECK(a9og_ap_get_state()->og_enabled == 0u && g_mpr_enabled == 0u && g_cp_mode == A9OG_MODE_OFF);
     }
+    /* Explicitly verify all 4 NTSC 24p 4:2:2 tuples (HS 100M/50M, S 100M, S-I 240M) */
+    CHECK(ntsc_24p_count == 4u);
 
     /* 3. Verify incompatibility auto-disarm & list hiding (APS-C, Active IS, DynActive, Proxy, 120p) */
     const a9og_tuple_entry_t *t0 = &a9og_tuples[0]; /* HS 4K 59.94p 200M 4:2:2 OG */
     g_env = (a9og_live_env_t){ t0->file_fmt, t0->raw_frame, t0->pal, 2u, 0u, 3u /* Standard IS OK */, 1u };
-    a9og_hook_select_by_id(NULL, t0->og_id);
+    a9og_hook_commit_by_id(NULL, t0->og_id);
     CHECK(a9og_ap_get_state()->og_enabled == 1u);
     CHECK(g_cp_drive == A9OG_DRIVE_4K_60P_OG && g_cp_ss == A9OG_SS_CODE_70_50_60P);
 
-    /* Flip Movie IS -> Active (2): any unrelated select_by_id auto-disarms OG! */
+    /* Flip Movie IS -> Active (2): any unrelated commit_by_id auto-disarms OG! */
     g_env.movie_is = 2u;
-    a9og_hook_select_by_id(NULL, 0x0500u);
+    a9og_hook_commit_by_id(NULL, 0x0500u);
     CHECK(a9og_ap_get_state()->og_enabled == 0u && g_mpr_enabled == 0u && g_cp_mode == A9OG_MODE_OFF);
     g_mock_list_cnt = 1u; g_mock_list_ids[0] = t0->source_id;
     uint32_t out_ids[4] = {0};
@@ -208,15 +256,15 @@ int main(void) {
 
     /* Restore Standard IS, enable OG, then flip APS-C On -> auto-disarms */
     g_env.movie_is = 3u;
-    a9og_hook_select_by_id(NULL, t0->og_id);
+    a9og_hook_commit_by_id(NULL, t0->og_id);
     CHECK(a9og_ap_get_state()->og_enabled == 1u);
     g_env.imager_size = 1u;
-    a9og_hook_select_by_id(NULL, 0x024Du);
+    a9og_hook_commit_by_id(NULL, 0x024Du);
     CHECK(a9og_ap_get_state()->og_enabled == 0u);
 
     /* External raw_only outside OG transaction disarms cleanly */
     g_env.imager_size = 0u;
-    a9og_hook_select_by_id(NULL, t0->og_id);
+    a9og_hook_commit_by_id(NULL, t0->og_id);
     CHECK(a9og_ap_get_state()->og_enabled == 1u);
     a9og_hook_raw_only(NULL, t0->leaf_key, t0->stock_raw);
     CHECK(a9og_ap_get_state()->og_enabled == 0u && g_raw_only_calls == 1u);
@@ -225,7 +273,7 @@ int main(void) {
     g_env.proxy_rec = 0u;
     CHECK(a9og_env_eligible(&g_env) == 0);
 
-    printf("ALL 33 TUPLES + 23 ALIASES + GUARDS PASSED\n");
+    printf("ALL 16 4:2:2 TUPLES (INC NTSC 24P) + 12 ALIASES + COMMIT_BY_ID + GUARDS PASSED\n");
     return 0;
 }
 """
@@ -273,7 +321,7 @@ class FullCustomReleaseTests(unittest.TestCase):
             self.assertGreaterEqual(og_sec["sh_addr"], 0x00126F00)
             self.assertLessEqual(og_sec["sh_addr"] + og_sec["sh_size"], 0x00128000)
 
-        # 3. Verify all 68 UXC banks contain 0x1E00AB88..0x1E00AB99 and valid headers
+        # 3. Verify all 68 UXC banks contain 0x1E00AB88..0x1E00AB90 (9 4:2:2 OG labels) and valid headers
         uxc_dir = self.out_dir / "share" / "app"
         banks = sorted(uxc_dir.glob("string_*_*.uxc"))
         self.assertEqual(len(banks), 68)
@@ -283,7 +331,7 @@ class FullCustomReleaseTests(unittest.TestCase):
             self.assertEqual(cnt % 2, 0)
             offs = struct.unpack_from(f"<{cnt}H", raw, 16)
             base = 16 + 2 * cnt
-            for sid in range(0x1E00AB88, 0x1E00AB9A):
+            for sid in range(0x1E00AB88, 0x1E00AB91):
                 idx = sid - 0x1E00A000
                 w = offs[idx]
                 self.assertNotEqual(w, 0xFFFF, f"{bank.name} missing {sid:#x}")
@@ -291,9 +339,12 @@ class FullCustomReleaseTests(unittest.TestCase):
                 self.assertEqual(struct.unpack_from("<I", raw, pos)[0], sid)
                 nul = raw.index(0, pos + 4)
                 txt = raw[pos + 4 : nul].decode("utf-8")
-                self.assertTrue(txt.endswith("OG"), f"{bank.name} {sid:#x} bad label: {txt!r}")
+                self.assertTrue(
+                    txt.endswith("OG") and ("4:2:2" in txt or "422" in txt),
+                    f"{bank.name} {sid:#x} bad label: {txt!r}",
+                )
 
-    def test_02_ap_menu_host_33_tuples_and_guards(self):
+    def test_02_ap_menu_host_16_422_tuples_and_guards(self):
         td = Path(self._tmp.name) / "ap_host"
         td.mkdir(exist_ok=True)
         drv = td / "driver.c"
@@ -310,7 +361,7 @@ class FullCustomReleaseTests(unittest.TestCase):
         self.assertEqual(res.returncode, 0, f"Host AP compile failed:\n{res.stderr}")
         run = subprocess.run([str(exe)], capture_output=True, text=True)
         self.assertEqual(run.returncode, 0, f"Host AP test failed:\n{run.stderr}\n{run.stdout}")
-        self.assertIn("ALL 33 TUPLES + 23 ALIASES + GUARDS PASSED", run.stdout)
+        self.assertIn("ALL 16 4:2:2 TUPLES (INC NTSC 24P) + 12 ALIASES + COMMIT_BY_ID + GUARDS PASSED", run.stdout)
 
     def test_03_libmpr_unicorn_3_hooks_all_33_tuples(self):
         # Load the actual built libmpr.so into AArch64 Unicorn!
