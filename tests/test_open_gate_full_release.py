@@ -759,14 +759,14 @@ class FullCustomReleaseTests(unittest.TestCase):
         mu.mem_map(0x017C0000, 0x00020000)  # OPB ring 0x017CE730 & ownerroot 0x017DC530
         mu.mem_map(0x01830000, 0x00010000)  # sgcroot 0x0183A2F4
         mu.mem_map(0x018F0000, 0x00020000)
-        mu.mem_map(0x026F0000, 0x00010000)  # Upper RAM 3x31 deltas!
+        mu.mem_map(0x026F0000, 0x00010000)  # Upper RAM 31+31+33 deltas!
         mu.mem_map(0x03000000, 0x00020000)  # stack + RPC scratch
 
         # Seed Upper RAM with exact stock preimages from og_cp_payload!
         for _va, _sz, _sha, hx in og_cp_payload.SYNTHETIC_TABLE_SPECS:
-            if _sz == 248:  # 31 x 8 B Upper RAM delta table
+            if _sz in (248, 264):  # Upper RAM delta tables (31 for 8c0/820, 33 for 7e2)
                 raw = bytes.fromhex(hx)
-                for i in range(31):
+                for i in range(_sz // 8):
                     addr, stock_b, _og_b, _pad = struct.unpack_from("<IBBH", raw, i * 8)
                     mu.mem_write(addr, bytes([stock_b]))
 
@@ -819,6 +819,25 @@ class FullCustomReleaseTests(unittest.TestCase):
         self.assertEqual(st[41], 1, "reconfig_pending should be 1 while Movie Standby active")
         self.assertEqual(struct.unpack_from("<H", st, 42)[0], 0x07E2)
         self.assertEqual(struct.unpack_from("<H", st, 56)[0], 0x07E2)  # upper_ram_drive applied!
+        # Verify 0x7E2 PARAM_A[17] vertical fit ratio (64/81 -> V/H = 32/27, matching 6F 820/8c0!)
+        # Prevents Sony Stage-2 0x529ca6 from clamping eff_H=3972 down to 3375 (16:9 crop + 1.185x stretch)!
+        pa17_vd, pa17_vn = mu.mem_read(0x026F4AC6, 2)
+        self.assertEqual((pa17_vd, pa17_vn), (81, 64), "0x7E2 Upper RAM PARAM_A[17] must be V_den=81, V_num=64!")
+        ta17_bytes = bytes(mu.mem_read(0x001269BC, 4))
+        self.assertEqual(ta17_bytes, b"\x02\x03\x40\x51", "0x7E2 cloned Table A[17] must be H=2/3, V=64/81!")
+        # Verify exact Stage-2 arithmetic invariant matches 6F (0x820/0x8c0): eff_H=3351<=3375, fp48=3456
+        h_num, h_den, v_num, v_den = ta17_bytes
+        self.assertEqual((4012 * h_den) // h_num, 6018)
+        self.assertEqual((2648 * v_den) // v_num, 3351)
+        self.assertEqual((4096 * h_num * v_den) // (v_num * h_den), 3456)
+        # Execute live Table A[17] boot-fill redirect hook 0x003322AA -> 0x0011BB00 -> sb = 0x001269BC
+        mu.reg_write(A.UC_ARM_REG_SP, SP)
+        mu.reg_write(A.UC_ARM_REG_R0, 0x00FCDF7C)
+        mu.reg_write(A.UC_ARM_REG_R1, 17 * 9)
+        mu.reg_write(A.UC_ARM_REG_R4, 17)
+        mu.reg_write(A.UC_ARM_REG_R9, 0)
+        mu.emu_start(0x003322AA | 1, 0x003322AE)
+        self.assertEqual(mu.reg_read(A.UC_ARM_REG_R9), 0x001269BC, "0x3322AA hook must redirect Table A[17] to 0x1269BC!")
         # Verify OB tracker initialized to 0x1C30 (neutral gray seed)!
         ob_state = mu.mem_read(0x00111EC8, 96)
         self.assertEqual(struct.unpack_from("<I", ob_state, 28)[0], 0x1C30)
@@ -993,6 +1012,9 @@ class FullCustomReleaseTests(unittest.TestCase):
         st = mu.mem_read(0x00111E88, 64)
         self.assertEqual(st[41], 1, "MOVIE_OBJ_70 active must also trigger reconfig_pending!")
         self.assertEqual(struct.unpack_from("<H", st, 56)[0], 0x08C0)
+        # Switching 0x7E2 -> 0x8C0 must restore PARAM_A[17] back to stock (3, 2) and apply PARAM_A[19] (27, 32)
+        self.assertEqual(tuple(mu.mem_read(0x026F4AC6, 2)), (3, 2))
+        self.assertEqual(tuple(mu.mem_read(0x026F4B0E, 2)), (27, 32))
         # 0x512A74 MUST NOT redirect 0x820->0x7E2 when drive is 0x8C0!
         mu.reg_write(A.UC_ARM_REG_SP, SP)
         mu.reg_write(A.UC_ARM_REG_R0, MCFG)
@@ -1051,12 +1073,12 @@ class FullCustomReleaseTests(unittest.TestCase):
         self.assertEqual(mu.reg_read(A.UC_ARM_REG_R0), 0x11223344)
         self.assertEqual(mu.reg_read(A.UC_ARM_REG_R1), 0x55667788)
 
-        # 7. Verify ALL 3x31 Upper RAM bytes are restored 100% back to stock!
+        # 7. Verify ALL 31+31+33 Upper RAM bytes are restored 100% back to stock!
         self.assertEqual(struct.unpack_from("<H", mu.mem_read(0x00111E88, 64), 56)[0], 0)
         for va, sz, _sha, hx in og_cp_payload.SYNTHETIC_TABLE_SPECS:
-            if sz == 248:
+            if sz in (248, 264):
                 raw = bytes.fromhex(hx)
-                for i in range(31):
+                for i in range(sz // 8):
                     addr, stock_b, _og_b, _pad = struct.unpack_from("<IBBH", raw, i * 8)
                     self.assertEqual(mu.mem_read(addr, 1)[0], stock_b)
 
