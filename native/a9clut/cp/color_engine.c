@@ -33,6 +33,9 @@ void a9clut_cp_boot_init(void) {
     cp_zero(&g_a9clut_cp, (uint32_t)sizeof(g_a9clut_cp));
     cp_zero(a9clut_gamma_table, (uint32_t)sizeof(a9clut_gamma_table));
     a9m3_cp_uipc_v4_boot_init();
+#ifdef A9OG_MOVIE_FRAMEWORK
+    a9og_cp_boot_init();
+#endif
     p6c_init(&g_a9clut_cp.cache);
 
     /* 1. Copy stock 52 x 7 Gamma pointer table from 0x013B94A8 -> a9clut_gamma_table[0..51] */

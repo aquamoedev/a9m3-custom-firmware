@@ -1,4 +1,7 @@
 #include "ap_clut.h"
+#ifdef A9OG_MOVIE_FRAMEWORK
+#include "ap_og_menu.h"
+#endif
 
 /* ============================================================================
  * Sony A9M3 (4.00) AP Custom Photo LUT Menu Tables (Color/Tone Row 7: 0x5A3)
@@ -365,7 +368,13 @@ a9clut_map_ptr_entry_t a9clut_t1_entries[3] = {
 };
 
 __attribute__((section(".clut_rw"), used))
-a9clut_map_ptr_entry_t a9clut_t2_entries[A9CLUT_OPT_COUNT] = {
+a9clut_map_ptr_entry_t a9clut_t2_entries[
+#ifdef A9OG_MOVIE_FRAMEWORK
+    A9CLUT_OPT_COUNT + A9OG_ALIAS_COUNT
+#else
+    A9CLUT_OPT_COUNT
+#endif
+] = {
     { A9CLUT_OPT_OFF,             (uintptr_t)&a9clut_select_options[0]  },
     { A9CLUT_OPT_SLOT_BASE + 0u,  (uintptr_t)&a9clut_select_options[1]  },
     { A9CLUT_OPT_SLOT_BASE + 1u,  (uintptr_t)&a9clut_select_options[2]  },
@@ -383,6 +392,20 @@ a9clut_map_ptr_entry_t a9clut_t2_entries[A9CLUT_OPT_COUNT] = {
     { A9CLUT_OPT_SLOT_BASE + 13u, (uintptr_t)&a9clut_select_options[14] },
     { A9CLUT_OPT_SLOT_BASE + 14u, (uintptr_t)&a9clut_select_options[15] },
     { A9CLUT_OPT_SLOT_BASE + 15u, (uintptr_t)&a9clut_select_options[16] },
+#ifdef A9OG_MOVIE_FRAMEWORK
+    { 0x1439u, (uintptr_t)&a9og_rec_options[0]  },
+    { 0x143Au, (uintptr_t)&a9og_rec_options[1]  },
+    { 0x143Bu, (uintptr_t)&a9og_rec_options[2]  },
+    { 0x143Cu, (uintptr_t)&a9og_rec_options[3]  },
+    { 0x143Du, (uintptr_t)&a9og_rec_options[4]  },
+    { 0x143Eu, (uintptr_t)&a9og_rec_options[5]  },
+    { 0x143Fu, (uintptr_t)&a9og_rec_options[6]  },
+    { 0x1440u, (uintptr_t)&a9og_rec_options[7]  },
+    { 0x1441u, (uintptr_t)&a9og_rec_options[8]  },
+    { 0x1442u, (uintptr_t)&a9og_rec_options[9]  },
+    { 0x1443u, (uintptr_t)&a9og_rec_options[10] },
+    { 0x1444u, (uintptr_t)&a9og_rec_options[11] },
+#endif
 };
 
 __attribute__((section(".clut_rw"), used))
@@ -407,7 +430,13 @@ a9clut_map_u32_entry_t a9clut_t5_entries[4] = {
 };
 
 __attribute__((section(".clut_rw"), used))
-a9clut_map_u32_entry_t a9clut_t6_entries[A9CLUT_OPT_COUNT] = {
+a9clut_map_u32_entry_t a9clut_t6_entries[
+#ifdef A9OG_MOVIE_FRAMEWORK
+    A9CLUT_OPT_COUNT + A9OG_ALIAS_COUNT
+#else
+    A9CLUT_OPT_COUNT
+#endif
+] = {
     { A9CLUT_OPT_OFF,             A9CLUT_MENU_SELECT_LOOK },
     { A9CLUT_OPT_SLOT_BASE + 0u,  A9CLUT_MENU_SELECT_LOOK },
     { A9CLUT_OPT_SLOT_BASE + 1u,  A9CLUT_MENU_SELECT_LOOK },
@@ -425,6 +454,18 @@ a9clut_map_u32_entry_t a9clut_t6_entries[A9CLUT_OPT_COUNT] = {
     { A9CLUT_OPT_SLOT_BASE + 13u, A9CLUT_MENU_SELECT_LOOK },
     { A9CLUT_OPT_SLOT_BASE + 14u, A9CLUT_MENU_SELECT_LOOK },
     { A9CLUT_OPT_SLOT_BASE + 15u, A9CLUT_MENU_SELECT_LOOK },
+#ifdef A9OG_MOVIE_FRAMEWORK
+    { 0x1439u, 0x2Du }, { 0x143Au, 0x2Du },
+    { 0x143Bu, 0x2Eu }, { 0x143Cu, 0x2Eu },
+    { 0x143Du, 0x30u },
+    { 0x143Eu, 0x31u },
+    { 0x143Fu, 0x32u },
+    { 0x1440u, 0x38u },
+    { 0x1441u, 0x39u },
+    { 0x1442u, 0x3Au },
+    { 0x1443u, 0x3Bu },
+    { 0x1444u, 0x3Cu },
+#endif
 };
 
 __attribute__((section(".clut_rw"), used))

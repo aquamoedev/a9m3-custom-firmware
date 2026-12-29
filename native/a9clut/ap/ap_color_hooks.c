@@ -278,6 +278,10 @@ int a9clut_apply_still_send(uint32_t queue, uint8_t *batch, size_t n, uint32_t a
 void a9clut_hook_power_resume(void) {
     /* No storage, transport or scheduling on the startup thread. Restore the
      * durable selection asynchronously after the first ordinary live dispatch. */
+#ifdef A9OG_MOVIE_FRAMEWORK
+    extern void a9og_ap_init(void);
+    a9og_ap_init();
+#endif
 #if !defined(A9CLUT_LIBRARY_ONLY) && !defined(A9CLUT_NATIVE_SCALARS)
     a9clut_arm_saved_restore();
 #endif
@@ -308,6 +312,10 @@ void a9clut_hook_power_off(void) {
 }
 
 void a9clut_hook_power_quiesce(void) {
+#ifdef A9OG_MOVIE_FRAMEWORK
+    extern void a9og_ap_quiesce(void);
+    a9og_ap_quiesce(); /* volatile RAM + libmpr seqlock reset; zero I/O or IPC */
+#endif
 #ifdef A9PHOTO_INLINE_RESEARCH
     extern void a9photo_send_owned_retire(void);
     a9photo_send_owned_retire(); /* no I/O, allocation, or cross-processor request */

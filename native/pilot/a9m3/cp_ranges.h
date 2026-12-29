@@ -18,8 +18,8 @@ static const struct span reserved[] = {
     {0x00245000, 0x00246000}, {0x002b7000, 0x002b8000},
     {0x00384000, 0x00385000}, {0x00387000, 0x00388000}, {0x0038e000, 0x0038f000},
     {0x00482000, 0x00484000}, {0x00670000, 0x00671000}, {0x007ab000, 0x007ac000},
-    {0x0095c000, 0x0095d000}, {0x00b6e000, 0x00b6f000}, {0x00b70000, 0x00b71000},
-    {0x00d006a4, 0x00d02724}, {0x01151000, 0x01152000},
+    {0x0095c000, 0x0095d000}, {0x00b2f000, 0x00b30000}, {0x00b6e000, 0x00b6f000},
+    {0x00b70000, 0x00b71000}, {0x00d006a4, 0x00d02724}, {0x01151000, 0x01152000},
 };
 
 static inline int a9m3_span_allowed(uint64_t a, size_t n)
@@ -56,6 +56,11 @@ static inline int a9m3_write_class(uint64_t a, size_t n)
 #define PILOT_A9M3_CP_UIPC_HDR     8u
 #define PILOT_A9M3_CP_UIPC_ENT     6u
 #define PILOT_A9M3_CP_UIPC_PROBE   20u
+
+/* Opt-in Open Gate volatile RAM test UIPC v4 flags (msg[3]); compiled on CP
+ * strictly under #ifdef A9OG_MOVIE_FRAMEWORK. flags==0 stays stock PilotApi. */
+#define PILOT_A9M3_UIPC_FLAG_OG_WRITE 1u /* CODE|RO|DATA|UpperRAM write (NVRAM hard-blocked) */
+#define PILOT_A9M3_UIPC_FLAG_OG_CLEAN 2u /* Read-only DCCMVAC clean before AP DMA read */
 
 enum {
     PILOT_CP_PATCH_OK = 0,

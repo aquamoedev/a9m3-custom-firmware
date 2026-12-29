@@ -35,6 +35,83 @@ a9clut_get_aslr_base:
     ret
 .endm
 
+#ifdef A9OG_MOVIE_FRAMEWORK
+MAKE_CLUT_MAP_HOOK a9clut_tramp_t1_insert, clut_chain_t1_insert, clut_orig_t1_insert, a9clut_t1_entries, (3 * 16)
+    .global a9clut_tramp_t2_insert
+    .type a9clut_tramp_t2_insert, %function
+a9clut_tramp_t2_insert:
+    stp     x19, x30, [sp, #-16]!
+    mov     x19, x0
+    bl      clut_chain_t2_insert
+    bl      a9og_ap_prepare_t2_records
+    mov     x0, x19
+    adrp    x1, a9clut_t2_entries
+    add     x1, x1, :lo12:a9clut_t2_entries
+    add     x2, x1, #(29 * 16)
+    bl      clut_orig_t2_insert
+    ldp     x19, x30, [sp], #16
+    ret
+MAKE_CLUT_MAP_HOOK a9clut_tramp_t3_insert, clut_chain_t3_insert, clut_orig_t3_insert, a9clut_t3_entries, (4 * 16)
+MAKE_CLUT_MAP_HOOK a9clut_tramp_t4_insert, clut_chain_t4_insert, clut_orig_t4_insert, a9clut_t4_entries, (1 * 16)
+MAKE_CLUT_MAP_HOOK a9clut_tramp_t5_insert, clut_chain_t5_insert, clut_orig_t5_insert, a9clut_t5_entries, (4 * 8)
+MAKE_CLUT_MAP_HOOK a9clut_tramp_t6_insert, clut_chain_t6_insert, clut_orig_t6_insert, a9clut_t6_entries, (29 * 8)
+MAKE_CLUT_MAP_HOOK a9clut_tramp_t7_insert, clut_chain_t7_insert, clut_orig_t7_insert, a9clut_t7_entries, (4 * 8)
+
+/* Open Gate Movie Settings -> Record Setting (0x2D..0x3C) displaced-entry gateways */
+    .global a9og_orig_list
+    .type a9og_orig_list, %function
+a9og_orig_list:
+    stp     x29, x30, [sp, #-0x50]!
+    b       og_stock_list + 4
+
+    .global a9og_orig_select_by_id
+    .type a9og_orig_select_by_id, %function
+a9og_orig_select_by_id:
+    stp     x29, x30, [sp, #-0x40]!
+    b       og_stock_select_by_id + 4
+
+    .global a9og_orig_commit_by_id
+    .type a9og_orig_commit_by_id, %function
+a9og_orig_commit_by_id:
+    stp     x29, x30, [sp, #-0x40]!
+    b       og_stock_commit_by_id + 4
+
+    .global a9og_orig_opt2raw
+    .type a9og_orig_opt2raw, %function
+a9og_orig_opt2raw:
+    stp     x29, x30, [sp, #-0x40]!
+    b       og_stock_opt2raw + 4
+
+    .global a9og_orig_selected_option
+    .type a9og_orig_selected_option, %function
+a9og_orig_selected_option:
+    stp     x29, x30, [sp, #-0x40]!
+    b       og_stock_selected_option + 4
+
+    .global a9og_orig_raw_only
+    .type a9og_orig_raw_only, %function
+a9og_orig_raw_only:
+    stp     x29, x30, [sp, #-0x30]!
+    b       og_stock_raw_only + 4
+
+    .global a9og_orig_cb88
+    .type a9og_orig_cb88, %function
+a9og_orig_cb88:
+    stp     x29, x30, [sp, #-0x30]!
+    b       og_stock_cb88 + 4
+
+    .global a9og_orig_is_leaf_prohibited
+    .type a9og_orig_is_leaf_prohibited, %function
+a9og_orig_is_leaf_prohibited:
+    stp     x29, x30, [sp, #-0x20]!
+    b       og_stock_is_leaf_prohibited + 4
+
+    .global a9og_orig_is_opt_prohibited
+    .type a9og_orig_is_opt_prohibited, %function
+a9og_orig_is_opt_prohibited:
+    stp     x29, x30, [sp, #-0x20]!
+    b       og_stock_is_opt_prohibited + 4
+#else
 MAKE_CLUT_MAP_HOOK a9clut_tramp_t1_insert, clut_chain_t1_insert, clut_orig_t1_insert, a9clut_t1_entries, (3 * 16)
 MAKE_CLUT_MAP_HOOK a9clut_tramp_t2_insert, clut_chain_t2_insert, clut_orig_t2_insert, a9clut_t2_entries, (17 * 16)
 MAKE_CLUT_MAP_HOOK a9clut_tramp_t3_insert, clut_chain_t3_insert, clut_orig_t3_insert, a9clut_t3_entries, (4 * 16)
@@ -42,6 +119,7 @@ MAKE_CLUT_MAP_HOOK a9clut_tramp_t4_insert, clut_chain_t4_insert, clut_orig_t4_in
 MAKE_CLUT_MAP_HOOK a9clut_tramp_t5_insert, clut_chain_t5_insert, clut_orig_t5_insert, a9clut_t5_entries, (4 * 8)
 MAKE_CLUT_MAP_HOOK a9clut_tramp_t6_insert, clut_chain_t6_insert, clut_orig_t6_insert, a9clut_t6_entries, (17 * 8)
 MAKE_CLUT_MAP_HOOK a9clut_tramp_t7_insert, clut_chain_t7_insert, clut_orig_t7_insert, a9clut_t7_entries, (4 * 8)
+#endif
 
 /* 2. Power-on / mem-resume chained trampoline (0x5459268) */
     .global a9clut_tramp_power_on
