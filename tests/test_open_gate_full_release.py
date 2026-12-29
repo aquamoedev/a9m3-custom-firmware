@@ -382,8 +382,14 @@ int main(void) {
     CHECK(a9og_ap_get_state()->restore_pending == 1u);
     CHECK(g_mock_persist_saves == saves_after_arm && g_mock_persist.og_enabled == 1u);
 
-    /* Cold boot + worker boot-restore (trigger_reconfig=1): restores MPR + CP + triggers cb88(0xF5) */
+    /* Cold boot: Sony boot-time cb88(0xF5)/select_by_id(0xF5) BEFORE worker restore
+     * MUST NOT clobber /setting/clut/og_state.bin! */
     a9og_ap_init();
+    a9og_hook_cb88(0xF5u);
+    a9og_hook_select_by_id(NULL, 0xF5u);
+    CHECK(g_mock_persist.og_enabled == 1u && a9og_ap_get_state()->restore_pending == 1u);
+
+    /* Worker boot-restore (trigger_reconfig=1): restores MPR + CP + triggers cb88(0xF5) */
     uint32_t cb88_before = g_orig_cb88_calls;
     uint32_t cp_before_r = g_cp_calls;
     a9og_ap_restore_saved(1);
@@ -591,11 +597,21 @@ class FullCustomReleaseTests(unittest.TestCase):
             og_av_payload.AV_HEADER_LIMIT_NEW,
         )
 
-        # 1. Execute entry_pre call @ 0x00000084 -> copier @ 0x00000890 -> stops at 0x0002D71C!
+        # 1. Pre-fill dst (0x00FF0000..0x00FF4000) with bit-rotted DRAM that STILL has
+        #    surviving "A9OG" magic at 0x00FF3FF0 (exact silicon failure mode after fastboot reboot!),
+        #    then execute entry_pre @ 0x00000084 -> copier @ 0x00000890 -> stops at 0x0002D71C!
+        #    Copier MUST check full 128-bit source trailer and overwrite corrupted dst 100% cleanly!
+        rot_dst = bytearray(b"\x56\x00\x00\x81" * (0x4000 // 4))
+        rot_dst[0x3FF0:0x3FF4] = b"A9OG"
+        mu.mem_write(BASE + 0x00FF0000, bytes(rot_dst))
         mu.reg_write(A64.UC_ARM64_REG_SP, SP)
         mu.emu_start(BASE + 0x00000084, BASE + 0x0002D71C)
         expected_blob = self.av_bytes[0x00CB9708 : 0x00CBD708]
-        self.assertEqual(bytes(mu.mem_read(BASE + 0x00FF0000, 0x4000)), expected_blob)
+        self.assertEqual(
+            bytes(mu.mem_read(BASE + 0x00FF0000, 0x4000)),
+            expected_blob,
+            "AV-CAM copier MUST overwrite bit-rotted dst even when stale 'A9OG' magic survived!",
+        )
         self.assertEqual(bytes(mu.mem_read(BASE + 0x00FF3FF0, 4)), b"A9OG")
 
         # 2. Simulate Escape RW clobbering 0x00CB9800..0x00CBD708 and re-run copier (suspend/resume!)

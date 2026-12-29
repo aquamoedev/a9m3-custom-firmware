@@ -610,7 +610,7 @@ void a9og_hook_select_by_id(void *util, uint32_t option_id) {
         return;
     }
     if (og_find_alias_by_stock_opt(option_id) != NULL) {
-        if (g_a9og_ap.og_enabled || g_a9og_ap.restore_pending) {
+        if (g_a9og_ap.og_enabled) {
             og_disarm_all(1);
         }
         g_a9og_ap.in_og_tx = 1u;
@@ -643,7 +643,7 @@ void a9og_hook_commit_by_id(void *util, uint32_t option_id) {
         return;
     }
     if (og_find_alias_by_stock_opt(option_id) != NULL) {
-        if (g_a9og_ap.og_enabled || g_a9og_ap.restore_pending) {
+        if (g_a9og_ap.og_enabled) {
             og_disarm_all(1);
         }
         g_a9og_ap.in_og_tx = 1u;
@@ -707,7 +707,7 @@ void a9og_hook_cb88(uint32_t option_id) {
             g_a9og_ap.in_og_tx = 0u;
             return;
         }
-        if (g_a9og_ap.og_enabled || g_a9og_ap.restore_pending) {
+        if (g_a9og_ap.og_enabled) {
             og_disarm_all(1);
         }
     }
@@ -732,6 +732,9 @@ static uint32_t og_si_leaf_for_rate(uint32_t frame_rate) {
  * exposes its 4:2:2 option so the user can choose between stock 16:9 and OG 3:2. */
 __attribute__((retain))
 uint32_t a9og_hook_is_leaf_prohibited(void *util, uint32_t key) {
+    if ((key == 0x23u || a9og_is_target_leaf(key)) && g_a9og_ap.restore_pending) {
+        a9og_ap_restore_saved(0);
+    }
     uint32_t prohib = a9og_orig_is_leaf_prohibited(util, key);
     if (!prohib) return 0u;
     if ((key >= 0x38u && key <= 0x3Cu) || key == 0x23u) {

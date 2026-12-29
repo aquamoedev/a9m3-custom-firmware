@@ -540,17 +540,17 @@ AV_HOOK_SPECS = [
 
 AV_COPIER_ASM = """
     adrp x0, #0x00000000
-    mov  w4, #0x3941
-    movk w4, #0x474F, lsl #16
-    mov  w5, #0x3FF0
     adrp x1, #0x00FF0000
-    ldr  w6, [x1, x5]
-    cmp  w6, w4
-    b.eq Lskip
     adrp x2, #0x00CB9000
     add  x2, x2, #0x708
-    ldr  w6, [x2, x5]
-    cmp  w6, w4
+    add  x5, x2, #3, lsl #12
+    add  x5, x5, #0xFF0
+    ldp  x6, x7, [x5]
+    ldr  x4, Lexp_lo
+    cmp  x6, x4
+    b.ne Lskip
+    ldr  x4, Lexp_hi
+    cmp  x7, x4
     b.ne Lskip
     mov  x3, #0x4000
     mov  x5, x1
@@ -578,6 +578,11 @@ Lic:
     isb
 Lskip:
     b    0x0002D71C
+    .balign 8
+Lexp_lo:
+    .quad {exp_lo:#018x}
+Lexp_hi:
+    .quad {exp_hi:#018x}
 """
 
 
@@ -651,7 +656,11 @@ def build_avcam_og(stock_av: bytes) -> tuple[bytes, dict]:
     struct.pack_into("<Q", out, AV_HEADER_LIMIT_OFF, AV_HEADER_LIMIT_NEW)
 
     # 4b. Assemble idempotent entry_pre copier into verified zero gap 0x0890..0x09F0
-    enc_cp, _ = ks.asm(AV_COPIER_ASM, AV_COPIER_VA)
+    #     Checks full 128-bit trailer (magic+ver+len+crc) in SOURCE so every fresh
+    #     cold/warm/fastboot boot overwrites any bit-rotted stale DRAM at 0x00FF0000!
+    exp_lo = AV_MAGIC | (1 << 32)
+    exp_hi = 0x3F78 | (crc << 32)
+    enc_cp, _ = ks.asm(AV_COPIER_ASM.format(exp_lo=exp_lo, exp_hi=exp_hi), AV_COPIER_VA)
     copier = bytes(enc_cp)
     if AV_COPIER_VA + len(copier) > 0x000009F0:
         raise ValueError(f"AV copier too large: {len(copier)} B")
