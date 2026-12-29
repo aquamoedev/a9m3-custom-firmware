@@ -61,6 +61,22 @@ a9og_stock_bc488e:
     movt    r12, #0x00BC
     bx      r12
 
+    .weak a9og_stock_vdf_is_active
+    .type a9og_stock_vdf_is_active, %function
+    .thumb_func
+a9og_stock_vdf_is_active:
+    movw    r12, #0x4A29
+    movt    r12, #0x0072
+    bx      r12
+
+    .weak a9og_stock_vdf_recompute
+    .type a9og_stock_vdf_recompute, %function
+    .thumb_func
+a9og_stock_vdf_recompute:
+    movw    r12, #0x56D7
+    movt    r12, #0x0072
+    bx      r12
+
     /* ---------- Hook A: Start-Set Selector Wrapper @ 0x00323800 ----------
      * Entry: r0 = mode_code ([r4+4]), r4 = Movie object (0x13a6694 or 0x13a6754)
      * Exit:  r0 = 4-word Start-Set bundle pointer, r4..r11 preserved */
@@ -133,4 +149,27 @@ a9og_gate_fmt_complete:
     bx      r12
 1:
     movs    r0, #0                      /* still reconfiguring; poll again next tick */
+    bx      lr
+
+    /* ---------- Hook D: VDF DevCmdOutv::Execute Aspect Refresh @ 0x001FE13A ----------
+     * Replaces 4-byte `d8f80000` (`ldr.w r0, [r8]`) right after subsys->vt+0xac()==0
+     * & subsys->vt+0xd4()!=1 and right BEFORE vt+0x24..vt+0x34 (0x1311/0x1318 & 0xF020).
+     * Entry: r5 = SubsystemAccessorIf *subsys, r8 = DevCmdOutv *this, [sp+#0x1c] = dev_id.
+     * Fast path (vdf_dirty_mask == 0): 5 instructions, zero stack usage.
+     * Exit:  r0 = [r8], r4..r11 & sp preserved, returns to 0x001FE13E. */
+    .global a9og_gate_vdf_outv
+    .type a9og_gate_vdf_outv, %function
+    .thumb_func
+a9og_gate_vdf_outv:
+    movw    r0, #0x1E88
+    movt    r0, #0x0011
+    ldrb    r1, [r0, #61]               /* g_a9og_cp.vdf_dirty_mask */
+    cbz     r1, 1f
+    push    {r2, r3, r12, lr}
+    ldr     r0, [sp, #0x2c]             /* caller [sp + 0x1c] = dev_id (+0x10 for 4 regs) */
+    mov     r1, r5                      /* arg1 = subsys */
+    bl      a9og_cp_maybe_refresh_vdf
+    pop     {r2, r3, r12, lr}
+1:
+    ldr.w   r0, [r8]                    /* displaced stock instruction @ 0x001FE13A */
     bx      lr

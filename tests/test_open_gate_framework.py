@@ -285,10 +285,12 @@ class OpenGateFrameworkTest(unittest.TestCase):
             "a9og_cp_on_startset_done",
             "a9og_cp_should_force_reconfig",
             "a9og_cp_should_hold_fmt_done",
+            "a9og_cp_maybe_refresh_vdf",
             "a9og_gate_startset_wrap",
             "a9og_gate_drive_cmp",
             "a9og_gate_hot_switch_cmp",
             "a9og_gate_fmt_complete",
+            "a9og_gate_vdf_outv",
         ):
             self.assertIn(sym, self.syms_og)
             self.assertNotIn(sym, self.syms_std)
@@ -615,6 +617,7 @@ class OpenGateFrameworkTest(unittest.TestCase):
         cp_syms = comb.read_elf_syms(out_og / "replay-symbols" / "a9clut_cp.elf", mask_thumb=True)
         md_th = Cs(CS_ARCH_ARM, CS_MODE_THUMB)
         for site, sym, mnemonic in (
+            (0x001FE13A, "a9og_gate_vdf_outv", "bl"),
             (0x00323800, "a9og_gate_startset_wrap", "bl"),
             (0x0052DC76, "a9og_gate_drive_cmp", "bl"),
             (0x0052DCC0, "a9og_gate_hot_switch_cmp", "bl"),
@@ -632,6 +635,7 @@ class OpenGateFrameworkTest(unittest.TestCase):
         ap_std = (out_std / "lib" / "appFw.so").read_bytes()
         self.assertEqual(ap_std[s1b_off : s1b_off + 160], stock_ap[s1b_off : s1b_off + 160])
         cp_std = (out_std / "cp" / "cpapp-b.bin").read_bytes()
+        self.assertEqual(cp_std[0x001FE13A - CP_LOAD_BASE : 0x001FE13E - CP_LOAD_BASE], bytes.fromhex("d8f80000"))
         self.assertEqual(cp_std[0x00323800 - CP_LOAD_BASE : 0x00323804 - CP_LOAD_BASE], bytes.fromhex("c6f126f5"))
         self.assertEqual(cp_std[0x0052DC76 - CP_LOAD_BASE : 0x0052DC7A - CP_LOAD_BASE], bytes.fromhex("96f2c8f5"))
         self.assertEqual(cp_std[0x0052DCC0 - CP_LOAD_BASE : 0x0052DCC4 - CP_LOAD_BASE], bytes.fromhex("96f2e5f5"))

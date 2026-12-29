@@ -1082,6 +1082,141 @@ class FullCustomReleaseTests(unittest.TestCase):
                     addr, stock_b, _og_b, _pad = struct.unpack_from("<IBBH", raw, i * 8)
                     self.assertEqual(mu.mem_read(addr, 1)[0], stock_b)
 
+        # 8. Verify Control Hook D @ 0x001FE13A (DevCmdOutv::Execute VDF instant black-bar refresh)
+        #    and 0x001FB624 -> 0x0011AF80 aspect-fit return value on in-Movie OG <-> non-OG toggle!
+        MOCK_OUTV = 0x03019000
+        MOCK_SUBSYS = 0x03019100
+        mu.mem_write(MOCK_OUTV, struct.pack("<I", 0xCAFEBABE))
+        vdf_active_ret = [1]
+        vdf_recompute_calls: list[tuple[int, int, int]] = []
+
+        # Intercept stock 0x00724A28 (IsDisplayOutputActive) & 0x007256D6 (VDF recompute) cleanly!
+        saved_vdf_fns = {
+            0x00724A28: bytes(mu.mem_read(0x00724A28, 4)),
+            0x007256D6: bytes(mu.mem_read(0x007256D6, 4)),
+        }
+        mu.mem_write(0x00724A28, bytes.fromhex("704700bf"))  # bx lr; nop
+        mu.mem_write(0x007256D6, bytes.fromhex("704700bf"))  # bx lr; nop
+
+        def on_vdf_is_active(m, _addr, _sz, _ud):
+            m.reg_write(A.UC_ARM_REG_R0, vdf_active_ret[0])
+
+        def on_vdf_recompute(m, _addr, _sz, _ud):
+            vdf_recompute_calls.append((
+                m.reg_read(A.UC_ARM_REG_R0),
+                m.reg_read(A.UC_ARM_REG_R1),
+                m.reg_read(A.UC_ARM_REG_R2),
+            ))
+
+        h_act = mu.hook_add(uc.UC_HOOK_CODE, on_vdf_is_active, begin=0x00724A28, end=0x00724A28)
+        h_rec = mu.hook_add(uc.UC_HOOK_CODE, on_vdf_recompute, begin=0x007256D6, end=0x007256D6)
+
+        def run_outv_hook(dev_id: int):
+            mu.mem_write(SP + 0x1C, struct.pack("<I", dev_id))
+            mu.reg_write(A.UC_ARM_REG_SP, SP)
+            mu.reg_write(A.UC_ARM_REG_R0, 0)
+            mu.reg_write(A.UC_ARM_REG_R5, MOCK_SUBSYS)
+            mu.reg_write(A.UC_ARM_REG_R8, MOCK_OUTV)
+            mu.emu_start(0x001FE13A | 1, 0x001FE13E)
+            self.assertEqual(mu.reg_read(A.UC_ARM_REG_R0), 0xCAFEBABE, "0x1FE13A must execute displaced ldr.w r0,[r8]")
+            self.assertEqual(mu.reg_read(A.UC_ARM_REG_SP), SP)
+
+        def call_aspect_fit(pin_aspect: int = 1, dev_aspect: int = 2) -> int:
+            return call_thumb(0x001FB624, pin_aspect, dev_aspect)
+
+        # 8a. Fresh boot init -> steady-state fast path (vdf_dirty_mask==0): 0 calls, aspect=3 (16:9 letterbox)
+        mu.mem_write(0x013A6694 + 8, b"\x00")
+        mu.mem_write(0x013A6700 + 8, b"\x00")
+        call_thumb(self.cp_syms["a9og_cp_boot_init"])
+        run_outv_hook(1)
+        self.assertEqual(len(vdf_recompute_calls), 0)
+        self.assertEqual(call_aspect_fit(1, 2), 3, "Stock 16:9 (1) on 3:2 LCD (2) must return 3 (letterbox)")
+
+        # 8b. Toggling OG while in Photo mode (movie_standby==0) must keep vdf_dirty_mask==0!
+        req_photo_on = struct.pack(
+            "<BBHIIHHIIHHBBBB",
+            5, 0x74, A9OG_API_ID, A9OG_MAGIC,
+            10, 0, 0x07E2, 0, 0x201, 3840, 2560, 1, 0x70, 2, 0,
+        )
+        mu.mem_write(REQ_BUF, req_photo_on)
+        call_thumb(self.cp_syms["a9og_cp_rpc_handle"], REQ_BUF, 32, SRC_AP)
+        self.assertEqual(mu.mem_read(0x00111E88, 64)[61], 0)
+        run_outv_hook(1)
+        self.assertEqual(len(vdf_recompute_calls), 0)
+
+        # 8c. In-Movie Standby (MOVIE_OBJ_70+8==1): toggle OG -> non-OG arms vdf_dirty_mask=0x27 & reconfig_pending=1!
+        mu.mem_write(0x013A6700 + 8, b"\x01")
+        req_m_off = struct.pack(
+            "<BBHIIHHIIHHBBBB",
+            5, 0x74, A9OG_API_ID, A9OG_MAGIC,
+            11, 0, 0, 0, 0, 3840, 2160, 0, 0x6F, 2, 0,
+        )
+        mu.mem_write(REQ_BUF, req_m_off)
+        call_thumb(self.cp_syms["a9og_cp_rpc_handle"], REQ_BUF, 32, SRC_AP)
+        st = mu.mem_read(0x00111E88, 64)
+        self.assertEqual((st[40], st[41], st[61]), (0, 1, 0x27))
+        # While reconfig_pending==1: must NOT fire early!
+        run_outv_hook(1)
+        self.assertEqual(len(vdf_recompute_calls), 0)
+        self.assertEqual(mu.mem_read(0x00111E88, 64)[61], 0x27)
+
+        # Complete Start-Set (clears reconfig_pending=0), simulate brief teardown gap (MOVIE_OBJ+8==0):
+        # must NOT fire AND must NOT wipe vdf_dirty_mask!
+        mu.mem_write(0x013A6700 + 8, b"\x00")
+        call_thumb(self.cp_syms["a9og_cp_on_startset_done"], 0x6F, 0x013A6694)
+        run_outv_hook(1)
+        self.assertEqual(len(vdf_recompute_calls), 0)
+        self.assertEqual(mu.mem_read(0x00111E88, 64)[61], 0x27)
+
+        # Movie Standby re-armed, but VDF output inactive (0x724A28==0, e.g. blanked): wait without consuming bit!
+        mu.mem_write(0x013A6694 + 8, b"\x01")
+        vdf_active_ret[0] = 0
+        run_outv_hook(1)
+        self.assertEqual(len(vdf_recompute_calls), 0)
+        self.assertEqual(mu.mem_read(0x00111E88, 64)[61], 0x27)
+
+        # Active LCD output (0x724A28==1): fires 0x007256D6 ONCE for LCD (dev_id=1), leaves EVF/HDMI/ExtLCD armed!
+        vdf_active_ret[0] = 1
+        run_outv_hook(1)
+        self.assertEqual(len(vdf_recompute_calls), 1)
+        self.assertNotEqual(vdf_recompute_calls[-1][0], 0)
+        self.assertEqual(vdf_recompute_calls[-1][1:], (1, MOCK_SUBSYS))
+        st = mu.mem_read(0x00111E88, 64)
+        self.assertEqual((st[61], st[62]), (0x26, 1))
+        self.assertEqual(call_aspect_fit(1, 2), 3, "After OG->non-OG, 0x1FB624(1,2) must return 3 (letterbox restored)!")
+
+        # Second LCD VSYNC: zero duplicate calls!
+        run_outv_hook(1)
+        self.assertEqual(len(vdf_recompute_calls), 1)
+
+        # Switch LCD -> EVF (dev_id=2): fires 0x007256D6 ONCE for EVF too!
+        run_outv_hook(2)
+        self.assertEqual(len(vdf_recompute_calls), 2)
+        self.assertEqual(vdf_recompute_calls[-1][1:], (2, MOCK_SUBSYS))
+        self.assertEqual(mu.mem_read(0x00111E88, 64)[61], 0x24)
+
+        # 8d. In-Movie Standby: toggle non-OG -> OG (0x7E2) re-arms vdf_dirty_mask=0x27 and returns 0 (full 3:2)!
+        req_m_on = struct.pack(
+            "<BBHIIHHIIHHBBBB",
+            5, 0x74, A9OG_API_ID, A9OG_MAGIC,
+            12, 0, 0x07E2, 0, 0x202, 3840, 2560, 1, 0x70, 2, 0,
+        )
+        mu.mem_write(REQ_BUF, req_m_on)
+        call_thumb(self.cp_syms["a9og_cp_rpc_handle"], REQ_BUF, 32, SRC_AP)
+        self.assertEqual(mu.mem_read(0x00111E88, 64)[61], 0x27)
+        call_thumb(self.cp_syms["a9og_cp_on_startset_done"], 0x70, 0x013A6700)
+        run_outv_hook(1)
+        self.assertEqual(len(vdf_recompute_calls), 3)
+        self.assertEqual(vdf_recompute_calls[-1][1:], (1, MOCK_SUBSYS))
+        self.assertEqual(mu.mem_read(0x00111E88, 64)[62], 3)
+        self.assertEqual(call_aspect_fit(1, 2), 0, "After non-OG->OG, 0x1FB624(1,2) must return 0 (full 3:2, no black bars)!")
+
+        # Cleanup hooks & restore patched bytes
+        mu.hook_del(h_act)
+        mu.hook_del(h_rec)
+        for fva, orig_b in saved_vdf_fns.items():
+            mu.mem_write(fva, orig_b)
+
     def test_06_c30_lens_unlock_zero_regression_on_final_combined_cp(self):
         # Run REAL C30 Lens Unlock Unicorn tests directly on our FINAL combined cpapp-b.bin!
         # 1. Third-party Samyang 0xC932 at Hi 30 fps (real silicon Tick [11] state): clamps 25->12 ms, +0.00 ms VD push!

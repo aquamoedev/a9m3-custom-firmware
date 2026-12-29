@@ -2040,6 +2040,6 @@ def apply_cp_og_payload(out: bytearray, stock_cp: bytes, *, skip_sites: set[int]
 
 
 def og_cp_hook_pages() -> list[int]:
-    """Return sorted 4 KiB page bases touched by all CP OG hooks (including 0x323800, 0x385360, 0x52DC76)."""
-    sites = [va for va, *_ in CP_RUNTIME_HOOKS] + [0x00385360, 0x0052DC76]
+    """Return sorted 4 KiB page bases touched by all CP OG hooks (including control & VDF hooks)."""
+    sites = [va for va, *_ in CP_RUNTIME_HOOKS] + [0x001FE13A, 0x00385360, 0x0052DC76, 0x0052DCC0]
     return sorted({va & ~0xFFF for va in sites})

@@ -148,10 +148,13 @@ static int32_t og_apply_off(void) {
     g_a9og_cp.fmt_poll_guard       = 0u;
     g_a9og_cp.reconfig_started     = 0u;
     if (a9og_cp_movie_standby_active()) {
-        g_a9og_cp.reconfig_pending = 1u;
+        __atomic_store_n(&g_a9og_cp.reconfig_pending, 1u, __ATOMIC_RELEASE);
+        og_barrier();
+        __atomic_store_n(&g_a9og_cp.vdf_dirty_mask, (uint8_t)A9OG_VDF_DEV_MASK, __ATOMIC_RELEASE);
     } else {
-        g_a9og_cp.reconfig_pending = 0u;
-        g_a9og_cp.acquired_gen     = gen;
+        __atomic_store_n(&g_a9og_cp.reconfig_pending, 0u, __ATOMIC_RELEASE);
+        __atomic_store_n(&g_a9og_cp.vdf_dirty_mask, 0u, __ATOMIC_RELEASE);
+        g_a9og_cp.acquired_gen = gen;
     }
     __atomic_store_n(&g_a9og_cp.committed_mode, A9OG_MODE_OFF, __ATOMIC_RELEASE);
     __atomic_store_n(&g_a9og_cp.effective_mode, A9OG_MODE_OFF, __ATOMIC_RELEASE);
@@ -201,10 +204,13 @@ static int32_t og_apply_on(uint16_t drive, uint8_t ss_prof, uint32_t session_id)
     g_a9og_cp.fmt_poll_guard       = 0u;
     g_a9og_cp.reconfig_started     = 0u;
     if (a9og_cp_movie_standby_active()) {
-        g_a9og_cp.reconfig_pending = 1u;
+        __atomic_store_n(&g_a9og_cp.reconfig_pending, 1u, __ATOMIC_RELEASE);
+        og_barrier();
+        __atomic_store_n(&g_a9og_cp.vdf_dirty_mask, (uint8_t)A9OG_VDF_DEV_MASK, __ATOMIC_RELEASE);
     } else {
-        g_a9og_cp.reconfig_pending = 0u;
-        g_a9og_cp.acquired_gen     = gen;
+        __atomic_store_n(&g_a9og_cp.reconfig_pending, 0u, __ATOMIC_RELEASE);
+        __atomic_store_n(&g_a9og_cp.vdf_dirty_mask, 0u, __ATOMIC_RELEASE);
+        g_a9og_cp.acquired_gen = gen;
     }
     __atomic_store_n(&g_a9og_cp.committed_mode, A9OG_MODE_4K32, __ATOMIC_RELEASE);
     __atomic_store_n(&g_a9og_cp.effective_mode, A9OG_MODE_OFF, __ATOMIC_RELEASE);
@@ -385,4 +391,29 @@ uint32_t a9og_cp_should_hold_fmt_done(void) {
     }
     g_a9og_cp.fmt_poll_guard = (uint16_t)(g + 1u);
     return 1u;
+}
+
+/* Called from a9og_gate_vdf_outv (0x001FE13A) right before DevCmdOutv::vt+0x24..0x34.
+ * Runs Sony's native VDF display-rect recompute (0x007256D6 -> 0x1FB950/0x7251B8 ->
+ * 0x1FB624/0x11AF80 -> vt+0x484/vt+0x638 -> 0x2001/0xF048 [UpdYuv] + 0x1FD180) once
+ * per active display device after an in-Movie OG <-> non-OG Start-Set re-acquire. */
+OG_CTL_TEXT
+__attribute__((retain))
+void a9og_cp_maybe_refresh_vdf(uint32_t dev_id, void *subsys) {
+    if (!subsys || dev_id == 0u || (dev_id & ~A9OG_VDF_DEV_MASK) != 0u) return;
+    if (!__atomic_load_n(&g_a9og_cp.initialized, __ATOMIC_ACQUIRE)) return;
+    if (__atomic_load_n(&g_a9og_cp.reconfig_pending, __ATOMIC_ACQUIRE) != 0u) return;
+    if (!a9og_cp_movie_standby_active()) return;
+
+    uint8_t bit = (uint8_t)dev_id;
+    if ((__atomic_load_n(&g_a9og_cp.vdf_dirty_mask, __ATOMIC_ACQUIRE) & bit) == 0u) return;
+    if (a9og_stock_vdf_is_active(dev_id, subsys) != 1u) return;
+
+    /* Atomically claim this display device's refresh bit (safe across LCD + HDMI tasks). */
+    uint8_t prev = __atomic_fetch_and(&g_a9og_cp.vdf_dirty_mask, (uint8_t)~bit, __ATOMIC_ACQ_REL);
+    if ((prev & bit) == 0u) return;
+
+    uint32_t scratch = 0u;
+    a9og_stock_vdf_recompute(&scratch, dev_id, subsys);
+    (void)__atomic_fetch_add(&g_a9og_cp.vdf_refresh_hits, 1u, __ATOMIC_RELAXED);
 }

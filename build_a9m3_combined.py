@@ -1284,7 +1284,15 @@ def _render_cpapp_combined(
             encode_thumb_bw(0x00385360, clut_cp_syms["a9og_gate_fmt_complete"], link=False)
             + bytes.fromhex("00bf")
         )
-        og_hooks_patched = og_payload_info["runtime_hooks_applied"] + 4
+        # 5. Control Hook D @ 0x001FE13A (4-byte BL replacing `ldr.w r0, [r8]` in DevCmdOutv::Execute
+        #    for instant VDF black-bar / letterbox refresh on in-Movie OG <-> non-OG toggle)
+        vo_off = 0x001FE13A - CP_LOAD_BASE
+        if out[vo_off:vo_off + 4] != bytes.fromhex("d8f80000"):
+            raise ValueError("unexpected stock DevCmdOutv::Execute instruction at 0x001FE13A")
+        out[vo_off:vo_off + 4] = encode_thumb_bw(
+            0x001FE13A, clut_cp_syms["a9og_gate_vdf_outv"], link=True
+        )
+        og_hooks_patched = og_payload_info["runtime_hooks_applied"] + 5
 
     lens_info = None
     if with_lens_unlock:
@@ -1319,6 +1327,8 @@ def _render_cpapp_combined(
             "hot_switch_cmp_target": hex(clut_cp_syms["a9og_gate_hot_switch_cmp"]),
             "fmt_complete_site": "0x385360",
             "fmt_complete_target": hex(clut_cp_syms["a9og_gate_fmt_complete"]),
+            "vdf_outv_site": "0x1fe13a",
+            "vdf_outv_target": hex(clut_cp_syms["a9og_gate_vdf_outv"]),
             "state_va": hex(clut_cp_syms["g_a9og_cp"]),
             "ob_state_va": hex(clut_cp_syms["g_a9og_ob"]),
             "payload": og_payload_info,

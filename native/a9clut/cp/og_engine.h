@@ -30,6 +30,7 @@
 #define A9OG_CP_MOVIE_OBJ_6F_VA 0x013A6694u
 #define A9OG_CP_MOVIE_OBJ_70_VA 0x013A6700u
 #define A9OG_CP_FMT_WATCHDOG    120u
+#define A9OG_VDF_DEV_MASK       0x27u /* LCD(1) | EVF(2) | HDMI(4) | ExtLCD(0x20) */
 
 /* Volatile CP Open Gate control block (EXACT 64 B pinned at 0x00111E88!) */
 typedef struct {
@@ -60,7 +61,9 @@ typedef struct {
     uint16_t upper_ram_drive;      /* +0x38 (56): drive whose 31 B Upper RAM delta is applied */
     uint16_t fmt_poll_guard;       /* +0x3A (58): bounded 0x385360 poll watchdog */
     uint8_t  reconfig_started;     /* +0x3C (60): set when 0x52DC76 forces teardown */
-    uint8_t  reserved[3];          /* +0x3D (61..63) */
+    uint8_t  vdf_dirty_mask;       /* +0x3D (61): VDF dev_id bitmask needing aspect refresh */
+    uint8_t  vdf_refresh_hits;     /* +0x3E (62): wrapping count of 0x7256D6 recomputes */
+    uint8_t  reserved;             /* +0x3F (63) */
 } a9og_cp_state;
 
 _Static_assert(sizeof(a9og_cp_state) == 64u, "a9og_cp_state must stay 64 bytes");
@@ -79,6 +82,8 @@ _Static_assert(offsetof(a9og_cp_state, selected_drive)       == 42u, "offset 42"
 _Static_assert(offsetof(a9og_cp_state, pinned_gen)           == 44u, "offset 44");
 _Static_assert(offsetof(a9og_cp_state, observed_owner)       == 48u, "offset 48");
 _Static_assert(offsetof(a9og_cp_state, acquired_gen)         == 52u, "offset 52");
+_Static_assert(offsetof(a9og_cp_state, vdf_dirty_mask)       == 61u, "offset 61");
+_Static_assert(offsetof(a9og_cp_state, vdf_refresh_hits)     == 62u, "offset 62");
 
 extern a9og_cp_state g_a9og_cp;
 extern uint32_t      g_a9og_ob[24]; /* 96 B Scalar OB tracker state @ 0x00111EC8 */
@@ -91,10 +96,13 @@ int32_t a9og_cp_rpc_handle(const void *msg, int32_t msg_size, uint32_t msg_src);
 void     a9og_cp_on_startset_done(uint32_t mode_code, const uint32_t *movie_obj);
 uint32_t a9og_cp_should_force_reconfig(void);
 uint32_t a9og_cp_should_hold_fmt_done(void);
+void     a9og_cp_maybe_refresh_vdf(uint32_t dev_id, void *subsys);
 
-/* Weak runtime helpers (implemented in og_gates.S -> 0x0011BE01 / 0x0011AA01) */
+/* Weak runtime helpers (implemented in og_gates.S -> 0x11BE01 / 0x11AA01 / VDF stock) */
 extern uint32_t a9og_call_upper_ram_delta(uint32_t drive, uint32_t restore);
 extern void     a9og_call_ob_reset(void);
 extern uint32_t a9og_cp_movie_standby_active(void);
+extern uint32_t a9og_stock_vdf_is_active(uint32_t dev_id, void *subsys);
+extern void     a9og_stock_vdf_recompute(void *scratch, uint32_t dev_id, void *subsys);
 
 #endif /* A9OG_CP_ENGINE_H */
