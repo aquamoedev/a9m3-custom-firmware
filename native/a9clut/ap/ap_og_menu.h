@@ -75,7 +75,7 @@ int                       a9og_env_eligible(const a9og_live_env_t *env);
 int                       a9og_find_tuple(const a9og_live_env_t *env, uint32_t og_id);
 void                      a9og_ap_revalidate_or_disarm(void);
 
-/* 7 Sony AP UI dispatcher hooks (called from ap_control_hooks.S / appFw.so) */
+/* 9 Sony AP UI dispatcher hooks (called from ap_control_hooks.S / appFw.so) */
 uint32_t a9og_hook_list(void *util, uint32_t key, uint32_t *ids, int32_t capacity);
 void     a9og_hook_select_by_id(void *util, uint32_t option_id);
 void     a9og_hook_commit_by_id(void *util, uint32_t option_id);
@@ -83,6 +83,8 @@ uint32_t a9og_hook_opt2raw(void *util, uint32_t option_id);
 uint32_t a9og_hook_selected_option(void *util, uint32_t key);
 void     a9og_hook_raw_only(void *util, uint32_t key, uint32_t raw_val);
 void     a9og_hook_cb88(uint32_t option_id);
+uint32_t a9og_hook_is_leaf_prohibited(void *util, uint32_t key);
+uint32_t a9og_hook_is_opt_prohibited(void *util, uint32_t option_id);
 
 /* Transport & platform hooks (weakly overridable for host/Unicorn tests) */
 extern int32_t  a9og_ap_rpc_send_sync(const a9og_rpc_req *req, a9og_rpc_reply *rep);
@@ -95,5 +97,7 @@ extern uint32_t a9og_orig_opt2raw(void *util, uint32_t option_id);
 extern uint32_t a9og_orig_selected_option(void *util, uint32_t key);
 extern void     a9og_orig_raw_only(void *util, uint32_t key, uint32_t raw_val);
 extern void     a9og_orig_cb88(uint32_t option_id);
+extern uint32_t a9og_orig_is_leaf_prohibited(void *util, uint32_t key);
+extern uint32_t a9og_orig_is_opt_prohibited(void *util, uint32_t option_id);
 
 #endif /* A9OG_AP_MENU_H */

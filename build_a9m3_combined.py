@@ -760,9 +760,9 @@ def patch_appfw_combined(
             text_hooks.append((0x33276D8,clut_syms["a9clut_still_batch_send"],True))
     if experimental_open_gate:
         # Movie Settings -> Record Setting (Screen 0x00, Key 0x23, leaves 0x2D..0x3C)
-        # 7 entry-prologue hooks (every site displaces one `stp x29, x30, [sp, #-N]!`).
-        # Crucially includes commit_by_id (0x01C9C578, primary Sony UI click dispatcher
-        # for has90==0 Record Setting leaves) and opt2raw (0x01C9C3B0).
+        # 9 entry-prologue hooks (every site displaces one `stp x29, x30, [sp, #-N]!`).
+        # Includes commit_by_id (0x01C9C578), opt2raw (0x01C9C3B0), and XAVC S-I 4K
+        # un-gray hooks is_leaf_prohibited (0x01C92504) & is_opt_prohibited (0x01C925B8).
         for site, expected, sym in (
             (0x01C9274C, "fd7bbba9", "a9og_hook_list"),
             (0x01C9C47C, "fd7bbca9", "a9og_hook_select_by_id"),
@@ -771,6 +771,8 @@ def patch_appfw_combined(
             (0x01C895C4, "fd7bbca9", "a9og_hook_selected_option"),
             (0x01C928AC, "fd7bbda9", "a9og_hook_raw_only"),
             (0x01D4F634, "fd7bbda9", "a9og_hook_cb88"),
+            (0x01C92504, "fd7bbea9", "a9og_hook_is_leaf_prohibited"),
+            (0x01C925B8, "fd7bbea9", "a9og_hook_is_opt_prohibited"),
         ):
             if stock[site:site + 4] != bytes.fromhex(expected):
                 raise ValueError(f"unexpected stock OG UI prologue at {site:#x}")
@@ -991,6 +993,8 @@ def patch_appfw_combined(
                 "og_hook_selected_option": hex(clut_syms["a9og_hook_selected_option"]),
                 "og_hook_raw_only":        hex(clut_syms["a9og_hook_raw_only"]),
                 "og_hook_cb88":            hex(clut_syms["a9og_hook_cb88"]),
+                "og_hook_leaf_prohib":     hex(clut_syms["a9og_hook_is_leaf_prohibited"]),
+                "og_hook_opt_prohib":      hex(clut_syms["a9og_hook_is_opt_prohibited"]),
                 "og_rec_options":          hex(clut_syms["a9og_rec_options"])}
                if experimental_open_gate else {}),
         },
@@ -1265,6 +1269,13 @@ def _render_cpapp_combined(
         out[dc_off:dc_off + 4] = encode_thumb_bw(
             0x0052DC76, clut_cp_syms["a9og_gate_drive_cmp"], link=True
         )
+        # 3b. Control Hook B2 @ 0x0052DCC0 (4-byte BL replacing `bl #0xbc488e` to disallow hot-switch!)
+        hs_off = 0x0052DCC0 - CP_LOAD_BASE
+        if out[hs_off:hs_off + 4] != bytes.fromhex("96f2e5f5"):
+            raise ValueError("unexpected stock hot-switch comparator BL at 0x0052DCC0")
+        out[hs_off:hs_off + 4] = encode_thumb_bw(
+            0x0052DCC0, clut_cp_syms["a9og_gate_hot_switch_cmp"], link=True
+        )
         # 4. Control Hook C @ 0x00385360 (6-byte B.W+NOP gating PID_SET_MOVIE_FORMAT completion)
         fc_off = 0x00385360 - CP_LOAD_BASE
         if out[fc_off:fc_off + 6] != bytes.fromhex("c26892f8c43d"):
@@ -1273,7 +1284,7 @@ def _render_cpapp_combined(
             encode_thumb_bw(0x00385360, clut_cp_syms["a9og_gate_fmt_complete"], link=False)
             + bytes.fromhex("00bf")
         )
-        og_hooks_patched = og_payload_info["runtime_hooks_applied"] + 3
+        og_hooks_patched = og_payload_info["runtime_hooks_applied"] + 4
 
     lens_info = None
     if with_lens_unlock:
@@ -1304,6 +1315,8 @@ def _render_cpapp_combined(
             "startset_target": hex(clut_cp_syms["a9og_gate_startset_wrap"]),
             "drive_cmp_site": "0x52dc76",
             "drive_cmp_target": hex(clut_cp_syms["a9og_gate_drive_cmp"]),
+            "hot_switch_cmp_site": "0x52dcc0",
+            "hot_switch_cmp_target": hex(clut_cp_syms["a9og_gate_hot_switch_cmp"]),
             "fmt_complete_site": "0x385360",
             "fmt_complete_target": hex(clut_cp_syms["a9og_gate_fmt_complete"]),
             "state_va": hex(clut_cp_syms["g_a9og_cp"]),

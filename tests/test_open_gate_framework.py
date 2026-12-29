@@ -287,6 +287,7 @@ class OpenGateFrameworkTest(unittest.TestCase):
             "a9og_cp_should_hold_fmt_done",
             "a9og_gate_startset_wrap",
             "a9og_gate_drive_cmp",
+            "a9og_gate_hot_switch_cmp",
             "a9og_gate_fmt_complete",
         ):
             self.assertIn(sym, self.syms_og)
@@ -609,13 +610,14 @@ class OpenGateFrameworkTest(unittest.TestCase):
                 self.assertEqual(lookup_uxc(zh_b, sid), zh_exp)
                 self.assertEqual(lookup_uxc(en_b, sid), en_exp)
 
-        # 5d) Audit patched cp/cpapp-b.bin Capstone disassembly for our 3 native CP control hooks
+        # 5d) Audit patched cp/cpapp-b.bin Capstone disassembly for our 4 native CP control hooks
         cp_raw = (out_og / "cp" / "cpapp-b.bin").read_bytes()
         cp_syms = comb.read_elf_syms(out_og / "replay-symbols" / "a9clut_cp.elf", mask_thumb=True)
         md_th = Cs(CS_ARCH_ARM, CS_MODE_THUMB)
         for site, sym, mnemonic in (
             (0x00323800, "a9og_gate_startset_wrap", "bl"),
             (0x0052DC76, "a9og_gate_drive_cmp", "bl"),
+            (0x0052DCC0, "a9og_gate_hot_switch_cmp", "bl"),
             (0x00385360, "a9og_gate_fmt_complete", "b.w"),
         ):
             ins = next(md_th.disasm(cp_raw[site - CP_LOAD_BASE : site + 4 - CP_LOAD_BASE], site))
@@ -632,6 +634,7 @@ class OpenGateFrameworkTest(unittest.TestCase):
         cp_std = (out_std / "cp" / "cpapp-b.bin").read_bytes()
         self.assertEqual(cp_std[0x00323800 - CP_LOAD_BASE : 0x00323804 - CP_LOAD_BASE], bytes.fromhex("c6f126f5"))
         self.assertEqual(cp_std[0x0052DC76 - CP_LOAD_BASE : 0x0052DC7A - CP_LOAD_BASE], bytes.fromhex("96f2c8f5"))
+        self.assertEqual(cp_std[0x0052DCC0 - CP_LOAD_BASE : 0x0052DCC4 - CP_LOAD_BASE], bytes.fromhex("96f2e5f5"))
         print(
             f"[OG COMBINED] appFw new_relocs={manifest_og['appFw']['new_relocs']}/{manifest_og['appFw']['new_relocs_capacity']}, "
             f"clut_rx={manifest_og['appFw']['clut_rx_used']} B, clut_rw={manifest_og['appFw']['clut_rw_used']} B, "

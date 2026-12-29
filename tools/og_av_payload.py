@@ -527,11 +527,11 @@ AV_HOOK_SPECS = [
     (0x0021B400, "29b11791", 0x0100,
      "add x9,x9,#0x5ec; cmp w26,#3; b.ne done; ldrh w12,[x20,#8]; cmp w12,#3840; b.ne done; "
      "ldrh w12,[x20,#10]; cmp w12,#2560; b.ne done; "
-     "adrp x9,#0x00FF3000; add x9,x9,#0xF68; done: b 0x0021B404"),
+     "adrp x9,#0x00FF3000; add x9,x9,#0xF38; done: b 0x0021B404"),
     (0x0021B44C, "f7b21791", 0x0130,
      "add x23,x23,#0x5ec; cmp w26,#3; b.ne done; ldrh w12,[x20,#8]; cmp w12,#3840; b.ne done; "
      "ldrh w12,[x20,#10]; cmp w12,#2560; b.ne done; "
-     "adrp x23,#0x00FF3000; add x23,x23,#0xF68; done: b 0x0021B450"),
+     "adrp x23,#0x00FF3000; add x23,x23,#0xF38; done: b 0x0021B450"),
     (0x001973A0, "ffc300d1", 0x0160,
      "ldrb w8,[x0,#0xb9]; cmp w8,#1; b.ne native; ldrh w8,[x0,#0xa0]; cmp w8,#3840; b.ne native; "
      "ldrh w8,[x0,#0xa2]; cmp w8,#2560; b.ne native; mov w0,#23; ret; "

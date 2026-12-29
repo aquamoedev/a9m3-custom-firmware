@@ -99,6 +99,18 @@ a9og_orig_raw_only:
 a9og_orig_cb88:
     stp     x29, x30, [sp, #-0x30]!
     b       og_stock_cb88 + 4
+
+    .global a9og_orig_is_leaf_prohibited
+    .type a9og_orig_is_leaf_prohibited, %function
+a9og_orig_is_leaf_prohibited:
+    stp     x29, x30, [sp, #-0x20]!
+    b       og_stock_is_leaf_prohibited + 4
+
+    .global a9og_orig_is_opt_prohibited
+    .type a9og_orig_is_opt_prohibited, %function
+a9og_orig_is_opt_prohibited:
+    stp     x29, x30, [sp, #-0x20]!
+    b       og_stock_is_opt_prohibited + 4
 #else
 MAKE_CLUT_MAP_HOOK a9clut_tramp_t1_insert, clut_chain_t1_insert, clut_orig_t1_insert, a9clut_t1_entries, (3 * 16)
 MAKE_CLUT_MAP_HOOK a9clut_tramp_t2_insert, clut_chain_t2_insert, clut_orig_t2_insert, a9clut_t2_entries, (17 * 16)

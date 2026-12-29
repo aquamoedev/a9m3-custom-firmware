@@ -53,6 +53,14 @@ a9og_stock_bc480a:
     movt    r12, #0x00BC
     bx      r12
 
+    .weak a9og_stock_bc488e
+    .type a9og_stock_bc488e, %function
+    .thumb_func
+a9og_stock_bc488e:
+    movw    r12, #0x488F
+    movt    r12, #0x00BC
+    bx      r12
+
     /* ---------- Hook A: Start-Set Selector Wrapper @ 0x00323800 ----------
      * Entry: r0 = mode_code ([r4+4]), r4 = Movie object (0x13a6694 or 0x13a6754)
      * Exit:  r0 = 4-word Start-Set bundle pointer, r4..r11 preserved */
@@ -85,6 +93,24 @@ a9og_gate_drive_cmp:
     b       a9og_stock_bc480a
 1:
     movs    r0, #0                      /* config changed -> trigger native teardown */
+    bx      lr
+
+    /* ---------- Hook B2: Native Movie Hot-Switch Comparator @ 0x0052DCC0 ----------
+     * Replaces `bl #0xbc488e`. While reconfig_pending != 0, returns 0 so Sony clears
+     * [sb+0x1d71] and runs a full cold sensor/LOKI stop + Start-Set re-acquire instead
+     * of a hot switch (which splits dual-pipe 0x820->0x7E2 preview left/right purple). */
+    .global a9og_gate_hot_switch_cmp
+    .type a9og_gate_hot_switch_cmp, %function
+    .thumb_func
+a9og_gate_hot_switch_cmp:
+    push    {r0, r1, r2, r3, r12, lr}
+    bl      a9og_cp_should_force_reconfig
+    cmp     r0, #0
+    pop     {r0, r1, r2, r3, r12, lr}
+    bne     1f
+    b       a9og_stock_bc488e
+1:
+    movs    r0, #0                      /* disallow hot-switch -> full sensor stop/start */
     bx      lr
 
     /* ---------- Hook C: PID_SET_MOVIE_FORMAT Completion Gate @ 0x00385360 ----------

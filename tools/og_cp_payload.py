@@ -1352,8 +1352,8 @@ THUMB2_STUB_SPECS = [(1155072,
   'ownerroot: .word 25019696\n'
   'ring: .word 24962864\n'),
  (1156096,
-  568,
-  'fd18a4a449611d134d9f495828ca04bd7a1e61d94e6ceff511c31d1fd13a0053',
+  572,
+  '972588b3d067679fe448f43da595e8aa328f430b45d07f90b85ee2b98127cf53',
   '\n'
   'push.w {r4-r11,lr}\n'
   'sub sp,#36\n'
@@ -1409,7 +1409,8 @@ THUMB2_STUB_SPECS = [(1155072,
   'str r1,[r4,#60]\n'
   'ldr r1,[r4,#4]\n'
   'str r1,[r4,#12]\n'
-  'mov.w r0,#0x1e000000\n'
+  'movw r0,#0\n'
+  'movt r0,#0x1c30\n'
   'str r0,[r4,#24]\n'
   'b.w emit\n'
   'fresh: ldr r7,[r4,#8]\n'
@@ -1570,13 +1571,15 @@ THUMB2_STUB_SPECS = [(1155072,
   'r1,#60388;movt r1,#380;cmp r4,r1;beq ok;addw r1,r1,#0x63c;cmp r4,r1;bne exit;ok:str r4,[r6];dmb '
   'ish;exit:mov r0,r5;pop {r4-r6,pc}'),
  (1157248,
-  104,
-  '5b7d6c3dacccd8cfce4179badce24b2a011a6e5b427629aed2fc59958cbe3ad9',
+  126,
+  '3599caf408dd12ba9d9fb0fdffa8ffa1ed8eaa4210e1a8ef54f7ca1fbde354b9',
   'push {r0-r6,lr};str r0,[r5,#40];dmb ish;add.w r1,r5,#40;movw r2,#59184;movt r2,#380;cmp r1,r2;bne '
-  'exit;movw r4,#7880;movt r4,#17;ldr r6,[r4];movs r0,#0;str r0,[r4];movs r1,#2;str r1,[r4,#8];bl '
-  '1155840;cbz r0,leave;ldr r0,[sp];cmp r0,#1;bhi exit;movw r2,#0x63c;movw r1,#60388;movt r1,#380;mla '
-  'r1,r0,r2,r1;cmp r1,r6;bne exit;ldr r1,[r4,#4];adds r1,#1;bne clean;movs r1,#1;clean:str r1,[r4,#4];dmb '
-  'ish;str r0,[r4,#8];b exit;leave:movs r0,#0;str r0,[r4,#16];exit:pop.w {r0-r6,lr};movs r0,#8;bx lr'),
+  'exit;movw r4,#7880;movt r4,#17;ldr r6,[r4];movs r0,#0;str r0,[r4];bl 1155840;cbz r0,leave;ldr '
+  'r0,[sp];cmp r0,#1;bhi inval;cbz r6,carry;movw r2,#0x63c;movw r1,#60388;movt r1,#380;mla '
+  'r1,r0,r2,r1;cmp r1,r6;bne inval;ldr r1,[r4,#4];adds r1,#1;bne clean;movs r1,#1;clean:str '
+  'r1,[r4,#4];dmb ish;str r0,[r4,#8];b exit;carry:ldr r1,[r4,#8];cmp r1,#1;bhi exit;dmb ish;str '
+  'r0,[r4,#8];b exit;inval:movs r1,#2;str r1,[r4,#8];b exit;leave:movs r0,#0;str r0,[r4,#16];movs '
+  'r1,#2;str r1,[r4,#8];exit:pop.w {r0-r6,lr};movs r0,#8;bx lr'),
  (1157504,
   24,
   '497554c5a060b7a03fff0b6971053d6d7248af4b861a3ddb012992893ca75877',
@@ -1584,9 +1587,9 @@ THUMB2_STUB_SPECS = [(1155072,
   '1157632;done:pop {r0-r4,pc}'),
  (1157632,
   46,
-  'c14e3817d5acf90c1d36c072ac199bc3b025e1ef81606677cf6c12075bd60f35',
-  'movw r0,#7880;movt r0,#17;movs r1,#0;movs r2,#24;loop:str r1,[r0],#4;subs r2,#1;bne loop;mov.w '
-  'r1,#0x1e00;str r1,[r0,#-68];lsls r1,r1,#16;str r1,[r0,#-72];movs r1,#2;str r1,[r0,#-88];dmb ish;bx lr'),
+  '4f4b6a9e379f1cd6e15c3df8f166559de2edb6dbb2d558f9580bd2e14547aff8',
+  'movw r0,#7880;movt r0,#17;movs r1,#0;movs r2,#24;loop:str r1,[r0],#4;subs r2,#1;bne loop;movw '
+  'r1,#0x1c30;str r1,[r0,#-68];lsls r1,r1,#16;str r1,[r0,#-72];movs r1,#2;str r1,[r0,#-88];dmb ish;bx lr'),
  (1157888,
   46,
   '1949d14cc86b2c207a3efdc7e0cbb8d561c1ec337dfbcf4915580806bd4cd153',

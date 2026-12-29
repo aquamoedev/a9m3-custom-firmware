@@ -482,3 +482,65 @@ void a9og_hook_cb88(uint32_t option_id) {
     }
     a9og_orig_cb88(og_al ? og_al->source_id : option_id);
 }
+
+static uint32_t og_si_leaf_for_rate(uint32_t frame_rate) {
+    switch (frame_rate) {
+    case 0u: return 0x38u; /* NTSC 59.94p 600M */
+    case 1u: return 0x39u; /* PAL  50p    500M */
+    case 2u: return 0x3Au; /* NTSC 29.97p 300M */
+    case 3u: return 0x3Bu; /* PAL  25p    250M */
+    case 4u: return 0x3Cu; /* NTSC 24p    240M */
+    default: return 0u;
+    }
+}
+
+/* ---------- Hook 6: is_leaf_prohibited(util, key) @ 0x01C92504 (vt+0x228) ----------
+ * Stock XAVC S-I 4K leaves (0x38..0x3C) only have a single bitrate, so Sony marks
+ * them prohibited (graying out Movie Settings -> Record Setting). Un-gray strictly
+ * when File Format == XAVC S-I 4K, OG environment is eligible, and the stock leaf
+ * exposes its 4:2:2 option so the user can choose between stock 16:9 and OG 3:2. */
+__attribute__((retain))
+uint32_t a9og_hook_is_leaf_prohibited(void *util, uint32_t key) {
+    uint32_t prohib = a9og_orig_is_leaf_prohibited(util, key);
+    if (!prohib) return 0u;
+    if ((key >= 0x38u && key <= 0x3Cu) || key == 0x23u) {
+        a9og_live_env_t env;
+        a9og_ap_sample_env(&env);
+        if (env.file_fmt == 9u && a9og_env_eligible(&env)) {
+            uint32_t leaf = (key == 0x23u) ? og_si_leaf_for_rate(env.frame_rate) : key;
+            if (leaf >= 0x38u && leaf <= 0x3Cu) {
+                uint32_t ids[4];
+                uint32_t n = a9og_orig_list(util, leaf, ids, 4);
+                for (uint32_t i = 0u; i < n; ++i) {
+                    const a9og_alias_entry_t *al = a9og_find_alias_by_source(leaf, ids[i]);
+                    if (al && a9og_find_tuple(&env, al->og_id) >= 0) {
+                        return 0u;
+                    }
+                }
+            }
+        }
+    }
+    return prohib;
+}
+
+/* ---------- Hook 7: is_opt_prohibited(util, option_id) @ 0x01C925B8 (vt+0x230) ----------
+ * Normalizes OG option IDs (0x1439..0x1444) to their stock source_id before calling
+ * stock vt+0x230 (which indexes [0x54955b8] by option_id * 0x18), and keeps both the
+ * stock XAVC S-I 4K 4:2:2 option (0xF1..0xF9) and its OG alias (0x1440..0x1444)
+ * selectable inside the un-grayed Record Setting submenu. */
+__attribute__((retain))
+uint32_t a9og_hook_is_opt_prohibited(void *util, uint32_t option_id) {
+    const a9og_alias_entry_t *og_al = a9og_find_alias_by_og(option_id);
+    uint32_t query_id = og_al ? og_al->source_id : option_id;
+    uint32_t prohib = a9og_orig_is_opt_prohibited(util, query_id);
+    if (!prohib) return 0u;
+    const a9og_alias_entry_t *al = og_al ? og_al : og_find_alias_by_stock_opt(option_id);
+    if (al && al->leaf_key >= 0x38u && al->leaf_key <= 0x3Cu) {
+        a9og_live_env_t env;
+        a9og_ap_sample_env(&env);
+        if (env.file_fmt == 9u && a9og_find_tuple(&env, al->og_id) >= 0) {
+            return 0u;
+        }
+    }
+    return prohib;
+}

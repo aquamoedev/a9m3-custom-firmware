@@ -158,6 +158,31 @@ void a9og_orig_cb88(uint32_t option_id) {
     (void)a9og_hook_opt2raw(NULL, option_id);
 }
 
+static uint32_t g_last_orig_opt_prohib = 0;
+static uint32_t g_force_opt_prohib = 0;
+
+uint32_t a9og_orig_is_leaf_prohibited(void *util, uint32_t key) {
+    (void)util;
+    /* Stock XAVC S-I 4K grays out Record Setting (0x23 and single-bitrate leaves 0x38..0x3C) */
+    if ((key >= 0x38u && key <= 0x3Cu) || (key == 0x23u && g_env.file_fmt == 9u)) {
+        return 1u;
+    }
+    return 0u;
+}
+
+uint32_t a9og_orig_is_opt_prohibited(void *util, uint32_t option_id) {
+    (void)util;
+    g_last_orig_opt_prohib = option_id;
+    /* Must NEVER pass synthetic OG option IDs directly into stock [0x54955b8] array! */
+    if (option_id >= A9OG_OPT_FIRST && option_id <= A9OG_OPT_LAST) {
+        fprintf(stderr, "FATAL: synthetic OG option_id 0x%x leaked to orig_is_opt_prohibited!\n", option_id);
+        exit(2);
+    }
+    if (g_force_opt_prohib) return 1u;
+    if (option_id >= 0xF1u && option_id <= 0xF9u) return 1u;
+    return 0u;
+}
+
 int main(void) {
     a9og_ap_init();
     a9og_ap_prepare_t2_records();
@@ -273,7 +298,53 @@ int main(void) {
     g_env.proxy_rec = 0u;
     CHECK(a9og_env_eligible(&g_env) == 0);
 
-    printf("ALL 16 4:2:2 TUPLES (INC NTSC 24P) + 12 ALIASES + COMMIT_BY_ID + GUARDS PASSED\n");
+    /* 4. Verify XAVC S-I 4K Record Setting un-gray hooks (0x01C92504 & 0x01C925B8) */
+    const uint32_t si_leaves[5] = { 0x38u, 0x39u, 0x3Au, 0x3Bu, 0x3Cu };
+    const uint32_t si_rates[5]  = { 0u, 1u, 2u, 3u, 4u };
+    const uint32_t si_pals[5]   = { 0u, 1u, 0u, 1u, 0u };
+    const uint32_t si_srcs[5]   = { 0xF1u, 0xF3u, 0xF5u, 0xF7u, 0xF9u };
+    const uint32_t si_ogs[5]    = { 0x1440u, 0x1441u, 0x1442u, 0x1443u, 0x1444u };
+    for (int k = 0; k < 5; ++k) {
+        g_env = (a9og_live_env_t){ 9u, si_rates[k], si_pals[k], 2u, 0u, 4u, 1u };
+        g_mock_list_cnt = 1u;
+        g_mock_list_ids[0] = si_srcs[k];
+        /* Eligible S-I 4K -> un-gray BOTH leaf and parent 0x23, plus stock & OG options */
+        CHECK(a9og_hook_is_leaf_prohibited(NULL, si_leaves[k]) == 0u);
+        CHECK(a9og_hook_is_leaf_prohibited(NULL, 0x23u) == 0u);
+        CHECK(a9og_hook_is_opt_prohibited(NULL, si_srcs[k]) == 0u);
+        CHECK(g_last_orig_opt_prohib == si_srcs[k]);
+        CHECK(a9og_hook_is_opt_prohibited(NULL, si_ogs[k]) == 0u);
+        CHECK(g_last_orig_opt_prohib == si_srcs[k]); /* OG ID normalized to stock before orig! */
+
+        /* Missing stock 4:2:2 option in orig_list (e.g. only 0xF2 placeholder) -> stays prohibited */
+        g_mock_list_ids[0] = 0xF2u;
+        CHECK(a9og_hook_is_leaf_prohibited(NULL, si_leaves[k]) == 1u);
+        CHECK(a9og_hook_is_leaf_prohibited(NULL, 0x23u) == 1u);
+
+        /* Active IS / APS-C / Proxy On -> stays prohibited */
+        g_mock_list_ids[0] = si_srcs[k];
+        g_env.movie_is = 2u;
+        CHECK(a9og_hook_is_leaf_prohibited(NULL, si_leaves[k]) == 1u);
+        CHECK(a9og_hook_is_leaf_prohibited(NULL, 0x23u) == 1u);
+        CHECK(a9og_hook_is_opt_prohibited(NULL, si_ogs[k]) == 1u);
+        g_env.movie_is = 4u;
+        g_env.imager_size = 1u;
+        CHECK(a9og_hook_is_leaf_prohibited(NULL, si_leaves[k]) == 1u);
+        g_env.imager_size = 0u;
+        g_env.proxy_rec = 0u;
+        CHECK(a9og_hook_is_leaf_prohibited(NULL, si_leaves[k]) == 1u);
+    }
+    /* HS 4K OG option inherits stock option prohibition state cleanly */
+    g_env = (a9og_live_env_t){ 6u, 0u, 0u, 2u, 0u, 4u, 1u };
+    g_force_opt_prohib = 0u;
+    CHECK(a9og_hook_is_opt_prohibited(NULL, 0x1439u) == 0u);
+    CHECK(g_last_orig_opt_prohib == 0xC6u);
+    g_force_opt_prohib = 1u;
+    CHECK(a9og_hook_is_opt_prohibited(NULL, 0x1439u) == 1u);
+    CHECK(g_last_orig_opt_prohib == 0xC6u);
+    g_force_opt_prohib = 0u;
+
+    printf("ALL 16 4:2:2 TUPLES (INC NTSC 24P) + 12 ALIASES + COMMIT_BY_ID + SI4K UNGRAY + GUARDS PASSED\n");
     return 0;
 }
 """
@@ -361,7 +432,7 @@ class FullCustomReleaseTests(unittest.TestCase):
         self.assertEqual(res.returncode, 0, f"Host AP compile failed:\n{res.stderr}")
         run = subprocess.run([str(exe)], capture_output=True, text=True)
         self.assertEqual(run.returncode, 0, f"Host AP test failed:\n{run.stderr}\n{run.stdout}")
-        self.assertIn("ALL 16 4:2:2 TUPLES (INC NTSC 24P) + 12 ALIASES + COMMIT_BY_ID + GUARDS PASSED", run.stdout)
+        self.assertIn("ALL 16 4:2:2 TUPLES (INC NTSC 24P) + 12 ALIASES + COMMIT_BY_ID + SI4K UNGRAY + GUARDS PASSED", run.stdout)
 
     def test_03_libmpr_unicorn_3_hooks_all_33_tuples(self):
         # Load the actual built libmpr.so into AArch64 Unicorn!
@@ -496,12 +567,110 @@ class FullCustomReleaseTests(unittest.TestCase):
         mu.emu_start(BASE + 0x001973A0, RET_SENTINEL)
         self.assertEqual(mu.reg_read(A64.UC_ARM64_REG_W0), 26)
 
+        # 4. Verify ALL 9 remaining AV-CAM hooks (especially 0x21B400 & 0x21B44C HEVC A0_row3 -0x30 bias!)
+        # 4a) 0x0021B400 (A0_row3 x9, indexed by x8 = w26<<4 = 0x30!) -> execute through 0x0021B408 (stock ldr w22,[x9,x8])!
+        CFG = 0x50011000
+        mu.mem_write(CFG, bytes(0x40))
+        mu.mem_write(CFG + 8, struct.pack("<HH", 3840, 2560))
+        mu.reg_write(A64.UC_ARM64_REG_SP, SP)
+        mu.reg_write(A64.UC_ARM64_REG_X9, BASE + 0x00392000)
+        mu.reg_write(A64.UC_ARM64_REG_X8, 0x30)
+        mu.reg_write(A64.UC_ARM64_REG_X26, 3)
+        mu.reg_write(A64.UC_ARM64_REG_X20, CFG)
+        mu.reg_write(A64.UC_ARM64_REG_X22, 0)
+        mu.emu_start(BASE + 0x0021B400, BASE + 0x0021B408)
+        self.assertEqual(mu.reg_read(A64.UC_ARM64_REG_X9), BASE + 0x00FF3F38)
+        self.assertEqual(mu.reg_read(A64.UC_ARM64_REG_W22), 0x00000486, "0x21B400+0x21B404 must load A0_row3[0]=0x486!")
+        # Stock 3840x2160 stays on stock A0 base (BASE + 0x003925EC)
+        mu.mem_write(CFG + 8, struct.pack("<HH", 3840, 2160))
+        mu.reg_write(A64.UC_ARM64_REG_X9, BASE + 0x00392000)
+        mu.reg_write(A64.UC_ARM64_REG_X8, 0x30)
+        mu.reg_write(A64.UC_ARM64_REG_X26, 3)
+        mu.emu_start(BASE + 0x0021B400, BASE + 0x0021B404)
+        self.assertEqual(mu.reg_read(A64.UC_ARM64_REG_X9), BASE + 0x003925EC)
+
+        # 4b) 0x0021B44C (A0_row3 x23, indexed by w26<<4 = 0x30!) -> x23 == BASE + 0x00FF3F38 -> row at +0x30 is (0x486,0x474,0x477,0x47a)!
+        mu.mem_write(CFG + 8, struct.pack("<HH", 3840, 2560))
+        mu.reg_write(A64.UC_ARM64_REG_X23, BASE + 0x00392000)
+        mu.reg_write(A64.UC_ARM64_REG_X26, 3)
+        mu.reg_write(A64.UC_ARM64_REG_X20, CFG)
+        mu.emu_start(BASE + 0x0021B44C, BASE + 0x0021B450)
+        x23_og = mu.reg_read(A64.UC_ARM64_REG_X23)
+        self.assertEqual(x23_og, BASE + 0x00FF3F38)
+        self.assertEqual(
+            struct.unpack("<4I", mu.mem_read(x23_og + (3 << 4), 16)),
+            (0x0486, 0x0474, 0x0477, 0x047A),
+        )
+        # Non-HEVC (w26=2) on 3840x2560 must stay on stock A0 base!
+        mu.reg_write(A64.UC_ARM64_REG_X23, BASE + 0x00392000)
+        mu.reg_write(A64.UC_ARM64_REG_X26, 2)
+        mu.emu_start(BASE + 0x0021B44C, BASE + 0x0021B450)
+        self.assertEqual(mu.reg_read(A64.UC_ARM64_REG_X23), BASE + 0x003925EC)
+
+        # 4c) 0x002234F0 (A1 base), 0x0022360C (A1 count=38 vs 0x2b1), 0x00223618 (tag 0x400)
+        mu.reg_write(A64.UC_ARM64_REG_X18, BASE + 0x00392000)
+        mu.reg_write(A64.UC_ARM64_REG_X15, 3840)
+        mu.reg_write(A64.UC_ARM64_REG_X17, 2560)
+        mu.reg_write(A64.UC_ARM64_REG_X0, 77)
+        mu.emu_start(BASE + 0x002234F0, BASE + 0x002234F4)
+        self.assertEqual(mu.reg_read(A64.UC_ARM64_REG_X18), BASE + 0x00FF0400)
+        self.assertEqual(mu.reg_read(A64.UC_ARM64_REG_X0), 0)
+
+        mu.reg_write(A64.UC_ARM64_REG_X0, 38)
+        mu.emu_start(BASE + 0x0022360C, BASE + 0x00223610)
+        self.assertNotEqual(mu.reg_read(A64.UC_ARM64_REG_NZCV) & 0x40000000, 0)
+        mu.reg_write(A64.UC_ARM64_REG_X17, 2160)
+        mu.reg_write(A64.UC_ARM64_REG_X0, 38)
+        mu.emu_start(BASE + 0x0022360C, BASE + 0x00223610)
+        self.assertEqual(mu.reg_read(A64.UC_ARM64_REG_NZCV) & 0x40000000, 0)
+
+        mu.mem_write(SP + 0xA0, struct.pack("<QQ", 0x1111, 0x2222))
+        mu.reg_write(A64.UC_ARM64_REG_SP, SP)
+        mu.reg_write(A64.UC_ARM64_REG_X15, 3840)
+        mu.reg_write(A64.UC_ARM64_REG_X17, 2560)
+        mu.reg_write(A64.UC_ARM64_REG_X0, 5)
+        mu.emu_start(BASE + 0x00223618, BASE + 0x0022361C)
+        self.assertEqual(mu.reg_read(A64.UC_ARM64_REG_W0), 0x405)
+        mu.reg_write(A64.UC_ARM64_REG_X0, 0xFFFFFFFF)
+        mu.emu_start(BASE + 0x00223618, BASE + 0x0022361C)
+        self.assertEqual(mu.reg_read(A64.UC_ARM64_REG_W0), 0xFFFFFFFF)
+
+        # 4d) 0x0021C2F4 & 0x002233B0 (A1 untag & stride 144 indexing)
+        mu.reg_write(A64.UC_ARM64_REG_X23, 0x405)
+        mu.reg_write(A64.UC_ARM64_REG_X8, 144)
+        mu.reg_write(A64.UC_ARM64_REG_X9, BASE + 0x0039268C)
+        mu.emu_start(BASE + 0x0021C2F4, BASE + 0x0021C2F8)
+        self.assertEqual(mu.reg_read(A64.UC_ARM64_REG_X26), BASE + 0x00FF0400 + 5 * 144)
+
+        mu.reg_write(A64.UC_ARM64_REG_X19, 0x425)
+        mu.reg_write(A64.UC_ARM64_REG_X8, 144)
+        mu.reg_write(A64.UC_ARM64_REG_X9, BASE + 0x0039268C)
+        mu.emu_start(BASE + 0x002233B0, BASE + 0x002233B4)
+        self.assertEqual(mu.reg_read(A64.UC_ARM64_REG_X8), BASE + 0x00FF0400 + 37 * 144)
+
+        # 4e) 0x00223768 (A2_bank1) & 0x0022370C (A2_bank2)
+        mu.mem_write(CFG + 8, struct.pack("<HH", 3840, 2560))
+        mu.reg_write(A64.UC_ARM64_REG_X21, CFG)
+        mu.reg_write(A64.UC_ARM64_REG_X11, BASE + 0x003AA000)
+        mu.emu_start(BASE + 0x00223768, BASE + 0x0022376C)
+        self.assertEqual(mu.reg_read(A64.UC_ARM64_REG_X11), BASE + 0x00FF1960)
+        mu.reg_write(A64.UC_ARM64_REG_X11, BASE + 0x003AA000)
+        mu.emu_start(BASE + 0x0022370C, BASE + 0x00223710)
+        self.assertEqual(mu.reg_read(A64.UC_ARM64_REG_X11), BASE + 0x00FF3064)
+        mu.mem_write(CFG + 8, struct.pack("<HH", 3840, 2160))
+        mu.reg_write(A64.UC_ARM64_REG_X11, BASE + 0x003AA000)
+        mu.emu_start(BASE + 0x00223768, BASE + 0x0022376C)
+        self.assertEqual(mu.reg_read(A64.UC_ARM64_REG_X11), BASE + 0x003AA000 + 2588)
+
     def test_05_cp_unicorn_og_rpc_upper_ram_and_native_same_raw_reconfig(self):
         # Load the ACTUAL built combined cpapp-b.bin into ARMv7-A Unicorn!
         mu = uc.Uc(uc.UC_ARCH_ARM, uc.UC_MODE_ARM)
-        # Map CP image [0x00108000, 0x01500000) + Upper RAM [0x026F0000, 0x02700000) + scratch/stack
+        # Map CP image [0x00108000, 0x01500000) + OB guard/ring pages + Upper RAM [0x026F0000, 0x02700000) + scratch/stack
         mu.mem_map(0x00108000, 0x01400000)
         mu.mem_write(0x00108000, self.cp_bytes)
+        mu.mem_map(0x01540000, 0x00010000)  # SGC instance 0x0154A320
+        mu.mem_map(0x017C0000, 0x00020000)  # OPB ring 0x017CE730 & ownerroot 0x017DC530
+        mu.mem_map(0x01830000, 0x00010000)  # sgcroot 0x0183A2F4
         mu.mem_map(0x018F0000, 0x00020000)
         mu.mem_map(0x026F0000, 0x00010000)  # Upper RAM 3x31 deltas!
         mu.mem_map(0x03000000, 0x00020000)  # stack + RPC scratch
@@ -563,9 +732,9 @@ class FullCustomReleaseTests(unittest.TestCase):
         self.assertEqual(st[41], 1, "reconfig_pending should be 1 while Movie Standby active")
         self.assertEqual(struct.unpack_from("<H", st, 42)[0], 0x07E2)
         self.assertEqual(struct.unpack_from("<H", st, 56)[0], 0x07E2)  # upper_ram_drive applied!
-        # Verify OB tracker initialized to 0x1E00!
+        # Verify OB tracker initialized to 0x1C30 (neutral gray seed)!
         ob_state = mu.mem_read(0x00111EC8, 96)
-        self.assertEqual(struct.unpack_from("<I", ob_state, 28)[0], 0x1E00)
+        self.assertEqual(struct.unpack_from("<I", ob_state, 28)[0], 0x1C30)
 
         # 2b. Verify 12 B NTSC 59.94p route @ 0x00512A74 -> 0x0011A200 (0x820 -> 0x7E2)
         # Stub 0x00BC3716 to return 0x820 (stock 59.94p drive code): movw r0, #0x820; bx lr
@@ -582,8 +751,9 @@ class FullCustomReleaseTests(unittest.TestCase):
         mu.emu_start(0x00512A74 | 1, 0x00512AF2)
         self.assertEqual(mu.reg_read(A.UC_ARM_REG_R0), 0x07E2, "0x512A74 must route 0x820->0x7E2 for NTSC 60p OG!")
 
-        # 3. Verify 0x0052DC76 (a9og_gate_drive_cmp) returns 0 ("drive changed!") while reconfig_pending==1!
+        # 3. Verify 0x0052DC76 (a9og_gate_drive_cmp) AND 0x0052DCC0 (a9og_gate_hot_switch_cmp) return 0 while reconfig_pending==1!
         self.assertEqual(call_thumb(self.cp_syms["a9og_gate_drive_cmp"], 0x03011000, 0x03011000), 0)
+        self.assertEqual(call_thumb(self.cp_syms["a9og_gate_hot_switch_cmp"], 0x03011000, 0x03011000), 0)
 
         # 4. Verify 0x00385360 (a9og_gate_fmt_complete) holds completion (returns 0!) while reconfig_pending==1!
         self.assertEqual(call_thumb(0x00385360, 0x03012000, 0x03012100), 0)
@@ -601,6 +771,96 @@ class FullCustomReleaseTests(unittest.TestCase):
         st = mu.mem_read(0x00111E88, 64)
         self.assertEqual(st[41], 0, "reconfig_pending must clear after 0x323800 acquires!")
         self.assertEqual(struct.unpack_from("<I", st, 52)[0], struct.unpack_from("<I", st, 4)[0])
+
+        # 5b. With reconfig_pending==0, a9og_gate_hot_switch_cmp cleanly tail-branches to stock 0x00BC488E!
+        saved_bc488e = bytes(mu.mem_read(0x00BC488E, 4))
+        mu.mem_write(0x00BC488E, bytes.fromhex("01207047"))  # movs r0, #1; bx lr
+        self.assertEqual(call_thumb(self.cp_syms["a9og_gate_hot_switch_cmp"], 0x03011000, 0x03011000), 1)
+        mu.mem_write(0x00BC488E, saved_bc488e)
+
+        # 5c. Replay FULL OB closed-loop (Call A 0x003AC5C6 + Call B carry-forward 0x003B7BAE + emit 0x0097B444)!
+        # Set up live 60p OG 0x7E2 guard invariants verified by 0x0011A300 (1155840):
+        RING = 0x017CE730
+        mu.mem_write(0x013A6700 + 0, struct.pack("<I", 0x22))       # owner = 0x22
+        mu.mem_write(0x013A6700 + 8, b"\x01")                       # active = 1
+        mu.mem_write(0x013A6700 + 12, struct.pack("<I", 0x07E2))    # sel_drv = 0x7e2
+        mu.mem_write(0x0183A2F4, struct.pack("<I", 0x0154A320))     # sgcroot -> instance
+        mu.mem_write(0x0154A320 + 64, struct.pack("<I", 0x07E2))    # instance->drv = 0x7e2
+        mu.mem_write(0x017DC530, struct.pack("<I", RING))           # ownerroot -> RING
+        # Stub 0x0097A20E (called by 0x0011A800), 0x008E9602 / 0x008E3DF8 / 0x008E3E58 (called by 0x0011A400)
+        saved_ob_fns = {}
+        for fva, ln in ((0x0097A20E, 4), (0x008E9602, 10), (0x008E3DF8, 16), (0x008E3E58, 16), (0x0097B75A, 4)):
+            saved_ob_fns[fva] = bytes(mu.mem_read(fva, ln))
+        OB_OUT = 0x03017000
+        mu.mem_write(0x0097A20E, bytes.fromhex("00207047"))  # movs r0,#0; bx lr
+        # 0x008E9602: movw r0,#0x7000; movt r0,#0x0301; bx lr
+        mu.mem_write(0x008E9602, bytes.fromhex("47f20000c0f201307047"))
+        # 0x008E3DF8: ldmia r1,{r2,r3}; stmia r0,{r2,r3}; movs r0,#0; bx lr
+        mu.mem_write(0x008E3DF8, bytes.fromhex("0cc90cc000207047"))
+        # 0x008E3E58: adds r0,#16; ldmia r1,{r2,r3}; stmia r0!,{r2,r3}; ldmia r1,{r2,r3}; stmia r0,{r2,r3}; movs r0,#0; bx lr
+        mu.mem_write(0x008E3E58, bytes.fromhex("10300cc90cc00cc90cc000207047"))
+        mu.mem_write(0x0097B75A, bytes.fromhex("00bf00bf"))  # nop; nop (return sentinel for LR=0x0097B75B)
+
+        def write_ring_slot(slot_idx: int, stamp: int, q8_vals: tuple[int, int, int, int], cnt: int = 8144):
+            q_base = RING + slot_idx * 0x4A8 + 0xC80
+            mu.mem_write(q_base + 29, b"\x01")
+            for ch, qv in enumerate(q8_vals):
+                mu.mem_write(q_base + 32 + ch * 8, struct.pack("<q", qv))
+            c_base = RING + slot_idx * 0x63C + 0x574
+            mu.mem_write(c_base - 128, struct.pack("<I", stamp))
+            for ch in range(4):
+                mu.mem_write(c_base + ch * 16, struct.pack("<I", cnt))
+
+        def run_ob_emit() -> tuple[int, ...]:
+            mu.mem_write(OB_OUT, bytes(32))
+            mu.reg_write(A.UC_ARM_REG_SP, SP)
+            mu.reg_write(A.UC_ARM_REG_LR, 0x0097B75B)
+            mu.reg_write(A.UC_ARM_REG_R0, 0x11111111)
+            mu.reg_write(A.UC_ARM_REG_R1, 0x22222222)
+            mu.emu_start(0x0097B444 | 1, 0x0097B75A)
+            return struct.unpack("<4I", mu.mem_read(OB_OUT + 16, 16))
+
+        def run_ring_flip(new_sel: int):
+            mu.reg_write(A.UC_ARM_REG_SP, SP)
+            mu.reg_write(A.UC_ARM_REG_LR, RET_ARM)
+            mu.reg_write(A.UC_ARM_REG_R0, new_sel)
+            mu.reg_write(A.UC_ARM_REG_R5, RING - 40)
+            mu.emu_start(0x0011A880 | 1, RET_ARM)
+
+        # Frame 0 (seed): emits 0x1C30 across all 4 channels, entries=1, accepted=0, invalid=0
+        self.assertEqual(run_ob_emit(), (0x1C30, 0x1C30, 0x1C30, 0x1C30))
+        ob_w = struct.unpack("<18I", mu.mem_read(0x00111EC8, 72))
+        self.assertEqual((ob_w[7], ob_w[8], ob_w[9], ob_w[10]), (0x1C30, 0, 1, 0))
+
+        # Frame 1: Call A normalizes slot 0 (0x017CEBE4) + flips slot=0, THEN Call B carry-forward
+        # copies slot 0 -> slot 1 with pending_src==0 & flips slot=1 (EXACT live silicon cadence!)
+        live_q8 = (-230336, -233930, -230664, -232192)  # exact live silicon 60p OG residual (~ -905.4 * 256)
+        write_ring_slot(0, stamp=1001, q8_vals=live_q8)
+        call_thumb(0x0011A800, 0x017CEBE4)  # Call A pre-capture on slot 0
+        run_ring_flip(0)                    # Call A flip -> pub_gen=1, slot=0
+        write_ring_slot(1, stamp=1001, q8_vals=live_q8)
+        run_ring_flip(1)                    # Call B carry-forward (pending_src==0!) -> pub_gen stays 1, slot=1!
+        ob_w = struct.unpack("<18I", mu.mem_read(0x00111EC8, 72))
+        self.assertEqual((ob_w[1], ob_w[2]), (1, 1), "Call B carry-forward must keep pub_gen=1 and update slot=1!")
+        # Now emit: MUST accept slot 1 with invalid==0, accepted==1, stepping 0x1C30 -> 0x1BF7!
+        self.assertEqual(run_ob_emit(), (0x1BF7, 0x1BF7, 0x1BF7, 0x1BF7))
+        ob_w = struct.unpack("<18I", mu.mem_read(0x00111EC8, 72))
+        self.assertEqual((ob_w[7], ob_w[8], ob_w[9], ob_w[10], ob_w[11]), (0x1BF7, 1, 2, 0, 0))
+
+        # Frame 2: Pure Call B carry-forward back to slot 0 (no new Call A): MUST hit dup (repeat=1), NOT double-integrate or invalid!
+        run_ring_flip(0)
+        self.assertEqual(run_ob_emit(), (0x1BF7, 0x1BF7, 0x1BF7, 0x1BF7))
+        ob_w = struct.unpack("<18I", mu.mem_read(0x00111EC8, 72))
+        self.assertEqual((ob_w[7], ob_w[8], ob_w[9], ob_w[10], ob_w[11]), (0x1BF7, 1, 3, 0, 1))
+
+        # Frame 3: Exit 0x7E2 OG (active=0) -> ring flip MUST invalidate slot=2 and clear owner_p1=0!
+        mu.mem_write(0x013A6700 + 8, b"\x00")
+        run_ring_flip(1)
+        ob_w = struct.unpack("<18I", mu.mem_read(0x00111EC8, 72))
+        self.assertEqual((ob_w[2], ob_w[4]), (2, 0))
+        mu.mem_write(0x013A6700 + 8, b"\x01")
+        for fva, orig_b in saved_ob_fns.items():
+            mu.mem_write(fva, orig_b)
 
         # 6. Now 0x00385360 falls through to stock and returns 0xC (done!) when ctx matches!
         CTX, R2OBJ, REP = 0x03012000, 0x03013000, 0x03014000
