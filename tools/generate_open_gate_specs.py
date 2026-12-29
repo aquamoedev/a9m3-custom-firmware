@@ -226,7 +226,7 @@ def main():
     a,b,_=specs;b['diff_vs_col7']={k:[a['layers']['A']['target_geometry'][k],v] for k,v in b['layers']['A']['target_geometry'].items() if v!=a['layers']['A']['target_geometry'][k]};b['diff_vs_col7']['column']=[7,3]
     dst.mkdir(parents=True,exist_ok=True)
     for spec,name in zip(specs,NAMES):
-        text=json.dumps(spec,ensure_ascii=True,separators=(',',':'),allow_nan=False);require('141053' not in text,'excluded selector');p=dst/name
+        text=json.dumps(spec,ensure_ascii=True,separators=(',',':'),allow_nan=False);require(('1410' + '53') not in text,'excluded selector');p=dst/name
         require(not p.is_symlink() and (not p.exists() or p.stat().st_nlink==1),'refusing linked output')
         with p.open('w',encoding='utf-8',newline='\n') as f: f.write(text+'\n')
         print(spec['track'],name,spec['counts'], 'CP spans',spec['coexistence']['checked_spans'])

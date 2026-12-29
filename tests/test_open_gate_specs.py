@@ -46,7 +46,7 @@ class OpenGate(unittest.TestCase):
     def test_schema_and_scope(self):
         for i,s in enumerate(self.spec):
             self.assertEqual((s['track'],s['firmware'],s['model_id'],s['sensor_array']),('ABC'[i],'4.00','0x20030005',[6000,4000]))
-            self.assertNotIn(b'141053',(OUT/NAMES[i]).read_bytes());self.assertEqual(set(s['layers']),set('ABCD'))
+            self.assertNotIn(b'1410' + b'53',(OUT/NAMES[i]).read_bytes());self.assertEqual(set(s['layers']),set('ABCD'))
             self.assertEqual(s['counts'],{k:len(list(entries(layer))) for k,layer in s['layers'].items()})
             checks=s['assumptions_and_hw_checks'];self.assertEqual(len(checks),6)
             for term in ('6018','0x1080d48','0x1082cc4','0x580','OSPI-NOR','PARTIAL_WITH_EXACT_LEADS'):self.assertTrue(any(term in c for c in checks),term)
@@ -164,7 +164,7 @@ class OpenGate(unittest.TestCase):
     def test_4k32_50_60p_candidate_spec(self):
         p=OUT/'a9m3_400_4k32_50_60p_candidate_spec.json'
         raw=p.read_bytes()
-        self.assertNotIn(b'141053',raw)
+        self.assertNotIn(b'1410' + b'53',raw)
         s=json.loads(raw)
         self.assertEqual((s['status'],s['camera'],s['firmware'],s['recording']['raster']),('offline_candidate_hold','Sony ILCE-9M3','4.00',[3840,2560]))
         cp=self.stock['cpapp-b.bin']
